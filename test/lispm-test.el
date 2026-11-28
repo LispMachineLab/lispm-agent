@@ -3021,7 +3021,10 @@ default, where a command that may write asks.  Any doubt asks."
                          "sed -n '/start/,/end/p' f" "sed '$!N;P;D' f" "sed -n '1~2p' f" "sed 's/w/e/' f"
                          "sed --expression='5q' f" "sed -n '/x/{p;q}' f" "zcat f.gz | grep -A18 x"
                          "grep -n defun ../lispm-ui/p.el | head -65; sed -n '50,120p' ../lispm-ui/p.el"
-                         "tail -65 /tmp/t.log; grep -n 'FAILED\\|unexpected' /tmp/t.log"))
+                         "tail -65 /tmp/t.log; grep -n 'FAILED\\|unexpected' /tmp/t.log"
+                         "FOO=1 ls" "/bin/ls" "/usr/bin/git status"
+                         "/opt/homebrew/bin/timeout 10 git status"
+                         "env LC_ALL=C nice -n 5 timeout 10 ls"))
         (should (lispm-shell-read-only-p command))
         (should (eq (lispm-tool-call-permission shell `((command . ,command))) 'read))
         (should (eq (lispm-tool-action agent shell `((command . ,command))) 'auto)))
@@ -3029,7 +3032,8 @@ default, where a command that may write asks.  Any doubt asks."
                          "git tag v1" "git config user.name x" "git stash pop" "git worktree add x"
                          "git remote add x y" "git -c core.pager=x log" "ls; rm x" "ls &" "ls > out"
                          "ls >> out" "cat `x`" "ls $(x)" "echo \"$(x)\"" "cat <(ls)" "(ls)" "{ ls; }"
-                         "FOO=1 ls" "/bin/ls" "ls \"unterminated" "" "   "
+                         "FOO=1" "LD_PRELOAD=x ls" "./ls" "../bin/ls" "/tmp/ls"
+                         "ls \"unterminated" "" "   "
                          "find . -delete" "find . -exec rm {} \;" "fd -x rm" "env rm x" "xargs rm"
                          "sh -c ls" "sudo ls" "sed -i s/a/b/ f" "sed -i '' s/a/b/ f" "sed -ni p f"
                          "sed --in-place=.bak s/a/b/ f" "sed 's/a/b/w out' f" "sed -n '/x/w out' f"
@@ -3042,10 +3046,12 @@ default, where a command that may write asks.  Any doubt asks."
       ;; A call without a command is in the tool's class.
       (should (eq (lispm-tool-call-permission shell nil) 'shell))
       (should (eq (lispm-tool-action agent shell nil) 'ask))
-      ;; The user's own readers read too; a program given by its path never.
+      ;; The user's own readers read too; standard system paths resolve, relative/non-system paths ask.
       (let ((lispm-shell-read-only-programs '(("brew" . t))))
         (should (eq (lispm-tool-action agent shell '((command . "brew list"))) 'auto))
-        (should (eq (lispm-tool-action agent shell '((command . "/opt/homebrew/bin/brew list"))) 'ask))
+        (should (eq (lispm-tool-action agent shell '((command . "/opt/homebrew/bin/brew list"))) 'auto))
+        (should (eq (lispm-tool-action agent shell '((command . "./brew list"))) 'ask))
+        (should (eq (lispm-tool-action agent shell '((command . "/tmp/brew list"))) 'ask))
         (should (eq (lispm-tool-action agent shell '((command . "ls"))) 'ask)))
       ;; An agent that may not read may not run a reading command either.
       (setf (lispm-agent-policy agent) '((read . deny) (shell . auto)))
@@ -3071,7 +3077,8 @@ default, where a command that may write asks.  Any doubt asks."
                          "cd /tmp && # inspect\ngit status"
                          "git status \\\n# inspect\ngit diff"
                          "git sta\\\ntus" "git \"sta\\\ntus\""
-                         "printf '%s' '# literal' a#b \\#literal"))
+                         "printf '%s' '# literal' a#b \\#literal"
+                         "cd /tmp && env ls" "cd /tmp && /bin/ls"))
         (should (lispm-shell-read-only-p command))
         (should (eq (lispm-tool-action agent shell `((command . ,command))) 'auto)))
       (dolist (command '("gh repo create x" "gh repo clone o/r" "gh repo list --web"
@@ -3088,7 +3095,7 @@ default, where a command that may write asks.  Any doubt asks."
                          "cat < $file" "cat <$(unknown-command)" "cat < /tmp/*"
                          "# no command" "cd /tmp && python3 -c 'print(1)'"
                          "cd /tmp && for x in a; do ls; done"
-                         "cd /tmp && env ls" "cd /tmp && /bin/ls"))
+                         "cd /tmp && env rm x" "cd /tmp && ./ls"))
         (should-not (lispm-shell-read-only-p command))
         (should (eq (lispm-tool-action agent shell `((command . ,command))) 'ask))))))
 
@@ -5734,7 +5741,13 @@ BODY can use `agent'."
              (chat (lispm-chat helper))
              (sessions (length (lispm-session-files-in "projects/*/sessions/*.org"))))
         (lispm-test--condition-id helper)
-        (lispm-test--chat-type chat "never mind")
+        (with-current-buffer chat
+          (lispm-chat-set-input "never mind")
+          (should-error (lispm-chat-return) :type 'user-error)
+          (should (equal (lispm-chat--input) "never mind")))
+        (lispm-test--chat-key chat "M-3")
+        (with-current-buffer chat
+          (lispm-chat-return))
         (should (lispm-test--wait (lambda () (and (funcall (lispm-test--idle-p boss))
                                                   (funcall (lispm-test--idle-p helper))
                                                   (string-match-p "Fine by me" (lispm-test--transcript helper))))))
@@ -5887,10 +5900,18 @@ BODY can use `agent'."
         (should (string-match-p "⎿  The request failed (HTTP 529): overloaded_error: Overloaded\n +↻ Retry the request" text))
         (should (string-match-p "⏺ Hello\\." text))
         (should-not (string-match-p "How do you want to go on" text)))
-      ;; Writing while it waits stops there and sends the message.
+      ;; Pressing RET with a draft while a condition waits keeps the draft
+      ;; intact and refuses to silently abort recovery; M-3 stops explicitly.
       (lispm-test--chat-type chat "again")
       (lispm-test--condition-id agent)
-      (lispm-test--chat-type chat "never mind")
+      (with-current-buffer chat
+        (lispm-chat-set-input "never mind")
+        (should-error (lispm-chat-return) :type 'user-error)
+        (should (equal (lispm-chat--input) "never mind")))
+      (lispm-test--chat-key chat "M-3")
+      (with-current-buffer chat
+        (should (equal (lispm-chat--input) "never mind"))
+        (lispm-chat-return))
       (should (lispm-test--wait (lambda () (and (funcall (lispm-test--idle-p agent))
                                                 (string-match-p "Fine" (lispm-test--transcript agent))))))
       (should (string-match-p "^\\* User\nagain\n\\* Note\nThe request failed (HTTP 529): overloaded_error: Overloaded\n\\* User\nnever mind\n"
@@ -7146,7 +7167,8 @@ it is, its models, and where its key comes from."
         (should (equal (lispm-ui-form-title) (lispm-tr "Backend %s" 'my-gateway)))
         (should (eq (lispm-ui-form-value 'api) 'anthropic))
         (should (equal (lispm-ui-form-value 'url) "http://127.0.0.1:11434/v1"))
-        (should-not (assq 'models (lispm-ui-form-values)))
+        (should (assq 'models (lispm-ui-form-values)))
+        (should-not (lispm-ui-form-value 'models))
         (should (eq (lispm-ui-form-value 'key-source) 'secret))
         (should-not (lispm-ui-form-value 'key))
         (lispm-ui-form-set 'url "https://gateway.example/v1")

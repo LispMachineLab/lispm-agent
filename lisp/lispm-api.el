@@ -94,6 +94,34 @@ Tests replace it.")
   :result    (STATE) -> the message, in Messages shape
   :whole     (JSON) -> the message of a response that was not streamed")
 
+(defun lispm-backend-clean-endpoint-url (api url)
+  "Strip trailing slashes and accidentally pasted endpoint paths from URL for API."
+  (let ((clean (replace-regexp-in-string "/+\\'" "" (string-trim (or url "")))))
+    (setq clean
+          (cond
+           ((string-suffix-p "/v1/chat/completions" clean)
+            (concat (string-remove-suffix "/v1/chat/completions" clean)
+                    (if (eq api 'openai) "/v1" "")))
+           ((string-suffix-p "/chat/completions" clean)
+            (string-remove-suffix "/chat/completions" clean))
+           ((string-suffix-p "/v1/messages" clean)
+            (concat (string-remove-suffix "/v1/messages" clean)
+                    (if (eq api 'openai) "/v1" "")))
+           ((string-suffix-p "/messages" clean)
+            (string-remove-suffix "/messages" clean))
+           (t clean)))
+    (replace-regexp-in-string "/+\\'" "" clean)))
+
+(defun lispm-backend-normalize-url (api url)
+  "Normalize base URL for API (`openai' or `anthropic').
+Strips trailing slashes, strips pasted `/chat/completions', `/v1/messages',
+or `/messages' paths (preserving `/v1' for `openai'), and strips trailing
+`/v1' for `anthropic' so appending `/v1/messages' never duplicates `/v1'."
+  (let ((clean (lispm-backend-clean-endpoint-url api url)))
+    (when (eq api 'anthropic)
+      (setq clean (replace-regexp-in-string "/+\\'" "" (string-remove-suffix "/v1" clean))))
+    clean))
+
 (defun lispm-api--shape (backend)
   "The API shape BACKEND speaks."
   (let ((name (or (plist-get backend :api) 'anthropic)))
@@ -218,7 +246,7 @@ Return a plist with keys `:dialect', `:url', `:headers', `:body', `:shape'."
                            (lispm-api-key backend)
                            (lispm-api-envelope-headers env)))
          (payload (lispm-json-encode (lispm-api-envelope-body env)))
-         (url (concat (string-remove-suffix "/" (plist-get backend :url))
+         (url (concat (lispm-backend-normalize-url dialect (plist-get backend :url))
                       (plist-get shape :path))))
     (list :dialect dialect :url url :headers headers :body payload :shape shape)))
 
@@ -274,6 +302,125 @@ function."
         (lispm-api--stream-locally
          shape state headers payload url on-delta on-done on-error))))
 
+(defconst lispm-api--http-reasons
+  '((400 . "Bad Request") (401 . "Unauthorized") (403 . "Forbidden")
+    (404 . "Not Found") (408 . "Request Timeout") (413 . "Payload Too Large")
+    (429 . "Too Many Requests") (500 . "Internal Server Error")
+    (502 . "Bad Gateway") (503 . "Service Unavailable") (504 . "Gateway Timeout"))
+  "Standard HTTP reason phrases used when summarizing HTML error pages.")
+
+(defun lispm-api--html-error-p (body)
+  "Return non-nil when BODY looks like an HTML error page."
+  (let ((case-fold-search t))
+    (string-match-p "\\`[[:space:]]*\\(?:<!doctype[[:space:]]+html\\|<html\\b\\|<head\\b\\|<title\\b\\)"
+                    (or body ""))))
+
+(defun lispm-api-clean-error-body (status body)
+  "Return a concise summary for HTTP STATUS and raw response BODY.
+Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
+  (let ((trimmed (string-trim (or body ""))))
+    (if (not (lispm-api--html-error-p trimmed))
+        (lispm-truncate trimmed 500)
+      (let* ((case-fold-search t)
+             (raw-title (or (and (string-match "<title[^>]*>\\(\\(?:.\\|\n\\)*?\\)</title>" trimmed)
+                                 (match-string 1 trimmed))
+                            (and (string-match "<h1[^>]*>\\(\\(?:.\\|\n\\)*?\\)</h1>" trimmed)
+                                 (match-string 1 trimmed))))
+             (clean (and raw-title
+                         (string-trim
+                          (replace-regexp-in-string
+                           "[ \t\r\n]+" " "
+                           (replace-regexp-in-string "<[^>]+>" " " raw-title)))))
+             (clean (and clean
+                         (replace-regexp-in-string
+                          (format "\\`\\(?:HTTP[ /0-9.]*\\)?%s[ \t:—|-]*" (or status ""))
+                          "" clean)))
+             (reason (if (and clean (not (string-empty-p clean)))
+                         clean
+                       (or (alist-get status lispm-api--http-reasons)
+                           "HTML error response"))))
+        (if (and status (> status 0))
+            (format "HTTP %d: %s" status reason)
+          reason)))))
+
+(defun lispm-api-models-url (backend)
+  "Return the `/models' discovery URL for BACKEND."
+  (let* ((api (or (plist-get backend :api) 'openai))
+         (base (lispm-backend-normalize-url api (plist-get backend :url))))
+    (if (eq api 'anthropic)
+        (concat base "/v1/models")
+      (let ((path (url-filename (url-generic-parse-url base))))
+        (if (or (string-empty-p path) (equal path "/"))
+            (concat base "/v1/models")
+          (concat base "/models"))))))
+
+(defun lispm-api--parse-models-response (json)
+  "Extract model identifier strings from decoded `/models' JSON."
+  (let ((items (cond ((vectorp (alist-get 'data json))
+                      (append (alist-get 'data json) nil))
+                     ((vectorp (alist-get 'models json))
+                      (append (alist-get 'models json) nil))
+                     ((vectorp json) (append json nil)))))
+    (delete-dups
+     (delq nil
+           (mapcar (lambda (item)
+                     (let ((id (cond ((stringp item) item)
+                                     ((consp item)
+                                      (or (alist-get 'id item)
+                                          (alist-get 'name item))))))
+                       (and (stringp id)
+                            (not (string-empty-p id))
+                            (string-remove-prefix "models/" id))))
+                   items)))))
+
+(defun lispm-api-fetch-models (backend callback)
+  "Query BACKEND's `/models' endpoint asynchronously.
+Calls CALLBACK with `(MODELS ERROR-STRING)'."
+  (condition-case err
+      (let* ((shape (lispm-api--shape backend))
+             (key (condition-case nil (lispm-api-key backend) (error nil)))
+             (headers (seq-remove
+                       (lambda (h) (string-prefix-p "content-type:" (downcase h)))
+                       (funcall (plist-get shape :headers) key nil)))
+             (curl-config (lispm-api-curl-config headers))
+             (url (lispm-api-models-url backend))
+             (raw nil)
+             (proc
+              (make-process
+               :name "lispm-api-models"
+               :buffer nil
+               :noquery t
+               :connection-type 'pipe
+               :coding '(utf-8-unix . utf-8-unix)
+               :command (list lispm-curl-program "--silent" "--show-error"
+                              "--connect-timeout" "10" "--max-time" "15"
+                              "--config" "-"
+                              "--write-out" (concat lispm-api--status-marker "%{http_code}\n")
+                              url)
+               :filter (lambda (_p chunk) (push chunk raw))
+               :sentinel
+               (lambda (p _ev)
+                 (unless (process-live-p p)
+                   (let* ((output (apply #'concat (nreverse raw)))
+                          (at (string-search lispm-api--status-marker output))
+                          (status (and at (string-to-number
+                                           (substring output (+ at (length lispm-api--status-marker))))))
+                          (body (string-trim (if at (substring output 0 at) output)))
+                          (json (condition-case nil (lispm-json-decode body) (json-error nil))))
+                     (if (eql status 200)
+                         (funcall callback (lispm-api--parse-models-response json) nil)
+                       (let* ((err-obj (and (consp json) (alist-get 'error json)))
+                              (msg (or (and (consp err-obj) (alist-get 'message err-obj))
+                                       (and (stringp err-obj) err-obj)
+                                       (lispm-api-clean-error-body status body))))
+                         (funcall callback nil (if (string-empty-p msg) "Request failed" msg))))))))))
+        (process-send-string proc curl-config)
+        (process-send-eof proc)
+        proc)
+    (error
+     (funcall callback nil (error-message-string err))
+     nil)))
+
 (defun lispm-api--error-plist (status err)
   "The error plist for HTTP STATUS and the error object or string ERR."
   (list :status status
@@ -307,7 +454,7 @@ CLIENT-ERROR is an error raised while decoding, if any."
               ((and (consp json) (alist-get 'error json))
                (funcall on-error (lispm-api--error-plist status (alist-get 'error json))))
               (t (funcall on-error (list :status status :type "bad_response"
-                                         :message (lispm-truncate body 500)))))))
+                                         :message (lispm-api-clean-error-body status body)))))))
      ((and (eql status 200) err)
       (funcall on-error (lispm-api--error-plist status err)))
      ((and (eql status 200) (funcall (plist-get shape :complete) state))
@@ -323,7 +470,7 @@ CLIENT-ERROR is an error raised while decoding, if any."
         (funcall on-error
                  (lispm-api--error-plist
                   status (or (and (consp json) (alist-get 'error json))
-                             (lispm-truncate body 500)))))))))
+                             (lispm-api-clean-error-body status body)))))))))
 
 (defun lispm-api-retryable-p (err)
   "Non-nil if the error plist ERR is worth retrying."

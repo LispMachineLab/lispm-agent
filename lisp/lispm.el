@@ -4,8 +4,8 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-agent
-;; Version: 0.25.0
-;; Package-Requires: ((emacs "30.1") (mcp "0.1") (eat "0.9") (lispm-ui "0.13.1") (lispm-auth "0.2.8"))
+;; Version: 0.26.0
+;; Package-Requires: ((emacs "30.1") (mcp "0.1") (eat "0.9") (lispm-ui "0.14.2") (lispm-auth "0.2.11"))
 ;; Keywords: tools, ai
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -242,8 +242,10 @@ project.  See lispm-characters.el."
 
 ;;;###autoload
 (defun lispm-resume (session)
-  "Resume a recorded SESSION, sessions of the current project first."
-  (interactive (list (lispm--read-session (lispm-tr "Resume session: "))))
+  "Resume a recorded SESSION, sessions of the current project first.
+With a prefix argument, include archived sessions."
+  (interactive (list (lispm--read-session (lispm-tr "Resume session: ")
+                                          current-prefix-arg)))
   (lispm-show (lispm-resume-file (plist-get session :file))))
 
 (defun lispm-resume-agents ()
@@ -275,11 +277,31 @@ say whether to go on, others go on.  Return the agents resumed."
           ((< seconds 86400) (lispm-tr "%dh" (/ seconds 3600)))
           (t (lispm-tr "%dd" (/ seconds 86400))))))
 
-(defun lispm--read-session (prompt)
-  "Read a recorded session with PROMPT; return its description."
+(defun lispm--agent-session (session)
+  "Convert native SESSION description into a `lispm-agents' session plist."
+  (list :agent 'lispm
+        :id (plist-get session :id)
+        :cwd (plist-get session :root)
+        :title (plist-get session :title)
+        :started (plist-get session :started)
+        :time (plist-get session :time)
+        :file (plist-get session :file)
+        :parent (plist-get session :parent)))
+
+(defun lispm--read-session (prompt &optional include-archived)
+  "Read a recorded session with PROMPT; return its description.
+Archived sessions are omitted unless INCLUDE-ARCHIVED or `current-prefix-arg'."
   (let* ((here (lispm-project-directory (lispm-project-root)))
          (here-p (lambda (s) (string-prefix-p here (plist-get s :file))))
-         (sessions (lispm-sessions))
+         (all (lispm-sessions))
+         (archived (unless (or include-archived current-prefix-arg)
+                     (lispm-agents-archive-map (mapcar #'lispm--agent-session all))))
+         (sessions (if archived
+                       (seq-remove (lambda (s)
+                                     (lispm-agents-archived-p
+                                      (lispm--agent-session s) archived))
+                                   all)
+                     all))
          (sessions (append (seq-filter here-p sessions) (seq-remove here-p sessions)))
          (table (make-hash-table :test #'equal))
          (labels (mapcar (lambda (s)
@@ -326,6 +348,8 @@ A standing agent starts a new conversation; otherwise a new agent starts."
 AGENT is the running agent of the current project, or a new one."
   (interactive (let ((agent (or (lispm--project-agent) (lispm-start))))
                  (list agent (read-string (lispm-tr "Ask %s: " (lispm-agent-name agent))))))
+  (when (and (called-interactively-p 'any) (null (lispm-backend-name agent)))
+    (lispm-maybe-setup-model agent))
   (lispm-tell agent text)
   (display-buffer (lispm-agent-display-buffer agent)))
 
@@ -334,13 +358,16 @@ AGENT is the running agent of the current project, or a new one."
   "Ask the current project's agent TEXT about the region from BEG to END."
   (interactive (list (region-beginning) (region-end)
                      (read-string (lispm-tr "Ask about the region: "))))
-  (lispm-ask (or (lispm--project-agent) (lispm-start))
-             (format "%s\n\nThis concerns lines %d-%d of %s:\n\n%s"
-                     text (line-number-at-pos beg) (line-number-at-pos end)
-                     (if buffer-file-name
-                         (format "the file %s" (abbreviate-file-name buffer-file-name))
-                       (format "the buffer %s" (buffer-name)))
-                     (buffer-substring-no-properties beg end))))
+  (let ((agent (or (lispm--project-agent) (lispm-start))))
+    (when (and (called-interactively-p 'any) (null (lispm-backend-name agent)))
+      (lispm-maybe-setup-model agent))
+    (lispm-ask agent
+               (format "%s\n\nThis concerns lines %d-%d of %s:\n\n%s"
+                       text (line-number-at-pos beg) (line-number-at-pos end)
+                       (if buffer-file-name
+                           (format "the file %s" (abbreviate-file-name buffer-file-name))
+                         (format "the buffer %s" (buffer-name)))
+                       (buffer-substring-no-properties beg end)))))
 
 (defun lispm-show-request (agent)
   "Show the request AGENT would send next: exactly what the model sees."
@@ -490,6 +517,147 @@ AGENT is the running agent of the current project, or a new one."
     (if lispm-mode-line-mode
         (add-to-list 'global-mode-string entry t)
       (setq global-mode-string (delete entry global-mode-string)))))
+
+;;;; Native `lispm' provider in `lispm-agents'
+
+(defun lispm-agent-sessions ()
+  "Return every recorded LispM session as `lispm-agents' session plists."
+  (mapcar #'lispm--agent-session (lispm-sessions)))
+
+(defun lispm--compose-buffer (buffer)
+  "Place point at the end of BUFFER for input composition and return BUFFER."
+  (with-current-buffer buffer
+    (goto-char (point-max)))
+  buffer)
+
+(defun lispm-agent-new (directory &optional role)
+  "Start a LispM agent of ROLE in DIRECTORY and return its display buffer."
+  (let ((agent (lispm-start role directory)))
+    (prog1 (lispm--compose-buffer (lispm-agent-display-buffer agent))
+      (lispm-maybe-setup-model agent))))
+
+(defun lispm-agent-resume (session)
+  "Resume LispM SESSION and return its display buffer."
+  (lispm--compose-buffer
+   (lispm-agent-display-buffer (lispm-resume-file (plist-get session :file)))))
+
+(defun lispm-agent-buffer-p (buffer)
+  "Return non-nil when BUFFER is the live primary buffer of a LispM session.
+In the chat interface, the chat view represents the conversation once
+created; a background agent without a chat view yet is represented by
+its session transcript so every live agent appears once."
+  (and (buffer-live-p buffer)
+       (if (eq lispm-interface 'chat)
+           (or (and (eq (buffer-local-value 'major-mode buffer) 'lispm-chat-mode)
+                    (buffer-local-value 'lispm-chat-agent buffer))
+               (when-let* ((_ (buffer-local-value 'lispm-session-mode buffer))
+                           (agent (buffer-local-value 'lispm-session-agent buffer)))
+                 (and (not (buffer-live-p (lispm-agent-view agent)))
+                      agent)))
+         (and (buffer-local-value 'lispm-session-mode buffer)
+              (buffer-local-value 'lispm-session-agent buffer)))
+       t))
+
+(defun lispm--buffer-agent (&optional buffer)
+  "Return the LispM agent of BUFFER (default current buffer), or nil."
+  (let ((buf (or buffer (current-buffer))))
+    (and (buffer-live-p buf)
+         (or (buffer-local-value 'lispm-chat-agent buf)
+             (buffer-local-value 'lispm-session-agent buf)))))
+
+(defun lispm-agent-buffer-display (buffer)
+  "Return the user-facing display buffer for LispM session BUFFER."
+  (if-let* ((agent (lispm--buffer-agent buffer)))
+      (lispm--compose-buffer (lispm-agent-display-buffer agent))
+    buffer))
+
+(defun lispm-agent-send (buffer text)
+  "Insert TEXT at the end of LispM BUFFER's composer without submitting."
+  (let ((target (lispm-agent-buffer-display buffer)))
+    (with-current-buffer target
+      (goto-char (point-max))
+      (unless (or (bolp) (eq major-mode 'lispm-chat-mode))
+        (insert "\n"))
+      (insert text))))
+
+(defun lispm-agent-submit (buffer text)
+  "Submit TEXT immediately as the user's next message to LispM BUFFER."
+  (let ((target (lispm-agent-buffer-display buffer)))
+    (if-let* ((agent (lispm--buffer-agent target)))
+        (progn
+          (lispm-stop-at-condition agent)
+          (lispm-tell agent text)
+          (lispm-chat-schedule agent))
+      (lispm-agent-send target text))))
+
+(defun lispm-agent-rename (session title)
+  "Rename recorded LispM SESSION to TITLE."
+  (lispm-rename-session (plist-get session :file) title))
+
+(defun lispm-agent-files (session)
+  "Return every file recording LispM SESSION."
+  (lispm-session-files (plist-get session :id)))
+
+(defun lispm--tag-buffer ()
+  "Tag the current LispM chat or session buffer with its session id and title."
+  (when-let* ((agent (lispm--buffer-agent)))
+    (let* ((id (lispm-agent-id agent))
+           (session-buf (lispm-agent-buffer agent))
+           (recorded (and id (gethash (lispm-agents-session-key (list :agent 'lispm :id id))
+                                      (lispm-agents-opened-times))))
+           (launched (or (and (buffer-live-p session-buf)
+                              (buffer-local-value 'lispm-agents-buffer-launched session-buf))
+                         recorded)))
+      (unless (equal id lispm-agents-buffer-session-id)
+        (setq lispm-agents-buffer-launched (or launched (float-time))))
+      (setq lispm-agents-buffer-session-id id
+            lispm-agents-buffer-title (or (lispm-session-title agent)
+                                          lispm-agents-buffer-title
+                                          (symbol-name (lispm-agent-name agent)))))))
+
+(defun lispm--agent-buffer-status (buffer)
+  "Return the `lispm-agents-status-functions' record for LispM BUFFER, or nil."
+  (when (lispm-agent-buffer-p buffer)
+    (when-let* ((agent (lispm--buffer-agent buffer)))
+      (lispm-agent-status-record agent))))
+
+(defun lispm--agent-changed (agent)
+  "Keep AGENT's chat view tagged, unarchive on user turns, and notify lists."
+  (when (lispm-agent-p agent)
+    (let ((view (lispm-agent-view agent)))
+      (when (buffer-live-p view)
+        (with-current-buffer view (lispm--tag-buffer))))
+    (when (and (lispm-agent-busy-p agent) (lispm-agent-attended agent))
+      (lispm-agents-user-wrote 'lispm (lispm-agent-id agent)))
+    (run-hooks 'lispm-agents-changed-hook)))
+
+(unless (assq 'lispm lispm-agents-defined)
+  (lispm-agents-define
+   'lispm
+   :name "LispM"
+   :text-icon "λ"
+   :command #'lispm
+   :key "l"
+   :built-in t
+   :sessions #'lispm-agent-sessions
+   :new #'lispm-agent-new
+   :resume #'lispm-agent-resume
+   :buffer-p #'lispm-agent-buffer-p
+   :display-buffer #'lispm-agent-buffer-display
+   :send #'lispm-agent-send
+   :submit #'lispm-agent-submit
+   :rename #'lispm-agent-rename
+   :files #'lispm-agent-files
+   :short-id (lambda (id) (car (last (split-string id "-")))))
+  (when-let* ((entry (assq 'lispm lispm-agents-defined)))
+    (setq lispm-agents-defined
+          (cons entry (assq-delete-all 'lispm lispm-agents-defined)))))
+
+(add-hook 'lispm-chat-mode-hook #'lispm--tag-buffer)
+(add-hook 'lispm-session-mode-hook #'lispm--tag-buffer)
+(add-hook 'lispm-agents-status-functions #'lispm--agent-buffer-status)
+(add-hook 'lispm-state-change-functions #'lispm--agent-changed)
+(add-hook 'lispm-title-change-functions #'lispm--agent-changed)
 
 ;; The editor's agents get LispM's tools whenever they are about.
 (with-eval-after-load 'lispm-agents-mcp

@@ -61,8 +61,10 @@
 (require 'lispm-memory)
 (require 'lispm-inspect)
 (require 'lispm-sandbox)
+(require 'lispm-settings)
 (require 'lispm-chat-items)
 (require 'lispm-chat-view)
+(require 'project)
 (require 'yank-media)
 (require 'dnd)
 
@@ -78,6 +80,9 @@
 (defvar-local lispm-chat--history-index nil
   "Position in `lispm-chat--history' while browsing it, or nil.")
 
+(defvar-local lispm-chat--saved-draft nil
+  "Unsent draft preserved while browsing `lispm-chat--history'.")
+
 (defcustom lispm-chat-menu-lines 10
   "Most / commands the menu under the input shows at once."
   :type 'natnum
@@ -86,14 +91,11 @@
 (defvar-local lispm-chat--menu-choice 0
   "Index of the command chosen in the menu of / commands.")
 
-
 (defvar-local lispm-chat--jump-overlays nil
   "Window-specific jump-to-bottom button overlays in this chat buffer.")
 
-
 (defvar-local lispm-chat--jump-timer nil
   "Idle timer debouncing `lispm-chat--refresh-jump-bars' after commands.")
-
 
 ;;;; Input
 
@@ -123,8 +125,9 @@ elsewhere, as entries of `lispm-chat-commands'.  Nil otherwise, and
 then no menu shows."
   (when (and (markerp lispm-chat-input-start) (marker-position lispm-chat-input-start))
     (let ((input (lispm-chat--input)))
-      (when (string-match "\\`/\\([a-z]*\\)\\'" input)
-        (let* ((word (match-string 1 input))
+      (when (let ((case-fold-search nil))
+              (string-match "\\`/\\([A-Za-z]*\\)\\'" input))
+        (let* ((word (downcase (match-string 1 input)))
                (starting (seq-filter (lambda (command) (string-prefix-p word (car command)))
                                      lispm-chat-commands)))
           (append starting
@@ -180,23 +183,30 @@ chosen again."
       (setq lispm-chat--menu-choice 0))
     (when (overlayp lispm-chat--footer)
       (let* ((menu (lispm-chat--menu))
+             (empty-p (and lispm-chat-input-start (= lispm-chat-input-start (point-max))))
+             (draft-prompt-p (and (not empty-p) (lispm-chat-prompting-p)))
+             (base-hint (if (display-graphic-p)
+                            (lispm-tr "/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt")
+                          ;; A text terminal sends Return alike with Shift held.
+                          (lispm-tr "/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt")))
              (footer
-             (concat (if (and lispm-chat-input-start (= lispm-chat-input-start (point-max)))
-                         (propertize (cond ((not (lispm-chat-prompting-p))
-                                            (lispm-tr "Try \"explain this project\", or / for commands"))
-                                           ((lispm-chat-condition)
-                                            (lispm-tr "Choose above with its number, or write to stop and send"))
-                                           (t (lispm-tr "Answer above with 1, 2 or 3")))
-                                     'face 'lispm-chat-dim)
-                       " ")
-                     "\n" (lispm-chat-rule) "\n"
-                     (if menu
-                         (lispm-chat--menu-lines menu)
-                       (propertize (concat "  " (if (display-graphic-p)
-                                                  (lispm-tr "/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt")
-                                                ;; A text terminal sends Return alike with Shift held.
-                                                (lispm-tr "/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt")))
-                                   'face 'lispm-chat-dim)))))
+              (concat (if empty-p
+                          (propertize (cond ((not (lispm-chat-prompting-p))
+                                             (lispm-tr "Try \"explain this project\", or / for commands"))
+                                            ((lispm-chat-condition)
+                                             (lispm-tr "Choose above with its number, or C-c C-c to stop"))
+                                            (t (lispm-tr "Answer above with 1, 2 or 3")))
+                                      'face 'lispm-chat-dim)
+                        " ")
+                      "\n" (lispm-chat-rule) "\n"
+                      (if menu
+                          (lispm-chat--menu-lines menu)
+                        (propertize (concat "  "
+                                            (if draft-prompt-p
+                                                (concat (lispm-tr "M-1, M-2 or M-3 answers above") " · ")
+                                              "")
+                                            base-hint)
+                                    'face 'lispm-chat-dim)))))
         ;; The footer is drawn at the end of the input, where point usually
         ;; is, and Emacs would draw the cursor after it, below the hints.
         ;; Put it on the footer's first character instead: the placeholder,
@@ -206,6 +216,15 @@ chosen again."
         (add-text-properties 0 (length footer) '(line-prefix "" wrap-prefix "") footer)
         (overlay-put lispm-chat--footer 'after-string footer)))))
 
+(defun lispm-chat--slash-token (text)
+  "Parse TEXT if it begins with a slash command token; return `(CMD . ARG)' or nil."
+  (let ((case-fold-search nil))
+    (when (string-match
+           "\\`/\\([A-Za-z][A-Za-z0-9_-]*\\)\\(?:[ \t\n]+\\(\\(?:.\\|\n\\)*\\)\\|\\'\\)"
+           text)
+      (cons (downcase (match-string 1 text))
+            (string-trim (or (match-string 2 text) ""))))))
+
 (defun lispm-chat-return ()
   "Send what is written, or answer the approval prompt if nothing is.
 While the menu of / commands shows, run the command chosen there.
@@ -214,12 +233,16 @@ or show the item at point in full, or act as one of
 `lispm-act-functions' does there."
   (interactive)
   (cond ((not (lispm-chat--in-input-p))
-         (cond ((lispm-object-at) (lispm-act-at-point))
+         (cond ((get-text-property (point) 'lispm-code-badge)
+                (lispm-chat-copy-code-block))
+               ((lispm-object-at) (lispm-act-at-point))
                ((get-text-property (point) 'lispm-chat-key) (lispm-chat-toggle))
                ((run-hook-with-args-until-success 'lispm-act-functions))
                (t (goto-char (point-max)))))
         ((and (string-blank-p (lispm-chat--input)) (lispm-chat-prompting-p))
-         (lispm-chat-choose))
+         (if (lispm-chat-prompt-in-grace-p)
+             (message "%s" (lispm-tr "Prompt just appeared — press again to answer"))
+           (lispm-chat-choose)))
         (t (when-let* ((menu (lispm-chat--menu)))
              (lispm-chat-set-input (concat "/" (lispm-chat--menu-command menu))))
            (lispm-chat-send))))
@@ -230,14 +253,21 @@ or show the item at point in full, or act as one of
   (let ((text (string-trim (lispm-chat--input)))
         (agent lispm-chat-agent))
     (unless (string-empty-p text)
-      (push text lispm-chat--history)
-      (setq lispm-chat--history-index nil)
-      (lispm-chat-set-input "")
-      (if (string-match-p "\\`/[a-z]" text)
-          (lispm-chat--command agent text)
-        ;; Writing while the turn waits at a condition stops it there,
-        ;; as writing after a failed turn always did.
-        (lispm-stop-at-condition agent)
+      (if-let* ((slash (lispm-chat--slash-token text)))
+          (let ((entry (assoc (car slash) lispm-chat-commands)))
+            (unless entry
+              (user-error "%s" (lispm-tr "No command /%s; /help lists commands" (car slash))))
+            (push text lispm-chat--history)
+            (setq lispm-chat--history-index nil
+                  lispm-chat--saved-draft nil)
+            (lispm-chat-set-input "")
+            (funcall (nth 1 entry) agent (cdr slash)))
+        (when (or (lispm-agent-condition agent) (lispm-asked-condition agent))
+          (user-error "%s" (lispm-tr "Answer the condition above first (M-1, M-2, …), or C-c C-c to stop")))
+        (push text lispm-chat--history)
+        (setq lispm-chat--history-index nil
+              lispm-chat--saved-draft nil)
+        (lispm-chat-set-input "")
         (lispm-tell agent text)
         (lispm-chat-schedule agent)))))
 
@@ -384,8 +414,21 @@ Optional argument ARG specifies how many lines or direction to kill."
   "A command giving the Nth answer to the prompt shown, else typing."
   (lambda ()
     (interactive)
-    (unless (and (string-empty-p (lispm-chat--input)) (lispm-chat-answer n))
-      (lispm-chat-self-insert))))
+    (cond
+     ((and (string-empty-p (lispm-chat--input)) (lispm-chat-prompting-p))
+      (if (lispm-chat-prompt-in-grace-p)
+          (message "%s" (lispm-tr "Prompt just appeared — press again to answer"))
+        (unless (lispm-chat-answer n)
+          (lispm-chat-self-insert))))
+     (t
+      (lispm-chat-self-insert)))))
+
+(defun lispm-chat--direct-answer-key (n)
+  "Return a command answering prompt choice N even when a draft is present."
+  (lambda ()
+    (interactive)
+    (unless (lispm-chat-answer n)
+      (user-error "%s" (lispm-tr "Nothing awaits an answer")))))
 
 (defun lispm-chat-previous ()
   "Choose the command above in the menu of / commands, or select the
@@ -413,19 +456,25 @@ next answer of an approval prompt, or move down a line."
   "Replace what is written with the previous message sent."
   (interactive)
   (when lispm-chat--history
+    (unless lispm-chat--history-index
+      (setq lispm-chat--saved-draft (lispm-chat--input)))
     (setq lispm-chat--history-index
           (min (1- (length lispm-chat--history))
                (if lispm-chat--history-index (1+ lispm-chat--history-index) 0)))
     (lispm-chat-set-input (nth lispm-chat--history-index lispm-chat--history))))
 
 (defun lispm-chat-history-next ()
-  "Replace what is written with the next message sent, or clear it."
+  "Replace what is written with the next message sent, or restore the saved draft."
   (interactive)
-  (if (and lispm-chat--history-index (> lispm-chat--history-index 0))
-      (progn (cl-decf lispm-chat--history-index)
-             (lispm-chat-set-input (nth lispm-chat--history-index lispm-chat--history)))
-    (setq lispm-chat--history-index nil)
-    (lispm-chat-set-input "")))
+  (when lispm-chat--history-index
+    (if (> lispm-chat--history-index 0)
+        (progn
+          (cl-decf lispm-chat--history-index)
+          (lispm-chat-set-input (nth lispm-chat--history-index lispm-chat--history)))
+      (let ((draft (or lispm-chat--saved-draft "")))
+        (setq lispm-chat--history-index nil
+              lispm-chat--saved-draft nil)
+        (lispm-chat-set-input draft)))))
 
 (defun lispm-chat-toggle ()
   "Show the item at point in full, or briefly again; in the input, complete:
@@ -444,7 +493,8 @@ while the menu of / commands shows, to the command chosen there."
 (defun lispm-chat-interrupt ()
   "Stop what the agent is doing."
   (interactive)
-  (if (lispm-agent-busy-p lispm-chat-agent)
+  (if (or (lispm-agent-busy-p lispm-chat-agent)
+          (lispm-agent-suspended lispm-chat-agent))
       (lispm-abort lispm-chat-agent)
     (message "%s" (lispm-tr "Nothing to interrupt"))))
 
@@ -476,7 +526,8 @@ The descriptions are English, translated where shown.")
     ("C-n, C-p" ,(lispm-tr-noop "choose in the menu of / commands, or an answer to a prompt"))
     ("M-p, M-n" ,(lispm-tr-noop "previous and next messages sent"))
     ("C-c C-c" ,(lispm-tr-noop "interrupt the agent"))
-    ("1, 2, 3" ,(lispm-tr-noop "answer an approval prompt (or up, down and RET)"))
+    ("1, 2, 3" ,(lispm-tr-noop "answer an approval prompt (or M-1..M-5 while typing)"))
+    ("C-c M-w" ,(lispm-tr-noop "copy the code block at or before point without indentation"))
     ("C-c C-a" ,(lispm-tr-noop "attach a file: an image or a video the agent sees (pasting or dropping one attaches it too)"))
     ("C-c C-y" ,(lispm-tr-noop "review the call awaiting approval, in full, in the org transcript"))
     ("C-c C-t" ,(lispm-tr-noop "the org transcript")))
@@ -485,11 +536,13 @@ translated where shown.")
 
 (defun lispm-chat--command (agent text)
   "Run the / command TEXT for AGENT."
-  (let* ((words (split-string (substring text 1)))
-         (entry (assoc (car words) lispm-chat-commands)))
-    (if entry
-        (funcall (nth 1 entry) agent (string-join (cdr words) " "))
-      (message "%s" (lispm-tr "Unknown command /%s; /help lists them" (car words))))))
+  (let* ((slash (lispm-chat--slash-token text))
+         (cmd (or (car slash) (downcase (car (split-string (substring text 1))))))
+         (arg (if slash (cdr slash) (string-join (cdr (split-string (substring text 1))) " ")))
+         (entry (assoc cmd lispm-chat-commands)))
+    (unless entry
+      (user-error "%s" (lispm-tr "No command /%s; /help lists commands" cmd)))
+    (funcall (nth 1 entry) agent arg)))
 
 (defun lispm-chat-help (_agent _argument)
   "Show the commands and keys of the chat."
@@ -638,19 +691,52 @@ ARGUMENT edit edits the rules of the level Custom instead."
   "End AGENT."
   (lispm-retire agent))
 
+(defun lispm-chat--attach-completion-table (root)
+  "Return a completion table of project and filesystem paths under ROOT."
+  (let ((proj-files
+         (when-let* ((proj (let ((default-directory root)) (project-current))))
+           (mapcar (lambda (f) (file-relative-name f root)) (project-files proj)))))
+    (completion-table-in-turn
+     proj-files
+     (lambda (string pred action)
+       (let ((default-directory root))
+         (completion-file-name-table string pred action))))))
+
 (defun lispm-chat--complete ()
-  "Complete the / command being written, or the @name of a character."
+  "Complete `/command', `/model', `/sandbox', `/attach', or `@character'."
   (when (lispm-chat--in-input-p)
     (let ((name (save-excursion
                   (skip-chars-backward "[:alnum:]_-" lispm-chat-input-start)
-                  (and (eq (char-before) ?@) (point)))))
+                  (and (eq (char-before) ?@) (point))))
+          (arg-info (save-excursion
+                      (goto-char lispm-chat-input-start)
+                      (let ((case-fold-search t))
+                        (when (looking-at "/\\(model\\|sandbox\\|attach\\)[ \t]+")
+                          (cons (downcase (match-string-no-properties 1))
+                                (match-end 0)))))))
       (cond
        ((save-excursion
           (goto-char lispm-chat-input-start)
-          (looking-at "/[a-z]*\\'"))
+          (let ((case-fold-search nil))
+            (looking-at "/[A-Za-z]*\\'")))
         (list (1+ lispm-chat-input-start) (point-max)
               (mapcar #'car lispm-chat-commands)
               :exclusive 'no))
+       ((and arg-info (>= (point) (cdr arg-info)))
+        (pcase (car arg-info)
+          ("model"
+           (list (cdr arg-info) (point)
+                 (delete-dups (delq nil (mapcar (lambda (c) (plist-get c :model))
+                                                (lispm-model-choices))))
+                 :exclusive 'no))
+          ("sandbox"
+           (list (cdr arg-info) (point)
+                 '("none" "low" "middle" "high" "custom" "edit")
+                 :exclusive 'no))
+          ("attach"
+           (list (cdr arg-info) (point)
+                 (lispm-chat--attach-completion-table (lispm-chat-root))
+                 :exclusive 'no))))
        ((and name (lispm-characters))
         (list name (point) (mapcar #'lispm-character-title* (lispm-characters))
               :exclusive 'no))))))
@@ -784,11 +870,37 @@ When invoked by mouse EVENT, select the clicked window first."
   "C-c C-t" #'lispm-chat-transcript
   "C-c C-y" #'lispm-chat-review
   "C-c C-a" #'lispm-chat-attach
-  "1" (lispm-chat--answer-key 1)
-  "2" (lispm-chat--answer-key 2)
-  "3" (lispm-chat--answer-key 3)
-  "4" (lispm-chat--answer-key 4)
-  "5" (lispm-chat--answer-key 5))
+  "C-c M-w" #'lispm-chat-copy-code-block)
+
+(dotimes (i 5)
+  (let ((n (1+ i)))
+    (keymap-set lispm-chat-mode-map (number-to-string n) (lispm-chat--answer-key n))
+    (keymap-set lispm-chat-mode-map (format "M-%d" n) (lispm-chat--direct-answer-key n))
+    (keymap-set lispm-chat-mode-map (format "C-c %d" n) (lispm-chat--direct-answer-key n))))
+
+(defun lispm-chat-kill-buffer-query ()
+  "Confirm before killing a chat buffer with an active non-standing agent or draft."
+  (if (or noninteractive lispm-chat-closing)
+      t
+    (let* ((agent lispm-chat-agent)
+           (active (and agent
+                        (not (lispm-agent-standing agent))
+                        (or (lispm-agent-busy-p agent)
+                            (lispm-open-calls agent)
+                            (lispm-agent-inbox agent))))
+           (draft (and (markerp lispm-chat-input-start)
+                       (marker-position lispm-chat-input-start)
+                       (not (string-blank-p (lispm-chat--input))))))
+      (cond
+       ((and active draft)
+        (y-or-n-p (lispm-tr "Stop active agent %s and discard your unsent draft? "
+                            (lispm-agent-name agent))))
+       (active
+        (y-or-n-p (lispm-tr "Stop active agent %s and close this chat? "
+                            (lispm-agent-name agent))))
+       (draft
+        (y-or-n-p (lispm-tr "Discard your unsent draft and close this chat? ")))
+       (t t)))))
 
 (define-derived-mode lispm-chat-mode nil "LispM"
   "Talk to a LispM agent.
@@ -799,6 +911,8 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (lispm-disable-line-numbers)
   (setq-local word-wrap t
               truncate-lines nil
+              completion-ignore-case t
+              filter-buffer-substring-function #'lispm-chat-filter-buffer-substring
               lispm-chat-expanded (make-hash-table :test #'equal)
               lispm-chat-rendered (make-hash-table :test #'equal))
   (visual-line-mode 1)
@@ -810,6 +924,7 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)
   (add-hook 'post-command-hook #'lispm-chat--schedule-jump-bars nil t)
   (add-hook 'window-scroll-functions #'lispm-chat--schedule-jump-bars nil t)
+  (add-hook 'kill-buffer-query-functions #'lispm-chat-kill-buffer-query nil t)
   (add-hook 'kill-buffer-hook #'lispm-chat--killed nil t)
   (add-hook 'window-size-change-functions #'lispm-chat--resized nil t)
   (add-hook 'display-line-numbers-mode-hook #'lispm-chat--resized nil t)

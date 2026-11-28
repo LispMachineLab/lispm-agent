@@ -619,16 +619,25 @@ not call this.  The ordering survives closing Emacs and archiving."
        (plist-put state :opened
                   (cons (cons key time) (assoc-delete-all key (plist-get state :opened))))))))
 
-(defun lispm-agents-archived-p (session &optional archived-map)
-  "Return non-nil when SESSION or one of its ancestors is archived.
+(defun lispm-agents-archived-p (session-or-agent &optional id-or-map archived-map)
+  "Return non-nil when SESSION-OR-AGENT or one of its ancestors is archived.
+SESSION-OR-AGENT is either a session plist `(:agent AGENT :id ID ...)'
+with optional hash table ID-OR-MAP, or an agent symbol with string
+session ID-OR-MAP and optional hash table ARCHIVED-MAP.
 Session lists index every parent link before callers filter their rows.
-Only explicit archive choices are persisted; descendants inherit them.
-Optional ARCHIVED-MAP overrides the effective archive hash table."
-  (let ((archived (or archived-map (lispm-agents--effective-archive))))
-    (or (gethash (lispm-agents-session-key session) archived)
-        (when-let* ((parent (plist-get session :parent)))
-          (gethash (lispm-agents-session-key (list :agent (plist-get session :agent) :id parent))
-                   archived)))))
+Only explicit archive choices are persisted; descendants inherit them."
+  (let* ((pair-p (and (symbolp session-or-agent) (not (null session-or-agent))))
+         (session (if pair-p
+                      (list :agent session-or-agent :id id-or-map)
+                    session-or-agent))
+         (archived (or (if pair-p archived-map id-or-map)
+                       (lispm-agents--effective-archive))))
+    (and (plist-get session :id)
+         (or (gethash (lispm-agents-session-key session) archived)
+             (when-let* ((parent (plist-get session :parent)))
+               (gethash (lispm-agents-session-key
+                         (list :agent (plist-get session :agent) :id parent))
+                        archived))))))
 
 (defun lispm-agents-archived-snapshot ()
   "Read archive keys as `(KEYS . KNOWN)' without mutating the state file.

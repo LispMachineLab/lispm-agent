@@ -1084,6 +1084,19 @@ observers, as the runtime's agent status does for other interfaces."
     (when (lispm-agent-inbox agent)
       (run-at-time 0 nil #'lispm-turns-drain-inbox agent))))
 
+(defun lispm--context-overflow-error-p (err)
+  "Return non-nil when API error plist ERR indicates context window overflow."
+  (let ((type (or (plist-get err :type) ""))
+        (msg (or (plist-get err :message) ""))
+        (case-fold-search t))
+    (or (member (downcase type)
+                '("context_length_exceeded" "model_context_window_exceeded"))
+        (string-match-p
+         (concat "context_length_exceeded\\|model_context_window_exceeded"
+                 "\\|prompt is too long\\|maximum context length"
+                 "\\|too many tokens\\|context window exceeded")
+         msg))))
+
 (defun lispm--on-error (agent err request attempt)
   "Handle the failure ERR of AGENT's REQUEST envelope, try ATTEMPT."
   (when (eq (lispm-agent-state agent) 'requesting)
@@ -1097,6 +1110,12 @@ observers, as the runtime's agent status does for other interfaces."
         (setq-local lispm-context-images 0))
       (cl-decf (lispm-agent-steps agent))
       (lispm-turns-request agent))
+     ((lispm--context-overflow-error-p err)
+      (funcall lispm-runtime-signal-function
+               agent 'context-full
+               (format "Context window exceeded%s: %s: %s"
+                       (if (plist-get err :status) (format " (HTTP %s)" (plist-get err :status)) "")
+                       (plist-get err :type) (plist-get err :message))))
      ((and (lispm-api-retryable-p err) (< attempt lispm-api-max-retries))
       (let ((delay (* 2 (expt 2 attempt))))
         (lispm-set-state agent 'requesting
@@ -1120,7 +1139,8 @@ observers, as the runtime's agent status does for other interfaces."
                  (if (and raised (null (lispm-agent-max-tokens agent)))
                      (format "\nThe output limit raised to %d for this turn is back to %d."
                              raised (lispm-turns-max-tokens agent))
-                   ""))))))))
+                   ""))
+         :status (plist-get err :status)))))))
 
 
 (setq lispm-runtime-live-delete-function #'lispm-turns-live-delete)

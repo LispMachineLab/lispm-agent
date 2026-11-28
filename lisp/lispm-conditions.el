@@ -43,10 +43,24 @@
 ;; the user does, in the chat, the org transcript or the agenda.
 ;; `abort' ends the turn as it ended before: a note, nothing more.
 
+(defun lispm--offer-setup-model-restart-p (agent message props)
+  "Return non-nil when `setup-model' applies to AGENT's failed request."
+  (let ((case-fold-search t))
+    (or (null (lispm-backend-name agent))
+        (memq (plist-get props :status) '(401 403))
+        (and (stringp message)
+             (string-match-p
+              (concat "no model backend\\|no api key\\|http 40[13]\\b"
+                      "\\|authentication_error\\|invalid_api_key"
+                      "\\|permission_error\\|unauthorized")
+              message)))))
+
 (defvar lispm-condition-types
   `((request-failed
      :title ,(lispm-tr-noop "Request failed")
      :restarts ((retry ,(lispm-tr-noop "Retry the request") lispm--restart-retry)
+                (setup-model ,(lispm-tr-noop "Set up a model…") lispm--restart-setup-model
+                             nil lispm--offer-setup-model-restart-p)
                 (use-model ,(lispm-tr-noop "Retry with another backend or model")
                            lispm--restart-use-model lispm-read-model)
                 (abort ,(lispm-tr-noop "Stop here") lispm--restart-abort)))
@@ -163,7 +177,12 @@ by `lispm-condition-handlers', or by the user.  PROPS: :resume
 non-nil if a turn waits in the middle, for a condition signaled
 between turns (`compaction-failed')."
   (let* ((spec (lispm--condition-spec type))
-         (restarts (mapcar #'car (plist-get spec :restarts)))
+         (restarts (delq nil
+                         (mapcar (lambda (r)
+                                   (when (or (null (nth 4 r))
+                                             (funcall (nth 4 r) agent message props))
+                                     (car r)))
+                                 (plist-get spec :restarts))))
          (id (lispm-in-session agent
                (format "c%d" (1+ (count-matches "^:CONDITION_ID:" (point-min) (point-max))))))
          (resume (plist-get props :resume))
@@ -383,6 +402,21 @@ If the restart needs a value, ask the user for it."
   "Send AGENT's request again."
   (lispm-turns-request agent))
 
+(defun lispm--restart-setup-model (agent condition _value)
+  "Open model setup via `lispm-setup-model-function', then retry AGENT's turn."
+  (if (not (functionp lispm-setup-model-function))
+      (lispm-turns-finish agent (plist-get condition :message))
+    (let ((max-args (cdr (func-arity lispm-setup-model-function))))
+      (if (and (integerp max-args) (< max-args 2))
+          (progn
+            (funcall lispm-setup-model-function)
+            (if (lispm-backend-name agent)
+                (lispm-turns-request agent)
+              (lispm-turns-finish agent (plist-get condition :message))))
+        (funcall lispm-setup-model-function
+                 (lambda () (lispm-turns-request agent))
+                 (lambda () (lispm-turns-finish agent (plist-get condition :message))))))))
+
 (defun lispm--restart-continue (agent _condition _value)
   "Go on with AGENT's turn for another `lispm-max-steps' requests."
   (setf (lispm-agent-steps agent) 0)
@@ -509,7 +543,11 @@ if there is one (a response may have had nothing in it): tagged
     (lispm-in-session agent
       (goto-char marker)
       (when (and (re-search-backward "^\\* " nil t)
-                 (looking-at (lispm-transcript-heading-regexp 'assistant)))
+                 (looking-at (lispm-transcript-heading-regexp 'assistant))
+                 (not (save-excursion
+                        (re-search-forward "^\\*\\* DONE "
+                                           (lispm-transcript-subtree-end (point) 1)
+                                           t))))
         (end-of-line)
         (insert " :ignore:")))))
 

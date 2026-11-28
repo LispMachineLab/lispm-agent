@@ -33,6 +33,9 @@ endpoint.  MELPA must be in ~package-archives~ for the dependencies,
 archive holds them:
 
 #+begin_src emacs-lisp
+(require 'package)
+(add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/") t)
+
 (use-package lispm-ui
   :vc (:url "https://github.com/LispMachineLab/lispm-ui" :rev :newest))
 (use-package lispm-auth

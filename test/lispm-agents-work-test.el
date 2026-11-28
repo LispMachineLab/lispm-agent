@@ -221,7 +221,8 @@
           (with-current-buffer view
             (goto-char (point-min))
             (let* ((conversation (tabulated-list-get-id))
-                   (agent (buffer-local-value 'lispm-session-agent conversation)))
+                   (agent (or (buffer-local-value 'lispm-session-agent conversation)
+                              (buffer-local-value 'lispm-chat-agent conversation))))
               (should (buffer-live-p conversation))
               (lispm-agents-work-open)
               (should (eq (window-buffer listener) (lispm-agent-view agent)))

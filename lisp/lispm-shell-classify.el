@@ -136,12 +136,51 @@ Return (CHARS . NEXT-INDEX), CHARS reversed, or throw `unsure'."
     (unless closed (throw 'unsure 'unsure))
     (cons chars i)))
 
+(defcustom lispm-shell-system-bin-directories
+  '("/bin/" "/usr/bin/" "/usr/local/bin/" "/opt/homebrew/bin/")
+  "Trusted system binary directories whose absolute paths resolve to basenames."
+  :type '(repeat string)
+  :group 'lispm)
+
+(defconst lispm-shell--unsafe-env-re
+  (concat "\\`\\(?:LD_.*\\|DYLD_.*\\|GIT_\\(?:SSH.*\\|ASKPASS\\|EXTERNAL_DIFF"
+          "\\|EXEC_PATH\\|EDITOR\\|PAGER\\|TEMPLATE_DIR\\|CONFIG_.*\\)"
+          "\\|PATH\\|CDPATH\\|IFS\\|ENV\\|BASH_ENV\\|SHELLOPTS\\|BASHOPTS"
+          "\\|ZDOTDIR\\|PROMPT_COMMAND\\|PAGER\\|MANPAGER\\|LESSOPEN\\|LESSCLOSE"
+          "\\|EDITOR\\|VISUAL\\|PYTHONSTARTUP\\|PYTHONPATH\\|NODE_OPTIONS"
+          "\\|RUBYOPT\\|PERL5OPT\\)\\'")
+  "Environment variable names that can alter binary loading or command execution.")
+
+(defun lispm-shell--assignment-p (word)
+  "Return non-nil when WORD has the form `VAR=VALUE'."
+  (let ((case-fold-search nil))
+    (and (stringp word)
+         (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" word)
+         t)))
+
+(defun lispm-shell--safe-assignment-p (word)
+  "Return non-nil when WORD is a `VAR=VALUE' assignment with a safe variable name."
+  (let ((case-fold-search nil))
+    (and (stringp word)
+         (string-match "\\`\\([A-Za-z_][A-Za-z0-9_]*\\)=" word)
+         (not (string-match-p lispm-shell--unsafe-env-re (match-string 1 word))))))
+
+(defun lispm-shell--resolve-program (program)
+  "Return basename of PROGRAM when plain or in a trusted system directory."
+  (cond
+   ((not (string-search "/" program)) program)
+   ((seq-some (lambda (dir)
+                (and (string-prefix-p dir program)
+                     (let ((rest (substring program (length dir))))
+                       (and (not (string-empty-p rest))
+                            (not (string-search "/" rest))
+                            (not (member rest '("." "..")))
+                            rest))))
+              lispm-shell-system-bin-directories))))
+
 (defun lispm-shell--valid-commands-p (commands)
-  "Return COMMANDS when non-empty and free of leading env assignments."
-  (when (or (null commands)
-            (seq-some (lambda (w)
-                        (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" (car w)))
-                      commands))
+  "Return COMMANDS when non-empty, or throw `unsure'."
+  (when (null commands)
     (throw 'unsure 'unsure))
   commands)
 
@@ -208,23 +247,129 @@ is an empty command."
         (end-command)
         (lispm-shell--valid-commands-p (nreverse commands))))))
 
+(defun lispm-shell--unwrap-env (args)
+  "Unwrap `env' ARGS into remaining command words, `(\"env\")', or nil."
+  (if (lispm-shell--env-reads-p args)
+      (cons "env" args)
+    (catch 'bad
+      (let ((tail args)
+            (in-opts t))
+        (while (and tail in-opts)
+          (let ((arg (car tail)))
+            (cond
+             ((equal arg "--") (pop tail) (setq in-opts nil))
+             ((member arg '("-i" "-" "--ignore-environment" "-0" "--null"))
+              (pop tail))
+             ((equal arg "-u")
+              (pop tail)
+              (unless tail (throw 'bad nil))
+              (pop tail))
+             ((string-prefix-p "--unset=" arg)
+              (pop tail))
+             ((string-prefix-p "-" arg)
+              (throw 'bad nil))
+             (t (setq in-opts nil)))))
+        (while (and tail (lispm-shell--assignment-p (car tail)))
+          (unless (lispm-shell--safe-assignment-p (pop tail))
+            (throw 'bad nil)))
+        (or tail '("env"))))))
+
+(defun lispm-shell--unwrap-nice (args)
+  "Unwrap `nice' ARGS into remaining command words, or nil."
+  (catch 'bad
+    (let ((tail args)
+          (in-opts t))
+      (while (and tail in-opts)
+        (let ((arg (car tail)))
+          (cond
+           ((equal arg "--") (pop tail) (setq in-opts nil))
+           ((member arg '("-n" "--adjustment"))
+            (pop tail)
+            (unless (and tail (string-match-p "\\`[+-]?[0-9]+\\'" (pop tail)))
+              (throw 'bad nil)))
+           ((or (string-match-p "\\`-[+-]?[0-9]+\\'" arg)
+                (string-match-p "\\`-n[+-]?[0-9]+\\'" arg)
+                (string-match-p "\\`--adjustment=[+-]?[0-9]+\\'" arg))
+            (pop tail))
+           ((string-prefix-p "-" arg)
+            (throw 'bad nil))
+           (t (setq in-opts nil)))))
+      tail)))
+
+(defun lispm-shell--unwrap-timeout (args)
+  "Unwrap `timeout' / `gtimeout' ARGS into remaining command words, or nil."
+  (catch 'bad
+    (let ((tail args)
+          (in-opts t))
+      (while (and tail in-opts)
+        (let ((arg (car tail)))
+          (cond
+           ((equal arg "--") (pop tail) (setq in-opts nil))
+           ((member arg '("--preserve-status" "--foreground" "-v" "--verbose"))
+            (pop tail))
+           ((member arg '("-k" "--kill-after" "-s" "--signal"))
+            (pop tail)
+            (unless tail (throw 'bad nil))
+            (pop tail))
+           ((or (string-prefix-p "-k" arg)
+                (string-prefix-p "-s" arg)
+                (string-prefix-p "--kill-after=" arg)
+                (string-prefix-p "--signal=" arg))
+            (pop tail))
+           ((string-prefix-p "-" arg)
+            (throw 'bad nil))
+           (t (setq in-opts nil)))))
+      (and tail
+           (string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)?[smhd]?\\'" (pop tail))
+           tail))))
+
+(defun lispm-shell--unwrap-command (words)
+  "Strip safe leading assignments and `env'/`nice'/`timeout' wrappers from WORDS.
+Return `(BASENAME . ARGS)' or nil when unsafe or unrecognized."
+  (let ((cur words)
+        (done nil)
+        (result nil))
+    (while (and cur (not done))
+      (while (and cur (lispm-shell--safe-assignment-p (car cur)))
+        (pop cur))
+      (if (or (null cur) (lispm-shell--assignment-p (car cur)))
+          (setq cur nil)
+        (let ((prog (lispm-shell--resolve-program (car cur)))
+              (args (cdr cur)))
+          (cond
+           ((null prog) (setq cur nil))
+           ((and (equal prog "env") (not (lispm-shell--env-reads-p args)))
+            (setq cur (lispm-shell--unwrap-env args)))
+           ((equal prog "nice")
+            (setq cur (lispm-shell--unwrap-nice args)))
+           ((member prog '("timeout" "gtimeout"))
+            (setq cur (lispm-shell--unwrap-timeout args)))
+           (t
+            (setq result (cons prog args)
+                  done t))))))
+    result))
+
 (defun lispm-shell-read-only-p (command)
   "Non-nil if the shell COMMAND only reads, as far as can be told.
 It does when it runs only programs of `lispm-shell-read-only-programs',
 each as that says it only reads, joined by pipes, && || or ;, writing
 nowhere but /dev/null, with nothing the shell would run or expand into
-a command (see `lispm-shell--words').  Any doubt answers nil: a command
-this cannot read is one that may write."
+a command (see `lispm-shell--words').  Leading safe `VAR=VALUE'
+assignments, `env'/`nice'/`timeout' wrappers, and standard system bin
+paths are unwrapped.  Any doubt answers nil."
   (when (stringp command)
     (let ((commands (lispm-shell--words command)))
       (and (listp commands)
            (seq-every-p
-            (pcase-lambda (`(,program . ,args))
-              (and (not (string-search "/" program))
-                   (let ((when (alist-get program lispm-shell-read-only-programs nil nil #'equal)))
-                     (cond ((eq when t) t)
-                           ((functionp when)
-                            (condition-case nil (and (funcall when args) t) (error nil)))))))
+            (lambda (words)
+              (when-let* ((unwrapped (lispm-shell--unwrap-command words))
+                          (program (car unwrapped))
+                          (when (alist-get program lispm-shell-read-only-programs
+                                           nil nil #'equal)))
+                (let ((args (cdr unwrapped)))
+                  (cond ((eq when t) t)
+                        ((functionp when)
+                         (condition-case nil (and (funcall when args) t) (error nil)))))))
             commands)))))
 
 (defun lispm-shell--none-of (args options)

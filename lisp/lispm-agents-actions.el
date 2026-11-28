@@ -212,11 +212,12 @@ When nil, `lispm-agents-show' displays AGENT-BUFFER.")
                  (lispm-agents-project-directory)))
          (local (seq-filter (lambda (buf) (lispm-agents-local-session-p buf root))
                             (lispm-agents-live-buffers))))
-    (or (seq-find #'lispm-agents-buffer-idle-p local)
-        (car local)
-        (if-let* ((default-agent (caar (lispm-agents-available))))
-            (lispm-agents-new default-agent root)
-          (user-error "%s" (lispm-tr "No running agent; start one first"))))))
+    (lispm-agents-display-target
+     (or (seq-find #'lispm-agents-buffer-idle-p local)
+         (car local)
+         (if-let* ((default-agent (caar (lispm-agents-available))))
+             (lispm-agents-new default-agent root)
+           (user-error "%s" (lispm-tr "No running agent; start one first")))))))
 
 (defun lispm-agents-display-for-region (agent-buffer source-buffer position)
   "Display AGENT-BUFFER alongside SOURCE-BUFFER at POSITION."

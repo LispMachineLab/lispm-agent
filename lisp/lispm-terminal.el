@@ -19,50 +19,41 @@
 
 ;;; Commentary:
 
-;; LispM's terminal: LispM with nothing but a keyboard and conversations,
-;; as a Lisp Machine's console held a listener and a who line.
-;; M-x lispm-terminal makes the frame three panes, with no menu bar,
-;; tool bar, tabs or scroll bars:
+;; LispM's terminal: M-x lispm-terminal makes the frame three panes
+;; (sessions on the left, listener chat on the right, who line below)
+;; with no menu bar, tool bar, tabs or scroll bars:
 ;;
-;;   Sessions                    │ ╭──────────────────────────────╮
-;;                               │ │ ✻ Welcome to LispM!  lispm   │
-;;   ▸ λ LispM                   │ ╰──────────────────────────────╯
-;;       Plan the week           │
-;;                               │ λ >> what is on this week?
-;;     Agents                    │
-;;     Fix the build           ! │ ⏺ Three things: …
-;;       assistant@lispm         │
-;;                               │ ──────────────────────────────
-;;                               │ λ >> █
-;;     Explain the sandbox    2h │ ──────────────────────────────
-;;       lispm                   │   / for commands · RET send · …
+;;   Sessions                    │ ✻ Welcome to LispM!  lispm
+;;   ▸ λ LispM                   │ λ >> what is on this week?
+;;       Plan the week           │ ⏺ Three things: …
+;;     Agents                    │ ──────────────────────────────
+;;     Fix the build           ! │ λ >> █
+;;       assistant@lispm         │ ──────────────────────────────
 ;;    Fri 23 Oct 14:02   ryan   ~   lispm   idle          gpt-5 via openai
 ;;
 ;; On the left, the sessions: LispM itself, the system's own agent (see
 ;; lispm-bar.el), then live and recorded sessions in opening order, each
 ;; session under the one that started it.  On the right, the listener:
 ;; the chat of one of them, where everything is done by asking.  At the
-;; bottom, the who line, as on
-;; the Lisp Machine: the time, who you are, the project and the agent
+;; bottom, the who line: the time, who you are, the project and the agent
 ;; the listener talks to, what it is doing, and its model.
 ;;
 ;; Everything has a key, none of them a function key:
 ;;
 ;;   C-c C-s   the sessions, or back to the listener from them
 ;;   C-c C-n   the next agent alive, C-c C-p the previous one
-;;   C-c C-j   any session, chosen by its title
+;;   C-c C-j   any session, chosen by its title (C-u includes archived)
 ;;   C-c C-o   a new session (with C-u, of a role chosen)
 ;;   C-c C-q   leave the terminal: the frame as it was
 ;;
 ;; and in the sessions: n and p move, RET talks to the session at point
 ;; and SPC only shows it, o opens a new one, k ends an agent, r renames
-;; a session, / jumps to one, g lists them again, q goes back to the
-;; listener, ? lists the keys.
+;; a session, / jumps to one, g lists them again (C-u includes archived),
+;; q goes back to the listener, ? lists the keys.
 ;;
 ;; From a shell, emacs -nw -f lispm-terminal starts Emacs as LispM's
 ;; terminal; from anywhere, asking LispM for the terminal, or console or
-;; TUI mode, enters it, and asking to leave it leaves it (the skill
-;; terminal).
+;; TUI mode, enters it, and asking to leave it leaves it.
 
 ;;; Code:
 
@@ -306,13 +297,12 @@ edge: a terminal shows `$' in the last one when something reaches it."
           :started (if agent (lispm-session-started id) (plist-get session :started))
           :entry entry)))
 
-(defun lispm-terminal--entries ()
-  "The sessions the terminal lists, as plists: :kind, `system', `agent'
-or `recorded'; :id, the session's id; and :agent, or :session, a
-recorded session as `lispm-sessions' describes it.  :depth is its tree
-indentation.  Siblings sort by opening time, with LispM itself first.
-Live sessions replace their recorded rows; the recent preview retains
-every available ancestor of its sessions."
+(defvar-local lispm-terminal--show-archived nil
+  "Non-nil when the sessions buffer temporarily lists archived sessions.")
+
+(defun lispm-terminal--entries (&optional include-archived)
+  "The sessions the terminal lists, as plists (`system', `agent', `recorded').
+Archived sessions are omitted unless INCLUDE-ARCHIVED or `current-prefix-arg'."
   (let* ((system (lispm-system-agent))
          (alive (cons system (seq-remove #'lispm-system-agent-p (lispm-agents))))
          (nodes (make-hash-table :test #'equal))
@@ -325,10 +315,16 @@ every available ancestor of its sessions."
       (let ((node (lispm-terminal--session-node
                    (list :kind (if (eq agent system) 'system 'agent)
                          :id (lispm-agent-id agent) :agent agent))))
-        (puthash (plist-get node :id) node nodes)
-        (puthash (plist-get node :id) t selected)))
-    (let* ((sessions
-            (sort (hash-table-values nodes)
+        (puthash (plist-get node :id) node nodes)))
+    (let* ((archived (unless (or include-archived current-prefix-arg
+                                 lispm-terminal--show-archived)
+                       (lispm-agents-archive-map (hash-table-values nodes))))
+           (visible-p (lambda (node)
+                        (or (eq (plist-get (plist-get node :entry) :kind) 'system)
+                            (null archived)
+                            (not (lispm-agents-archived-p node archived)))))
+           (sessions
+            (sort (seq-filter visible-p (hash-table-values nodes))
                   (lambda (a b)
                     (let ((ta (lispm-agents-session-opened-time a))
                           (tb (lispm-agents-session-opened-time b)))
@@ -338,13 +334,17 @@ every available ancestor of its sessions."
                               (lambda (node)
                                 (eq (plist-get (plist-get node :entry) :kind) 'recorded))
                               sessions)
-                            lispm-terminal-recent)))
+                             lispm-terminal-recent)))
+      (dolist (node sessions)
+        (unless (eq (plist-get (plist-get node :entry) :kind) 'recorded)
+          (puthash (plist-get node :id) t selected)))
       (dolist (node recent) (puthash (plist-get node :id) t selected))
-      ;; Keep context even when a newly resumed child has an old parent.
       (dolist (node sessions)
         (when (gethash (plist-get node :id) selected)
           (let ((parent (plist-get node :parent)))
-            (while (and parent (gethash parent nodes) (not (gethash parent selected)))
+            (while (and parent (gethash parent nodes)
+                        (funcall visible-p (gethash parent nodes))
+                        (not (gethash parent selected)))
               (puthash parent t selected)
               (setq parent (plist-get (gethash parent nodes) :parent))))))
       (let* ((trees (lispm-agents-session-tree
@@ -583,7 +583,7 @@ on record."
     (lispm-rename-session file title)
     (lispm-terminal--schedule t)))
 
-(defun lispm-terminal--read-entry (prompt)
+(defun lispm-terminal--read-entry (prompt &optional include-archived)
   "Read a session with PROMPT, by its title; return its entry."
   (let* ((table (make-hash-table :test #'equal))
          (labels (mapcar (lambda (entry)
@@ -595,7 +595,7 @@ on record."
                                (setq label (concat label " ")))
                              (puthash label entry table)
                              label))
-                         (lispm-terminal--entries))))
+                         (lispm-terminal--entries include-archived))))
     (gethash (completing-read prompt
                               (lambda (string pred action)
                                 (if (eq action 'metadata)
@@ -606,7 +606,7 @@ on record."
 
 (defun lispm-terminal-jump (entry)
   "Talk to the session ENTRY, chosen by its title."
-  (interactive (list (lispm-terminal--read-entry (lispm-tr "Session: "))))
+  (interactive (list (lispm-terminal--read-entry (lispm-tr "Session: ") current-prefix-arg)))
   (lispm-terminal-talk entry))
 
 (defun lispm-terminal-to-listener ()
@@ -616,7 +616,8 @@ on record."
 
 (defun lispm-terminal--revert (&rest _)
   "List the sessions again, reading the recorded ones anew."
-  (setq lispm-terminal--recorded nil)
+  (setq lispm-terminal--recorded nil
+        lispm-terminal--show-archived (and current-prefix-arg t))
   (lispm-terminal-redraw))
 
 (defun lispm-terminal-click (event)
@@ -822,6 +823,7 @@ change to the listener on such a line wrote a space over it."
     (lispm-agent-declared-functions . lispm-terminal--changed)
     (lispm-sandbox-change-hook . lispm-terminal--changed)
     (lispm-settings-change-hook . lispm-terminal--changed)
+    (lispm-agents-sessions-changed-hook . lispm-terminal--changed)
     (lispm-language-changed-hook . lispm-terminal--changed)
     (lispm-session-mode-hook . lispm-terminal--session-opened)
     (window-buffer-change-functions . lispm-terminal--changed)
@@ -914,11 +916,8 @@ lispm-terminal starts Emacs so."
 
 ;;;; Asked of an agent
 ;;
-;; The skill terminal (skills/terminal.org) gives agents the tools
-;; terminal_enter and terminal_leave, so that LispM enters the terminal
-;; and leaves it when asked to, in whatever words.  Another program may
-;; enter and leave it its own way, as in a frame of its own: it says how
-;; through the two variables below.
+;; The skill terminal (skills/terminal.org) gives agents terminal_enter and
+;; terminal_leave; host programs override the two variables below.
 
 (defvar lispm-terminal-enter-function #'lispm-terminal-enter
   "Function entering LispM's terminal for the tool terminal_enter.

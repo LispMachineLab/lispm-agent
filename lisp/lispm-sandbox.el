@@ -471,13 +471,36 @@ the language spoken.  That of `custom' is said from its rules."
                                 (json-parse-buffer :object-type 'alist)
                               (json-error nil)))))))
 
+(defvar lispm-sandbox--node-cache nil
+  "Cached `(PATH MTIME . SUPPORTED-P)' for the `node' executable.")
+
+(defun lispm-sandbox--node-version-supported-p (version-output)
+  "Return non-nil when VERSION-OUTPUT names Node.js 22.12.0 or later."
+  (and (stringp version-output)
+       (string-match "\\`v?\\([0-9]+\\(?:\\.[0-9]+\\)+\\)" (string-trim version-output))
+       (not (version< (match-string 1 (string-trim version-output)) "22.12.0"))))
+
+(defun lispm-sandbox--supported-node ()
+  "Return the path to `node' when it is Node.js 22.12.0 or later, else nil."
+  (when-let* ((node (executable-find "node")))
+    (let* ((attrs (file-attributes node))
+           (mtime (and attrs (file-attribute-modification-time attrs))))
+      (unless (and (equal (car lispm-sandbox--node-cache) node)
+                   (equal (cadr lispm-sandbox--node-cache) mtime))
+        (let ((ok (with-temp-buffer
+                    (and (ignore-errors
+                           (zerop (call-process node nil t nil "--version")))
+                         (lispm-sandbox--node-version-supported-p (buffer-string))))))
+          (setq lispm-sandbox--node-cache (cons node (cons mtime ok)))))
+      (and (cddr lispm-sandbox--node-cache) node))))
+
 (defun lispm-sandbox--srt ()
   "The command that runs srt, a list, or nil while there is none."
   (if lispm-sandbox-srt-program
       (when-let* ((program (executable-find lispm-sandbox-srt-program)))
         (list program))
     (when-let* (((equal (lispm-sandbox--installed) lispm-sandbox-srt-version))
-                (node (executable-find "node")))
+                (node (lispm-sandbox--supported-node)))
       (list node (lispm-sandbox--package-file "dist/cli.js")))))
 
 (defun lispm-sandbox-srt-status ()
@@ -507,7 +530,13 @@ time a level other than none is used."
   (interactive)
   (unless (process-live-p lispm-sandbox--installer)
     (setq lispm-sandbox--install-failure nil)
-    (if-let* ((npm (executable-find "npm")))
+    (cond
+     ((not (lispm-sandbox--supported-node))
+      (lispm-sandbox--install-failed
+       (if (executable-find "node")
+           "Node.js 22.12 or later is required"
+         "it needs npm, from Node.js 22.12 or later")))
+     ((when-let* ((npm (executable-find "npm")))
         (let ((buffer (get-buffer-create " *lispm-sandbox-install*")))
           (with-current-buffer buffer (erase-buffer))
           (message "%s" (lispm-tr "LispM: installing srt %s for the sandbox..." lispm-sandbox-srt-version))
@@ -531,8 +560,10 @@ time a level other than none is used."
                                  (string-trim (buffer-substring
                                                (max (point-min) (- (point-max) 300))
                                                (point-max)))))))
-                     (run-hooks 'lispm-sandbox-change-hook))))))
-      (lispm-sandbox--install-failed "it needs npm, from Node.js 22.12 or later"))
+                     (run-hooks 'lispm-sandbox-change-hook)))))
+          t)))
+     (t
+      (lispm-sandbox--install-failed "it needs npm, from Node.js 22.12 or later")))
     (run-hooks 'lispm-sandbox-change-hook)))
 
 (defun lispm-sandbox--ensure (&optional level)

@@ -67,6 +67,7 @@ test: deps
 	  -l test/lispm-layers-test.el -l test/lispm-concurrency-test.el -l test/lispm-persistence-test.el -l test/lispm-office-test.el \
 	  -l test/lispm-workspace-test.el -l test/lispm-control-plane-test.el \
 	  -l test/lispm-agents-actions-test.el \
+	  -l test/lispm-usability-audit-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \
 	  --eval '(ert-run-tests-batch-and-exit "^lispm-hyperbole-test-")'

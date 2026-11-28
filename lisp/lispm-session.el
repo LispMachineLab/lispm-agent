@@ -451,6 +451,25 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
       (lispm--set-keyword "parent" parent))
     (lispm-save-session agent)))
 
+(defvar lispm--retiring nil
+  "Non-nil while `lispm-retire' programmatically closes a session buffer.")
+
+(defun lispm-session-kill-buffer-query ()
+  "Confirm before interactively killing an active non-standing session buffer."
+  (let ((agent lispm-session-agent))
+    (if (and (not noninteractive)
+             (not lispm--retiring)
+             agent
+             (eq (lispm-agent-buffer agent) (current-buffer))
+             (not (lispm-agent-standing agent))
+             (or (lispm-agent-busy-p agent)
+                 (and lispm-runtime-open-calls-function
+                      (funcall lispm-runtime-open-calls-function agent))
+                 (lispm-agent-inbox agent)))
+        (y-or-n-p (lispm-tr "Stop active agent %s and close its session? "
+                            (lispm-agent-name agent)))
+      t)))
+
 (define-minor-mode lispm-session-mode
   "Minor mode of agent session transcripts.
 Write under the last \"* User\" heading and press \\[lispm-send].
@@ -463,6 +482,7 @@ Tool calls awaiting approval are WAITING headings: review them with
       (progn
         (unless lispm-session-agent
           (setq lispm-session-agent (or lispm--visiting (lispm--session-agent))))
+        (add-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query nil t)
         (add-hook 'kill-buffer-hook #'lispm--session-killed nil t)
         (add-hook 'after-change-functions #'lispm--update-placeholder nil t)
         (lispm--update-placeholder)
@@ -477,6 +497,7 @@ Tool calls awaiting approval are WAITING headings: review them with
             ;; Explicit visits are recorded by `lispm-session-buffer';
             ;; opening a transcript directly adopts and records it here.
             (unless lispm--visiting (lispm--record-session-opening agent)))))
+    (remove-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query t)
     (remove-hook 'kill-buffer-hook #'lispm--session-killed t)
     (remove-hook 'after-change-functions #'lispm--update-placeholder t)
     (when (overlayp lispm--placeholder) (delete-overlay lispm--placeholder))
@@ -715,7 +736,8 @@ A standing agent stays declared and resumes its session when needed."
   (let ((buffer (lispm-agent-buffer agent)))
     (lispm-save-session agent)
     (if (buffer-live-p buffer)
-        (kill-buffer buffer)
+        (let ((lispm--retiring t))
+          (kill-buffer buffer))
       (run-hook-with-args 'lispm-session-end-functions agent)
       (unless (lispm-agent-standing agent)
         (lispm-forget-agent agent)))))
