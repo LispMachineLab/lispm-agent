@@ -76,6 +76,24 @@ it, and all the :items.")
 (defvar-local lispm-chat--asked nil
   "Id of the call the approval prompt was last shown for.")
 
+(defvar-local lispm-chat--prompt-shown-at nil
+  "Float timestamp when the current approval or condition prompt first appeared.")
+
+(defcustom lispm-chat-approval-grace-seconds 0.25
+  "Seconds after a prompt appears during which bare empty-input keys pause."
+  :type 'number
+  :group 'lispm-chat)
+
+(defun lispm-chat-prompt-in-grace-p ()
+  "Return non-nil if a newly shown prompt is within its interactive grace window."
+  (and (not noninteractive)
+       (not executing-kbd-macro)
+       this-command
+       (numberp lispm-chat--prompt-shown-at)
+       (> lispm-chat-approval-grace-seconds 0)
+       (< (- (float-time) lispm-chat--prompt-shown-at)
+          lispm-chat-approval-grace-seconds)))
+
 (defvar-local lispm-chat-closing nil
   "Non-nil while this chat is being closed.")
 
@@ -264,14 +282,22 @@ See `lispm-asked-condition'."
 
 (defun lispm-chat-answer (n)
   "Give the Nth answer, from 1, to the prompt; non-nil if it has one."
-  (if-let* ((condition (lispm-chat-condition)))
-      (when-let* ((restart (nth (1- n) (plist-get condition :restarts))))
-        (lispm-chat-restart restart)
-        t)
-    (when-let* (((lispm-waiting-calls lispm-chat-agent))
-                (command (nth (1- n) '(lispm-chat-yes lispm-chat-yes-always lispm-chat-no))))
-      (call-interactively command)
-      t)))
+  (let* ((in-input (and (markerp lispm-chat-input-start)
+                        (marker-position lispm-chat-input-start)
+                        (>= (point) lispm-chat-input-start)))
+         (from-end (and in-input (- (point-max) (point))))
+         (answered
+          (if-let* ((condition (lispm-chat-condition)))
+              (when-let* ((restart (nth (1- n) (plist-get condition :restarts))))
+                (lispm-chat-restart restart)
+                t)
+            (when-let* (((lispm-waiting-calls lispm-chat-agent))
+                        (command (nth (1- n) '(lispm-chat-yes lispm-chat-yes-always lispm-chat-no))))
+              (call-interactively command)
+              t))))
+    (when (and answered in-input (markerp lispm-chat-input-start))
+      (goto-char (max lispm-chat-input-start (- (point-max) from-end))))
+    answered))
 
 (defun lispm-chat-yes ()
   "Approve the call the prompt asks about, or take the condition's default restart."
@@ -336,7 +362,9 @@ call (see `lispm-tools-allowance')."
   "n" #'lispm-chat-no
   "RET" #'lispm-chat-choose
   "<up>" #'lispm-chat-choice-previous
-  "<down>" #'lispm-chat-choice-next)
+  "<down>" #'lispm-chat-choice-next
+  "C-p" #'lispm-chat-choice-previous
+  "C-n" #'lispm-chat-choice-next)
 
 (defun lispm-chat--options (options)
   "Lines offering OPTIONS, numbered from 1, the one selected marked."
@@ -613,7 +641,8 @@ the hints, or the menu of / commands."
                 (car (lispm-awaiting lispm-chat-agent)))))
     (unless (equal id lispm-chat--asked)
       (setq lispm-chat--asked id
-            lispm-chat--choice 0))))
+            lispm-chat--choice 0
+            lispm-chat--prompt-shown-at (and id (float-time))))))
 
 (defun lispm-chat--visible-p (chat)
   "Return non-nil when CHAT is visible in a window or deferral is disabled."

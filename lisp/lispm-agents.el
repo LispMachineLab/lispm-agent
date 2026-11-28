@@ -90,15 +90,22 @@
   (or (and lispm-agents--candidates (gethash label lispm-agents--candidates))
       (user-error (lispm-tr "Unknown agent session: %s") label)))
 
-(defun lispm-agents--read-session (prompt)
-  "Read a recorded agent session with PROMPT and return its plist."
+(defun lispm-agents--read-session (prompt &optional include-archived)
+  "Read a recorded agent session with PROMPT and return its plist.
+Archived sessions are omitted unless INCLUDE-ARCHIVED or `current-prefix-arg'."
   (let* ((now (float-time))
+         (all (lispm-agents-sessions-list))
+         (sessions (if (or include-archived current-prefix-arg)
+                       all
+                     (seq-remove #'lispm-agents-archived-p all)))
          (table (make-hash-table :test #'equal))
          (labels (mapcar (lambda (session)
                            (let ((label (lispm-agents-session-label session now)))
                              (puthash label session table)
                              label))
-                         (lispm-agents-sessions-list))))
+                         sessions)))
+    (unless labels
+      (user-error "%s" (lispm-tr "No recorded sessions")))
     (setq lispm-agents--candidates table)
     (lispm-agents--session-at
      (completing-read prompt
@@ -173,10 +180,12 @@ a model signals a user error instead."
   (lispm-agents-resume-session
    session (read-string (lispm-tr "Resume with model: ") nil 'lispm-agents-model-history)))
 
-(defun lispm-agents-sessions ()
-  "Choose a recorded session of any agent and resume it."
-  (interactive)
-  (lispm-agents-resume-session (lispm-agents--read-session (lispm-tr "Agent session: "))))
+(defun lispm-agents-sessions (&optional include-archived)
+  "Choose a recorded session of any agent and resume it.
+With prefix argument INCLUDE-ARCHIVED, include archived sessions."
+  (interactive "P")
+  (lispm-agents-resume-session
+   (lispm-agents--read-session (lispm-tr "Agent session: ") include-archived)))
 
 (defun lispm-agents-new (agent &optional directory)
   "Start a new AGENT session in DIRECTORY.
@@ -205,28 +214,48 @@ When DIRECTORY is nil, ask for it with `lispm-agents-read-directory'
                                (lispm-tr "New %s · %s" (plist-get props :name)
                                          (file-name-nondirectory (directory-file-name directory)))))))))
 
-(defun lispm-agents--pick-terminal ()
+(defun lispm-agents-display-target (buffer)
+  "Return the user-facing display buffer for agent BUFFER."
+  (if-let* ((display (and (buffer-live-p buffer)
+                          (plist-get (lispm-agents-props (lispm-agents-of-buffer buffer))
+                                     :display-buffer))))
+      (funcall display buffer)
+    buffer))
+
+(defun lispm-agents--pick-terminal (&optional start)
   "Return the agent buffer to send to, preferring the current project:
 one whose agent can be talked to, idle or not, see `lispm-agents-alive-p'.
-Ask when several qualify."
+When START is non-nil and no agent is running, start the default available
+agent at the project root.  Ask when several qualify."
   (let* ((root (lispm-agents-project-directory))
          (running (lispm-agents-live-buffers))
          (local (seq-filter (lambda (buffer)
                               (file-in-directory-p
                                (buffer-local-value 'default-directory buffer) root))
                             running))
-         (candidates (or local running)))
-    (pcase candidates
-      ('nil (if-let* ((keys (delq nil (mapcar (lambda (entry)
-                                                 (when-let* ((key (plist-get (cdr entry) :key)))
-                                                   (concat "C-c a " key)))
-                                               (lispm-agents-available)))))
-                (user-error (lispm-tr "No running agent; start one with %s")
-                            (string-join keys ", "))
-              (user-error (lispm-tr "No running agent; start one first"))))
-      (`(,only) only)
-      (_ (get-buffer (completing-read (lispm-tr "Send to agent: ")
-                                      (mapcar #'buffer-name candidates) nil t))))))
+         (candidates (if start local (or local running))))
+    (lispm-agents-display-target
+     (pcase candidates
+       ('nil
+        (cond
+         ((and start (caar (lispm-agents-available)))
+          (lispm-agents-new (caar (lispm-agents-available)) root))
+         ((and start running)
+          (if (null (cdr running))
+              (car running)
+            (get-buffer (completing-read (lispm-tr "Send to agent: ")
+                                         (mapcar #'buffer-name running) nil t))))
+         (t
+          (if-let* ((keys (delq nil (mapcar (lambda (entry)
+                                              (when-let* ((key (plist-get (cdr entry) :key)))
+                                                (concat "C-c a " key)))
+                                            (lispm-agents-available)))))
+              (user-error (lispm-tr "No running agent; start one with %s")
+                          (string-join keys ", "))
+            (user-error (lispm-tr "No running agent; start one first"))))))
+       (`(,only) only)
+       (_ (get-buffer (completing-read (lispm-tr "Send to agent: ")
+                                       (mapcar #'buffer-name candidates) nil t)))))))
 
 (defun lispm-agents-region-reference (beg end)
   "Return a fenced reference to the text between BEG and END of this buffer.
@@ -247,8 +276,9 @@ The header names the file relative to the project root and the line range."
 (defalias 'lispm-agents--region-reference #'lispm-agents-region-reference)
 
 (defun lispm-agents-send-region (beg end)
-  "Send the region between BEG and END, with its location, to an agent terminal.
+  "Send the region between BEG and END, with its location, to an agent.
 Without an active region, send a reference to the current file and line.
+Starts the default project agent when none is running yet.
 The text is pasted into the agent's composer without submitting it."
   (interactive (if (use-region-p)
                    (list (region-beginning) (region-end))
@@ -261,13 +291,13 @@ The text is pasted into the agent's composer without submitting it."
                                                 (lispm-agents-project-directory))
                           (buffer-name))
                         (line-number-at-pos))))
-        (target (lispm-agents--pick-terminal)))
+        (target (lispm-agents--pick-terminal t)))
     (deactivate-mark)
-    (if-let* ((send (plist-get (lispm-agents-props (lispm-agents-emacs-buffer-agent target))
+    (if-let* ((send (plist-get (lispm-agents-props (lispm-agents-of-buffer target))
                                :send)))
         (funcall send target text)
       (lispm-agents-terminal-paste target text))
-    (pop-to-buffer target)))
+    (lispm-agents-show target)))
 
 
 (defun lispm-agents--rename (session title)

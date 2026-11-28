@@ -500,6 +500,9 @@ FIELDS is a list of changed field symbols; EVENT is an optional plist.")
 (defvar lispm-read-session-function nil
   "Function called with (PROMPT) to prompt for a saved session file.")
 
+(defvar lispm-setup-model-function nil
+  "Function called with optional (ON-SUBMIT ON-CANCEL) to open model setup.")
+
 (defun lispm-content-text (content)
   "Return the joined, trimmed text blocks of API message CONTENT."
   (string-trim

@@ -129,9 +129,25 @@ the numbers gaining a digit as the chat grows."
 (defun lispm-chat-indent (text prefix &optional first)
   "TEXT with PREFIX before each line, or FIRST before the first one.
 Lines that wrap are indented by PREFIX too."
-  (let ((lines (split-string text "\n")))
-    (propertize (concat (or first prefix) (car lines)
-                        (mapconcat (lambda (line) (concat "\n" prefix line)) (cdr lines) ""))
+  (let* ((lines (split-string text "\n"))
+         (pad (lambda (pfx line)
+                (if-let* ((code (and (> (length line) 0)
+                                     (get-text-property 0 'lispm-code-block line))))
+                    (concat (propertize pfx 'lispm-code-pad t 'lispm-code-block code) line)
+                  (concat pfx line))))
+         (prev (and (> (length (car lines)) 0)
+                    (get-text-property 0 'lispm-code-block (car lines))))
+         (parts (list (funcall pad (or first prefix) (car lines)))))
+    (dolist (line (cdr lines))
+      (let ((code (and (> (length line) 0)
+                       (get-text-property 0 'lispm-code-block line))))
+        (push (if (and prev (eq prev code))
+                  (propertize "\n" 'lispm-code-block code)
+                "\n")
+              parts)
+        (push (funcall pad prefix line) parts)
+        (setq prev code)))
+    (propertize (apply #'concat (nreverse parts))
                 'wrap-prefix (make-string (string-width prefix) ?\s))))
 
 (defun lispm-chat-root ()
@@ -204,6 +220,97 @@ the code's `lispm-chat-code' property marks."
   "Return non-nil when LINE of a reply opens or closes a code block."
   (string-match-p "\\`[ \t]*```" line))
 
+(defun lispm-chat--fence-lang (line)
+  "Return the language tag on fence LINE, or an empty string."
+  (if (string-match "\\`[ \t]*```[ \t]*\\([^ \t\n`]*\\)" line)
+      (match-string 1 line)
+    ""))
+
+(defun lispm-chat--code-at-or-before (&optional pos)
+  "Return the clean code string of the fenced block at or before POS, or nil."
+  (let ((here (or pos (point))))
+    (or (and (< here (point-max)) (get-text-property here 'lispm-code-block))
+        (and (> here (point-min)) (get-text-property (1- here) 'lispm-code-block))
+        (let ((prev (previous-single-property-change here 'lispm-code-block)))
+          (and prev
+               (or (get-text-property prev 'lispm-code-block)
+                   (and (> prev (point-min))
+                        (get-text-property (1- prev) 'lispm-code-block)))))
+        (let ((next (next-single-property-change here 'lispm-code-block)))
+          (and next (< next (point-max))
+               (get-text-property next 'lispm-code-block))))))
+
+(defun lispm-chat-copy-code-block (&optional event)
+  "Copy the clean unindented fenced code block at or before point.
+When invoked by mouse EVENT, copy the clicked code block."
+  (interactive (list last-input-event))
+  (let* ((pos (if (and event (mouse-event-p event))
+                  (posn-point (event-start event))
+                (point)))
+         (code (and (integer-or-marker-p pos)
+                    (lispm-chat--code-at-or-before pos))))
+    (unless (stringp code)
+      (user-error "%s" (lispm-tr "No code block in this chat")))
+    (kill-new code)
+    (let ((count (if (string-empty-p code) 0 (length (split-string code "\n")))))
+      (message "%s" (lispm-tr-n "Copied code block (%d line)"
+                                "Copied code block (%d lines)"
+                                count)))
+    code))
+
+(defvar-keymap lispm-chat-copy-code-map
+  :doc "Keymap on clickable `[Copy]' badges above fenced code blocks."
+  "<mouse-1>" #'lispm-chat-copy-code-block
+  "RET" #'lispm-chat-copy-code-block)
+
+(defun lispm-chat-filter-buffer-substring (beg end &optional delete)
+  "Strip chat code indentation and copy badges when copying from BEG to END.
+When DELETE is non-nil, delete the extracted region."
+  (if (not (or (text-property-not-all beg end 'lispm-code-pad nil)
+               (text-property-not-all beg end 'lispm-code-badge nil)))
+      (buffer-substring--filter beg end delete)
+    (let ((raw (if delete (delete-and-extract-region beg end) (buffer-substring beg end)))
+          (i 0)
+          parts)
+      (while (< i (length raw))
+        (cond
+         ((get-text-property i 'lispm-code-badge raw)
+          (setq i (or (next-single-property-change i 'lispm-code-badge raw) (length raw)))
+          (when (and (< i (length raw)) (eq (aref raw i) ?\n))
+            (cl-incf i)))
+         ((get-text-property i 'lispm-code-pad raw)
+          (setq i (or (next-single-property-change i 'lispm-code-pad raw) (length raw))))
+         (t
+          (let ((next (min (or (next-single-property-change i 'lispm-code-pad raw) (length raw))
+                           (or (next-single-property-change i 'lispm-code-badge raw) (length raw)))))
+            (push (substring-no-properties raw i next) parts)
+            (setq i next)))))
+      (apply #'concat (nreverse parts)))))
+
+(defun lispm-chat--render-code-block (lang code-lines)
+  "Render fenced CODE-LINES with optional LANG tag, copy badge, and metadata."
+  (let* ((raw (string-join code-lines "\n"))
+         (badge-label (concat (if (string-empty-p lang) "" (concat lang " · "))
+                              "[" (lispm-tr "Copy") "]"))
+         (badge (concat (propertize "  " 'lispm-code-pad t 'lispm-code-block raw
+                                    'lispm-code-badge t)
+                        (propertize badge-label
+                                    'face 'lispm-chat-dim
+                                    'mouse-face 'highlight
+                                    'pointer 'hand
+                                    'keymap lispm-chat-copy-code-map
+                                    'help-echo (lispm-tr "Copy code block (C-c M-w)")
+                                    'lispm-code-block raw
+                                    'lispm-code-badge t)))
+         (sep (propertize "\n" 'lispm-code-block raw))
+         (rendered (mapcar (lambda (l)
+                             (concat (propertize "  " 'face 'lispm-chat-code
+                                                 'lispm-code-pad t 'lispm-code-block raw)
+                                     (propertize l 'face 'lispm-chat-code
+                                                 'lispm-code-block raw)))
+                           code-lines)))
+    (string-join (cons badge rendered) sep)))
+
 (defun lispm-chat--markdown-line (line in-code &optional defined plain)
   "LINE of a reply, no fence, as `lispm-chat-markdown' shows it: as code
 when IN-CODE, else see `lispm-chat--inline' for DEFINED and PLAIN."
@@ -215,18 +322,37 @@ when IN-CODE, else see `lispm-chat--inline' for DEFINED and PLAIN."
   "TEXT of a reply, its Markdown shown as faces.
 Code blocks lose their fences and keep their lines as they are.  PLAIN
 presents no code, see `lispm-chat--inline'."
-  (let ((defined (and (not plain) (lispm-ground-definitions text)))
-        in-code out)
-    (dolist (line (split-string text "\n"))
-      (cond ((lispm-chat--fence-p line)
-             (setq in-code (not in-code)))
-            ;; An image or a video the reply links alone on a line is
-            ;; shown there: the model showing it.
-            ((and (not in-code) (not plain)
-                  (when-let* ((shown (lispm-chat--media-line line)))
-                    (push shown out))))
-            (t (push (lispm-chat--markdown-line line in-code defined plain) out))))
-    (string-join (nreverse out) "\n")))
+  (if plain
+      (let (in-code out)
+        (dolist (line (split-string text "\n"))
+          (if (lispm-chat--fence-p line)
+              (setq in-code (not in-code))
+            (push (lispm-chat--markdown-line line in-code nil t) out)))
+        (string-join (nreverse out) "\n"))
+    (let ((defined (lispm-ground-definitions text))
+          (lines (split-string text "\n"))
+          in-code code-lang code-lines out)
+      (dolist (line lines)
+        (cond
+         ((lispm-chat--fence-p line)
+          (if in-code
+              (progn
+                (push (lispm-chat--render-code-block code-lang (nreverse code-lines)) out)
+                (setq in-code nil code-lang nil code-lines nil))
+            (setq in-code t
+                  code-lang (lispm-chat--fence-lang line)
+                  code-lines nil)))
+         (in-code
+          (push line code-lines))
+         ;; An image or a video the reply links alone on a line is
+         ;; shown there: the model showing it.
+         ((when-let* ((shown (lispm-chat--media-line line)))
+            (push shown out)))
+         (t
+          (push (lispm-chat--markdown-line line nil defined nil) out))))
+      (when in-code
+        (push (lispm-chat--render-code-block code-lang (nreverse code-lines)) out))
+      (string-join (nreverse out) "\n"))))
 
 (defun lispm-chat--streaming-markdown (text)
   "TEXT of a reply streaming in, as `lispm-chat-markdown' shows it with

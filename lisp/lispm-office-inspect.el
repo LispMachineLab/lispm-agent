@@ -32,6 +32,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'lispm-i18n)
 (require 'lispm-ui-controls)
 (require 'lispm-ui-scene)
 (require 'lispm-ui-sheet)
@@ -45,10 +46,10 @@
   "Name of the reusable Office agent property-sheet buffer.")
 
 (defconst lispm-office-inspect--tabs
-  '((overview . "Overview")
-    (mailbox . "Mailbox")
-    (calls . "Calls")
-    (activity . "Activity"))
+  `((overview . ,(lispm-tr-noop "Overview"))
+    (mailbox . ,(lispm-tr-noop "Mailbox"))
+    (calls . ,(lispm-tr-noop "Calls"))
+    (activity . ,(lispm-tr-noop "Activity")))
   "Ordered inspector tabs.")
 
 (defvar lispm-office-inspect--buffers nil
@@ -90,7 +91,7 @@
 (defun lispm-office-inspect--require-key ()
   "Return active inspected key in current buffer or signal a `user-error'."
   (or lispm-office-inspect--key
-      (user-error "No agent selected in this inspector")))
+      (user-error "%s" (lispm-tr "No agent selected in this inspector"))))
 
 (defun lispm-office-inspect--insert-kv (label value)
   "Insert aligned property row with LABEL and inert VALUE."
@@ -107,24 +108,24 @@
          (flow (lispm-ui-sheet-flow-create :width 0))
          (refresh #'lispm-office-inspect-refresh))
     (lispm-ui-sheet-insert-button
-     "Chat" #'lispm-office-action-open-chat (list key) width flow)
+     (lispm-tr "Chat") #'lispm-office-action-open-chat (list key) width flow)
     (lispm-ui-sheet-insert-button
-     "Message" #'lispm-office-action-send-message (list key) width flow refresh)
+     (lispm-tr "Message") #'lispm-office-action-send-message (list key) width flow refresh)
     (when (eq (car-safe key) 'lispm)
       (when (or pending (and (eq state 'blocked) (memq kind '(permission nil))))
         (lispm-ui-sheet-insert-button
-         "Approve" #'lispm-office-action-approve (list key) width flow refresh)
+         (lispm-tr "Approve") #'lispm-office-action-approve (list key) width flow refresh)
         (lispm-ui-sheet-insert-button
-         "Approve All" #'lispm-office-action-approve-all (list key) width flow refresh)
+         (lispm-tr "Approve All") #'lispm-office-action-approve-all (list key) width flow refresh)
         (lispm-ui-sheet-insert-button
-         "Deny" #'lispm-office-action-deny (list key) width flow refresh))
+         (lispm-tr "Deny") #'lispm-office-action-deny (list key) width flow refresh))
       (when (memq state '(working blocked))
         (lispm-ui-sheet-insert-button
-         "Abort" #'lispm-office-action-abort (list key) width flow refresh))
+         (lispm-tr "Abort") #'lispm-office-action-abort (list key) width flow refresh))
       (lispm-ui-sheet-insert-button
-       "Transcript" #'lispm-office-action-open-transcript (list key) width flow)
+       (lispm-tr "Transcript") #'lispm-office-action-open-transcript (list key) width flow)
       (lispm-ui-sheet-insert-button
-       "Diff" #'lispm-office-action-diff (list key) width flow))
+       (lispm-tr "Diff") #'lispm-office-action-diff (list key) width flow))
     (unless (bolp) (insert "\n"))))
 
 (defun lispm-office-inspect--render-overview (record details width)
@@ -133,47 +134,48 @@
         (mailbox (plist-get details :mailbox))
         (waits (plist-get record :waits-on))
         (waiters (plist-get record :waited-on-by)))
-    (lispm-ui-sheet-heading "Identity" width)
-    (lispm-office-inspect--insert-kv "Kind" (plist-get record :kind))
-    (lispm-office-inspect--insert-kv "Session" (plist-get record :id))
-    (lispm-office-inspect--insert-kv "Project" (abbreviate-file-name
-                                                (or (plist-get record :root) "~")))
+    (lispm-ui-sheet-heading (lispm-tr "Identity") width)
+    (lispm-office-inspect--insert-kv (lispm-tr "Kind") (plist-get record :kind))
+    (lispm-office-inspect--insert-kv (lispm-tr "Session") (plist-get record :id))
+    (lispm-office-inspect--insert-kv (lispm-tr "Project") (abbreviate-file-name
+                                                           (or (plist-get record :root) "~")))
     (when-let* ((turn (plist-get work :turn)))
-      (lispm-office-inspect--insert-kv "Turn" turn))
+      (lispm-office-inspect--insert-kv (lispm-tr "Turn") turn))
     (when-let* ((parent (plist-get record :parent)))
-      (lispm-office-inspect--insert-kv "Parent" (format "%S" parent)))
+      (lispm-office-inspect--insert-kv (lispm-tr "Parent") (format "%S" parent)))
     (when waits
       (lispm-office-inspect--insert-kv
-       "Waits on" (mapconcat (lambda (w) (format "%S" w)) waits ", ")))
+       (lispm-tr "Waits on") (mapconcat (lambda (w) (format "%S" w)) waits ", ")))
     (when waiters
       (lispm-office-inspect--insert-kv
-       "Waited by" (mapconcat (lambda (w) (format "%S" w)) waiters ", ")))
-    (lispm-ui-sheet-heading "Actions" width)
+       (lispm-tr "Waited by") (mapconcat (lambda (w) (format "%S" w)) waiters ", ")))
+    (lispm-ui-sheet-heading (lispm-tr "Actions") width)
     (lispm-office-inspect--insert-actions record details width)
     (when-let* ((queued (plist-get mailbox :queued))
                 ((or (listp queued) (and (numberp queued) (> queued 0)))))
-      (lispm-ui-sheet-heading "Inbox" width)
-      (insert (format "%d queued message(s)\n"
-                      (if (listp queued) (length queued) queued))))))
+      (lispm-ui-sheet-heading (lispm-tr "Inbox") width)
+      (let ((n (if (listp queued) (length queued) queued)))
+        (insert (lispm-tr-n "%d queued message" "%d queued messages" n) "\n")))))
 
 (defun lispm-office-inspect--render-mailbox (details width)
   "Insert Mailbox tab body from DETAILS within WIDTH."
   (let* ((mailbox (plist-get details :mailbox))
          (handling (plist-get mailbox :handling))
          (queued (plist-get mailbox :queued)))
-    (lispm-ui-sheet-heading "Handling" width)
+    (lispm-ui-sheet-heading (lispm-tr "Handling") width)
     (if (listp handling)
         (insert (format "%s: %s\n"
-                        (or (plist-get handling :from) "User")
+                        (or (plist-get handling :from) (lispm-tr "User"))
                         (lispm-ui-sheet-oneline (plist-get handling :text))))
-      (lispm-ui-sheet-empty (if handling "Processing current input" "Idle")))
-    (lispm-ui-sheet-heading "Queued" width)
+      (lispm-ui-sheet-empty
+       (if handling (lispm-tr "Processing current input") (lispm-tr "Idle"))))
+    (lispm-ui-sheet-heading (lispm-tr "Queued") width)
     (if (and (listp queued) queued)
         (dolist (entry queued)
           (insert (format "- [%s] %s\n"
-                          (or (plist-get entry :from) "User")
+                          (or (plist-get entry :from) (lispm-tr "User"))
                           (lispm-ui-sheet-oneline (plist-get entry :text)))))
-      (lispm-ui-sheet-empty "No queued messages"))))
+      (lispm-ui-sheet-empty (lispm-tr "No queued messages")))))
 
 (defun lispm-office-inspect--render-calls (details width)
   "Insert Calls and Files tab body from DETAILS within WIDTH."
@@ -181,36 +183,37 @@
          (pending (plist-get work :pending-calls))
          (recent (plist-get work :recent-calls))
          (files (plist-get work :files)))
-    (lispm-ui-sheet-heading "Pending Calls" width)
+    (lispm-ui-sheet-heading (lispm-tr "Pending Calls") width)
     (if pending
         (dolist (call pending)
           (insert (format "[%s] %s  %s\n"
                           (or (plist-get call :status) 'ask)
                           (lispm-ui-sheet-inert (or (plist-get call :name) "?"))
                           (lispm-ui-sheet-oneline (plist-get call :input-summary)))))
-      (lispm-ui-sheet-empty "No pending tool calls"))
-    (lispm-ui-sheet-heading "Recent Calls" width)
+      (lispm-ui-sheet-empty (lispm-tr "No pending tool calls")))
+    (lispm-ui-sheet-heading (lispm-tr "Recent Calls") width)
     (if recent
         (dolist (call recent)
           (insert (format "[%s] %s  %s\n"
                           (or (plist-get call :status) 'done)
                           (lispm-ui-sheet-inert (or (plist-get call :name) "?"))
                           (lispm-ui-sheet-oneline (plist-get call :input-summary)))))
-      (lispm-ui-sheet-empty "No recent calls in this turn"))
-    (lispm-ui-sheet-heading "Turn Files" width)
+      (lispm-ui-sheet-empty (lispm-tr "No recent calls in this turn")))
+    (lispm-ui-sheet-heading (lispm-tr "Turn Files") width)
     (if files
         (dolist (file files) (insert (format "- %s\n" (lispm-ui-sheet-inert file))))
-      (lispm-ui-sheet-empty "No files recorded yet"))))
+      (lispm-ui-sheet-empty (lispm-tr "No files recorded yet")))))
 
 (defun lispm-office-inspect--render-activity (key details width)
   "Insert Activity summary tab body for KEY and DETAILS within WIDTH."
-  (lispm-ui-sheet-heading "Session Summary" width)
+  (lispm-ui-sheet-heading (lispm-tr "Session Summary") width)
   (let ((agent (lispm-office-scope-live-agent key)))
     (if agent
         (insert (lispm-ui-sheet-inert (lispm-inspect-text agent 'compact)) "\n")
       (if-let* ((work (plist-get details :work)))
           (insert (lispm-ui-sheet-inert (format "%S" work)) "\n")
-        (lispm-ui-sheet-empty "Detailed summary is only available for native agents")))))
+        (lispm-ui-sheet-empty
+         (lispm-tr "Detailed summary is only available for native agents"))))))
 
 (defun lispm-office-inspect--render ()
   "Redraw the active inspector buffer from current runtime details."
@@ -223,14 +226,17 @@
     (erase-buffer)
     (if (null record)
         (progn
-          (lispm-ui-sheet-header "Agent Offline" key nil "Session has ended" width)
-          (lispm-ui-sheet-empty "Select another agent in the Office view."))
+          (lispm-ui-sheet-header (lispm-tr "Agent Offline") key nil
+                                 (lispm-tr "Session has ended") width)
+          (lispm-ui-sheet-empty (lispm-tr "Select another agent in the Office view.")))
       (lispm-ui-sheet-header (plist-get record :name) record
                              (plist-get record :status)
                              (plist-get record :activity) width)
       (insert "\n")
-      (lispm-ui-sheet-tabs lispm-office-inspect--tabs lispm-office-inspect--tab
-                           width #'lispm-office-inspect-select-tab)
+      (lispm-ui-sheet-tabs
+       (mapcar (pcase-lambda (`(,id . ,label)) (cons id (lispm-tr label)))
+               lispm-office-inspect--tabs)
+       lispm-office-inspect--tab width #'lispm-office-inspect-select-tab)
       (pcase lispm-office-inspect--tab
         ('overview (lispm-office-inspect--render-overview record details width))
         ('mailbox (lispm-office-inspect--render-mailbox details width))
@@ -241,8 +247,9 @@
 (defun lispm-office-inspect-select-tab (tab)
   "Switch inspector to TAB symbol and redraw."
   (interactive
-   (list (intern (completing-read "Tab: " (mapcar (lambda (x) (symbol-name (car x)))
-                                                  lispm-office-inspect--tabs)
+   (list (intern (completing-read (lispm-tr "Tab: ")
+                                  (mapcar (lambda (x) (symbol-name (car x)))
+                                          lispm-office-inspect--tabs)
                                   nil t))))
   (setq lispm-office-inspect--tab tab)
   (lispm-office-inspect--render))

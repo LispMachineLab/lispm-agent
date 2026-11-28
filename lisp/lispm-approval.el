@@ -568,6 +568,8 @@ This makes `org-todo', and the org agenda, an approval interface."
 That is approval, or for a call stopped at an error, a restart."
   (lispm--calls agent '(ask stopped)))
 
+(defalias 'lispm-open-calls #'lispm--open-calls)
+
 (defun lispm--call-at-point (agent)
   "Id of AGENT's call awaiting an answer at point, if any."
   (when-let* ((id (ignore-errors (org-entry-get nil "TOOL_ID" t)))

@@ -34,6 +34,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'lispm-i18n)
 (require 'lispm-kit-commands)
 (require 'lispm-ui-base)
 (require 'lispm-ui-draw)
@@ -202,7 +203,14 @@
                                records))))
     (if (buffer-live-p target)
         (lispm-agents-show target)
-      (message "No active conversation in this Office scope"))))
+      (message "%s" (lispm-tr "No active conversation in this Office scope")))))
+
+(defun lispm-office-switch ()
+  "Toggle between the current conversation buffer and its spatial Office view."
+  (interactive)
+  (if (derived-mode-p 'lispm-office-mode)
+      (lispm-office--switch-to-conversation)
+    (lispm-office--switch-to-office)))
 
 (defun lispm-office--click-header-tab (event)
   "Handle mouse click EVENT on Conversation | Office header-line tabs."
@@ -226,20 +234,20 @@
          (width (max 16 (window-body-width nil (not tty))))
          (in-office (derived-mode-p 'lispm-office-mode)))
     (lispm-ui-tabs
-     `(("Conversation" ,(not in-office)
+     `((,(lispm-tr "Conversation") ,(not in-office)
         lispm-office-tab conversation
         action lispm-office--switch-to-conversation
         keymap ,lispm-office--header-tab-map
         follow-link t
         mouse-face highlight
-        help-echo "View agent conversation")
-       ("Office" ,in-office
+        help-echo ,(lispm-tr "View agent conversation"))
+       (,(lispm-tr "Office") ,in-office
         lispm-office-tab office
         action lispm-office--switch-to-office
         keymap ,lispm-office--header-tab-map
         follow-link t
         mouse-face highlight
-        help-echo "View spatial Office"))
+        help-echo ,(lispm-tr "View spatial Office")))
      width)))
 
 (defun lispm-office--maybe-attach-header ()
@@ -257,8 +265,8 @@
     (condition-case err
         (lispm-ui-scene-read lispm-office-layout-file)
       (lispm-ui-scene-error
-       (message "Office layout unreadable (%s); using fresh seating"
-                (error-message-string err))
+       (message "%s" (lispm-tr "Office layout unreadable (%s); using fresh seating"
+                               (error-message-string err)))
        nil))))
 
 (defun lispm-office--write-layout (state)
@@ -270,7 +278,8 @@
           (lispm-ui-scene-write state lispm-office-layout-file)
           (setq lispm-office--persisted-layout (copy-tree state)))
       (lispm-ui-scene-error
-       (message "Skipping Office layout save: %s" (error-message-string err))))))
+       (message "%s" (lispm-tr "Skipping Office layout save: %s"
+                               (error-message-string err)))))))
 
 (defun lispm-office--graphic-p ()
   "Return non-nil when this Office buffer should draw SVG rather than text."
@@ -418,15 +427,19 @@
           lispm-office--dirty nil
           mode-line-process (format " [%s]" (lispm-office-scope-label lispm-office-scope)))
     (erase-buffer)
-    (insert (propertize
-             (format "LispM Office — %s  (%d agents)\n"
-                     (lispm-office-scope-label lispm-office-scope)
-                     (length (plist-get plan :nodes)))
-             'face 'bold))
+    (let ((count (length (plist-get plan :nodes)))
+          (scope-label (lispm-office-scope-label lispm-office-scope)))
+      (insert (propertize
+               (concat (lispm-tr-n "LispM Office — %s  (%d agent)"
+                                   "LispM Office — %s  (%d agents)"
+                                   count scope-label count)
+                       "\n")
+               'face 'bold)))
     (cond
      ((null (plist-get plan :nodes))
       (insert (propertize
-               "No live agents in this scope yet. Press `a' for All Projects or start an agent.\n"
+               (concat (lispm-tr "No live agents in this scope yet. Press `a' for All Projects, `?' for legend, or start an agent.")
+                       "\n")
                'face 'shadow)))
      ((lispm-office--graphic-p)
       (insert (propertize " "
@@ -464,7 +477,7 @@
   "Return scene key under point in text mode or currently selected key."
   (or (get-text-property (point) 'lispm-office-key)
       lispm-office--selected
-      (user-error "No agent selected")))
+      (user-error "%s" (lispm-tr "No agent selected"))))
 
 ;;;; Interactive commands
 
@@ -656,11 +669,21 @@
     (lispm-office--write-layout state)
     (lispm-office--render)))
 
+(defun lispm-office-legend ()
+  "Display a concise status, sprite, and key legend for the Office view."
+  (interactive)
+  (let ((text (lispm-tr "Office legend — working: typing at desk · blocked: awaiting approval/restart · error: stopped · idle: resting | Keys: RET/i inspect · c chat · m message · y approve · x abort · a all/project · v text/scene · +/-/0 zoom")))
+    (message "%s" text)
+    text))
+
 ;;;; Mode & entrypoints
 
 (defvar-keymap lispm-office-mode-map
   :doc "Keymap for `lispm-office-mode'."
   :parent special-mode-map
+  "?" #'lispm-office-legend
+  "C-c C-o" #'lispm-office-switch
+  "C-c O" #'lispm-office-switch
   "RET" #'lispm-office-open
   "i" #'lispm-office-inspect
   "c" #'lispm-office-chat
@@ -742,13 +765,13 @@
 (defun lispm-office (&optional directory)
   "Open the spatial Office view for DIRECTORY, or all projects when nil."
   (interactive (list (when current-prefix-arg
-                       (read-directory-name "Office project: "))))
+                       (read-directory-name (lispm-tr "Office project: ")))))
   (lispm-office--display-buffer directory))
 
 ;;;###autoload
 (defun lispm-office-open-project (directory)
   "Open the spatial Office view for project DIRECTORY."
-  (interactive (list (read-directory-name "Project: ")))
+  (interactive (list (read-directory-name (lispm-tr "Project: "))))
   (lispm-office--display-buffer directory))
 
 ;;;###autoload
@@ -769,6 +792,8 @@
   "Detach all Office buffers, observers, timers, and chat header-line hooks."
   (let ((lispm-office-enabled nil))
     (lispm-office--apply-enabled))
+  (keymap-unset lispm-chat-mode-map "C-c C-o" t)
+  (keymap-unset lispm-chat-mode-map "C-c O" t)
   (dolist (buffer (copy-sequence lispm-office--buffers))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
@@ -777,6 +802,8 @@
   (lispm-office-inspect-unload-function)
   nil)
 
+(keymap-set lispm-chat-mode-map "C-c C-o" #'lispm-office-switch)
+(keymap-set lispm-chat-mode-map "C-c O" #'lispm-office-switch)
 (lispm-office--apply-enabled)
 
 (provide 'lispm-office)
