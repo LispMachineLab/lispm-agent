@@ -478,5 +478,33 @@
         (dolist (buf (copy-sequence lispm-office--buffers))
           (when (buffer-live-p buf) (kill-buffer buf)))))))
 
+(ert-deftest lispm-usability-audit-test-sandbox-node-version-gate ()
+  "Sandbox rejects Node.js < 22.12.0 instead of reporting ready."
+  (should-not (lispm-sandbox--node-version-supported-p "v18.20.4\n"))
+  (should-not (lispm-sandbox--node-version-supported-p "v20.17.0\n"))
+  (should-not (lispm-sandbox--node-version-supported-p "v22.11.0\n"))
+  (should (lispm-sandbox--node-version-supported-p "v22.12.0\n"))
+  (should (lispm-sandbox--node-version-supported-p "v23.5.0\n"))
+  (lispm-test-env
+    (let* ((bin (make-temp-file "lispm-fake-node-" t))
+           (old-node (expand-file-name "node" bin))
+           (lispm-sandbox-srt-program nil)
+           (lispm-sandbox--node-cache nil)
+           (lispm-sandbox--install-failure nil))
+      (unwind-protect
+          (progn
+            (with-temp-file old-node
+              (insert "#!/bin/sh\necho v20.11.1\n"))
+            (set-file-modes old-node #o755)
+            (make-directory (lispm-sandbox--directory "srt/node_modules/@anthropic-ai/sandbox-runtime") t)
+            (with-temp-file (lispm-sandbox--package-file "package.json")
+              (insert (format "{\"version\": %S}\n" lispm-sandbox-srt-version)))
+            (let ((exec-path (list bin "/bin" "/usr/bin")))
+              (should-not (lispm-sandbox--srt))
+              (lispm-sandbox-install)
+              (should (equal (car (lispm-sandbox-srt-status)) 'failed))
+              (should (string-match-p "22\\.12" (cdr (lispm-sandbox-srt-status))))))
+        (delete-directory bin t)))))
+
 (provide 'lispm-usability-audit-test)
 ;;; lispm-usability-audit-test.el ends here
