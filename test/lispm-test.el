@@ -13114,8 +13114,10 @@ inferred directory in both `M-x' (`read-directory-name') and the GUI modal form.
               (should (equal prompted-init
                              (abbreviate-file-name (file-name-as-directory (expand-file-name repo)))))
               (should (equal launched-dir (file-name-as-directory (expand-file-name other))))))
-          ;; 2. GUI modal form path pre-fills `:directory', updates from `:preset' and `Choose…',
-          ;; validates existing directories, and returns the submitted folder.
+          ;; 2. GUI modal form path shows a single `:project' selector + `Choose…'
+          ;; button (no redundant `:directory' text input), dynamically injects
+          ;; unlisted folders chosen via `Choose…', validates existence, and
+          ;; places initial focus on the default submit button.
           (let ((lispm-ui-intercept-in-tests t)
                 (lispm-ui-in-gui-action t)
                 (form-title nil))
@@ -13128,19 +13130,24 @@ inferred directory in both `M-x' (`read-directory-name') and the GUI modal form.
                       ((symbol-function 'recursive-edit)
                        (lambda ()
                          (setq form-title (lispm-ui-form-title))
-                         ;; Initial value is pre-filled and focused on the directory field.
-                         (should (equal (lispm-ui-form-value :directory)
-                                        (abbreviate-file-name (file-name-as-directory repo))))
-                         ;; Submitting a nonexistent directory signals a validation user-error.
-                         (lispm-ui-form-set :directory "/nonexistent-lispm-dir-xyz")
-                         (should-error (lispm-ui-form-submit) :type 'user-error)
-                         ;; Pressing the Choose… button updates the directory field.
-                         (let ((browse (alist-get :browse (lispm-ui-form-widgets))))
-                           (should browse)
-                           (widget-apply browse :action))
-                         (should (equal (lispm-ui-form-value :directory)
-                                        (abbreviate-file-name (file-name-as-directory other))))
-                         (lispm-ui-form-submit))))
+                         (let ((repo-abbr (abbreviate-file-name (file-name-as-directory repo)))
+                               (other-abbr (abbreviate-file-name (file-name-as-directory other))))
+                           ;; Single source of truth: `:project' + `:browse', no `:directory' text box.
+                           (should-not (assq :directory (lispm-ui-form-widgets)))
+                           (should (assq :project (lispm-ui-form-widgets)))
+                           (should (equal (lispm-ui-form-value :project) repo-abbr))
+                           ;; Submitting a nonexistent directory signals a validation user-error.
+                           (lispm-ui-form-set :project "/nonexistent-lispm-dir-xyz")
+                           (should-error (lispm-ui-form-submit) :type 'user-error)
+                           ;; Pressing `Choose…' injects the unlisted folder into `:project' choices
+                           ;; with its formatted label, selects it, and focuses the default submit button.
+                           (let ((browse (alist-get :browse (lispm-ui-form-widgets))))
+                             (should browse)
+                             (widget-apply browse :action))
+                           (should (equal (lispm-ui-form-value :project) other-abbr))
+                           (should (string-search (file-name-nondirectory (directory-file-name other))
+                                                  (buffer-string)))
+                           (widget-button-press (point))))))
               (let ((chosen (lispm-agents-read-directory 'codex)))
                 (should (equal form-title (lispm-tr "New %s session" "Codex")))
                 (should (equal chosen (file-name-as-directory (expand-file-name other))))))))
