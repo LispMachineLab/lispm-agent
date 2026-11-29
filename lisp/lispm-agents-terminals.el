@@ -37,6 +37,7 @@
 
 (declare-function project-root "project" (project))
 (declare-function project-known-project-roots "project" ())
+(declare-function lispm-ui-form-focus-submit "lispm-ui-form" ())
 (declare-function nerd-icons-mdicon "nerd-icons" (icon-name &rest args))
 (declare-function nerd-icons-codicon "nerd-icons" (icon-name &rest args))
 (defvar project-current-directory-override)
@@ -455,54 +456,66 @@ chosen directory.")
   (local-set-key (kbd "ESC") #'lispm-ui-form-cancel)
   (local-set-key (kbd "<escape>") #'lispm-ui-form-cancel))
 
-(defun lispm-agents--directory-browse-buttons (buffer-fn resolve base-dir initial choice-pairs)
-  "Return the Browse buttons alist for the directory picker modal form."
+(defun lispm-agents--initial-directory-choices (initial)
+  "Return initial `(DIR . LABEL)' choices for INITIAL and known projects."
+  (let* ((known (lispm-agents-known-directories initial))
+         (dirs (or known
+                   (list (abbreviate-file-name
+                          (file-name-as-directory
+                           (expand-file-name
+                            (if (and (stringp initial) (file-directory-p initial))
+                                initial
+                              "~"))))))))
+    (mapcar (lambda (dir)
+              (cons dir (lispm-agents--directory-choice-label dir)))
+            dirs)))
+
+(defun lispm-agents--directory-browse-buttons (buffer-fn resolve base-dir initial choices-cell)
+  "Return the Browse buttons alist updating CHOICES-CELL and `:project'."
   `((,(lispm-ui-tr "Choose…") .
      ,(lambda ()
         (let ((buffer (funcall buffer-fn)))
           (when (buffer-live-p buffer)
             (let* ((current (with-current-buffer buffer
-                              (or (lispm-ui-form-value :directory) initial)))
+                              (or (lispm-ui-form-value :project) initial)))
                    (start (or (funcall resolve current)
                               (expand-file-name initial base-dir)))
                    (chosen (lispm-agents--choose-directory start)))
               (when (and chosen (buffer-live-p buffer))
                 (let ((abbr (abbreviate-file-name
                              (file-name-as-directory (expand-file-name chosen base-dir)))))
+                  (unless (assoc abbr (car choices-cell))
+                    (setcar choices-cell
+                            (cons (cons abbr (lispm-agents--directory-choice-label abbr))
+                                  (car choices-cell))))
                   (with-current-buffer buffer
-                    (lispm-ui-form-set
-                     :directory abbr
-                     :preset (and (assoc abbr choice-pairs) abbr))))))))))))
+                    (lispm-ui-form-set :project abbr)
+                    (when (fboundp 'lispm-ui-form-focus-submit)
+                      (lispm-ui-form-focus-submit))
+                    (when-let* ((win (get-buffer-window buffer t)))
+                      (set-window-point win (point)))))))))))))
 
-(defun lispm-agents--directory-form-fields (initial validate choice-pairs browse-buttons buffer-fn)
+(defun lispm-agents--directory-form-fields (selected validate choices-fn browse-buttons)
   "Build the field specifications for `lispm-agents--read-directory-form'."
-  `((:directory :type text :label ,(lispm-tr "Directory")
-                :value ,initial :required t :submit t
-                :validate ,validate)
-    ,@(when choice-pairs
-        `((:preset :type choice :label ,(lispm-tr "Project")
-                   :value ,(and (assoc initial choice-pairs) initial)
-                   :choices ,choice-pairs
-                   ,@(when (bound-and-true-p lispm-ui-form-choice-buttons-supported)
-                       `(:buttons ,browse-buttons :buttons-key :browse))
-                   :on-change ,(lambda (val)
-                                 (let ((buffer (funcall buffer-fn)))
-                                   (when (and val (buffer-live-p buffer))
-                                     (with-current-buffer buffer
-                                       (lispm-ui-form-set :directory val))))))))
-    ,@(when (or (not choice-pairs)
-                (not (bound-and-true-p lispm-ui-form-choice-buttons-supported)))
+  `((:project :type choice :label ,(lispm-tr "Project")
+              :value ,selected :required t
+              :validate ,validate
+              :choices ,choices-fn
+              ,@(when (bound-and-true-p lispm-ui-form-choice-buttons-supported)
+                  `(:buttons ,browse-buttons :buttons-key :browse)))
+    ,@(unless (bound-and-true-p lispm-ui-form-choice-buttons-supported)
         `((:browse :type buttons :buttons ,browse-buttons)))))
 
 (defun lispm-agents--read-directory-form (title initial)
   "Ask for a session directory in a modal form titled TITLE.
-INITIAL is pre-filled in the directory field."
+INITIAL is pre-selected in the project choice menu."
   (let* ((base-dir (file-name-as-directory (expand-file-name default-directory)))
          (resolve (lispm-agents--directory-resolver base-dir))
          (validate (lispm-agents--directory-validator resolve))
-         (choice-pairs (mapcar (lambda (dir)
-                                 (cons dir (lispm-agents--directory-choice-label dir)))
-                               (lispm-agents-known-directories initial)))
+         (choices-cell (list (lispm-agents--initial-directory-choices initial)))
+         (selected (or (car (assoc initial (car choices-cell)))
+                       (caar (car choices-cell))
+                       initial))
          (submitted nil)
          (closing nil)
          (result nil)
@@ -515,15 +528,16 @@ INITIAL is pre-filled in the directory field."
                         (when (= (recursion-depth) (1+ depth))
                           (exit-recursive-edit)))))
          (buffer-fn (lambda () buffer))
+         (choices-fn (lambda () (car choices-cell)))
          (browse-buttons (lispm-agents--directory-browse-buttons
-                          buffer-fn resolve base-dir initial choice-pairs))
+                          buffer-fn resolve base-dir selected choices-cell))
          (fields (lispm-agents--directory-form-fields
-                  initial validate choice-pairs browse-buttons buffer-fn)))
+                  selected validate choices-fn browse-buttons)))
     (setq buffer
           (lispm-ui-form
            title fields
            :on-submit (lambda (values)
-                        (funcall exit-with t (or (alist-get :directory values) initial)))
+                        (funcall exit-with t (or (alist-get :project values) selected)))
            :on-cancel (apply-partially exit-with nil)
            :setup #'lispm-agents--setup-modal-form))
     (with-current-buffer buffer
@@ -532,9 +546,13 @@ INITIAL is pre-filled in the directory field."
         (progn
           (setq cleanup (funcall lispm-ui-form-modal-show-function buffer))
           (with-current-buffer buffer
-            (if (fboundp 'lispm-ui-form-first-field)
-                (lispm-ui-form-first-field)
-              (lispm-ui-form--first-field)))
+            (cond ((fboundp 'lispm-ui-form-focus-submit)
+                   (lispm-ui-form-focus-submit))
+                  ((fboundp 'lispm-ui-form-first-field)
+                   (lispm-ui-form-first-field))
+                  (t (lispm-ui-form--first-field)))
+            (when-let* ((win (get-buffer-window buffer t)))
+              (set-window-point win (point))))
           (let ((lispm-ui-in-gui-action nil)
                 (lispm-ui--command-from-mouse nil))
             (recursive-edit)))
@@ -547,10 +565,10 @@ INITIAL is pre-filled in the directory field."
 
 (defun lispm-agents-read-directory (&optional agent default)
   "Ask for the working directory of a new session of AGENT.
-DEFAULT, by default `lispm-agents-default-directory', is pre-filled in
-the prompt.  A GUI action opens a modal form with a text field, known
-projects and a button to browse for a folder; keyboard commands read the
-directory in the minibuffer."
+DEFAULT, by default `lispm-agents-default-directory', is pre-selected in
+the prompt.  A GUI action opens a modal form with a project selector and
+a button to browse for a folder; keyboard commands read the directory in
+the minibuffer."
   (when (and agent (lispm-agents-props agent))
     (lispm-agents-check-available agent))
   (if lispm-agents-read-directory-function
