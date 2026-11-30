@@ -489,6 +489,7 @@ Drops legacy \"reasoning\" blocks and canonical ephemeral thought blocks."
 (define-error 'lispm-blackboard-cas-error "Blackboard revision conflict" 'lispm-blackboard-error)
 (define-error 'lispm-budget-error "LispM budget error" 'lispm-error)
 (define-error 'lispm-monitor-error "LispM monitor error" 'lispm-error)
+(define-error 'lispm-skill-distill-error "LispM skill distillation error" 'lispm-error)
 
 (defvar lispm-change-functions nil
   "Abnormal hook run with (SUBJECT FIELDS EVENT) on agent state changes.
