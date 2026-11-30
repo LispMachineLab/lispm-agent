@@ -52,6 +52,7 @@
 (require 'lispm-core)
 (require 'lispm-agents)
 (require 'lispm-tools)
+(require 'lispm-budget)
 (require 'lispm-runtime)
 (require 'lispm-presentations)
 
@@ -201,7 +202,9 @@ objects: readers must not change them.  No transcript or diary is read."
      (and (not summaryp)
           (lispm-inspect--line (lispm-tr "usage")
                                (lispm-tr "%d in, %d out, %d from cache"
-                                         (nth 0 usage) (nth 1 usage) (nth 2 usage)))))))
+                                         (nth 0 usage) (nth 1 usage) (nth 2 usage))))
+     (and (not summaryp)
+          (lispm-inspect--line (lispm-tr "budget") (lispm-budget-summary agent))))))
 
 (defun lispm-inspect-sections (agent &optional viewspec)
   "What the inspector shows of AGENT: a list of (TITLE . LINES).
@@ -262,7 +265,10 @@ LINES are strings, whose objects are presented."
                                                       (lispm-agent-loaded-tools agent) ", ")))
                  (and (lispm-agent-triggers agent)
                       (lispm-inspect--line (lispm-tr "triggers")
-                                           (mapconcat (lambda (tr) (plist-get tr :name))
+                                           (mapconcat (lambda (tr)
+                                                        (if (plist-get tr :stalled)
+                                                            (format "%s [paused]" (plist-get tr :name))
+                                                          (plist-get tr :name)))
                                                       (lispm-agent-triggers agent) ", ")))))))))
 
 (defun lispm-inspect-copy-data (data)

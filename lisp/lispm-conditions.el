@@ -146,6 +146,7 @@ Turns started by another agent's message or by an event go by
     (paused continue :times 10 :then abort)
     (compaction-failed skip)
     (tool-error report)
+    (loop-detected nudge :times 1 :then abort)
     (interrupted continue :then abort)
     (workspace-failed abort))
   "Restarts chosen without asking in turns nobody may be watching.
@@ -172,6 +173,12 @@ it for notifications, as `lispm-approval-functions' for approvals.")
   "The entry of `lispm-condition-types' for TYPE."
   (or (alist-get type lispm-condition-types)
       (error "No condition type %s" type)))
+
+(defun lispm-define-condition-type (type &rest props)
+  "Register or update condition TYPE in `lispm-condition-types' with PROPS.
+PROPS is a plist (:title TITLE :restarts RESTARTS)."
+  (setf (alist-get type lispm-condition-types) props)
+  type)
 
 (defun lispm--restart-spec (condition restart)
   "The restart RESTART of CONDITION, as `lispm-condition-types' gives it."
@@ -481,6 +488,14 @@ The condition's heading records it, so it outlives a restart of Emacs."
     (lispm-journal-begin agent))
   (lispm-turns-request agent))
 
+(defun lispm-conditions-restart-abort (agent condition value)
+  "Public entry point ending AGENT's turn at CONDITION (ignoring VALUE)."
+  (lispm--restart-abort agent condition value))
+
+(defun lispm-conditions-restart-use-model (agent condition value)
+  "Public entry point switching AGENT's model to VALUE at CONDITION."
+  (lispm--restart-use-model agent condition value))
+
 (defun lispm-conditions-tool-error (id name text marker &optional images)
   "The condition of the call ID, of the tool NAME, stopped at the error TEXT.
 MARKER is where the call's heading is; IMAGES are files the failure
@@ -709,6 +724,8 @@ NAME identifies the trigger for `lispm-unwatch'."
          (name (or name (format "every %ds" seconds))))
     (lispm-unwatch agent name)
     (push (list :name name
+                :seconds seconds
+                :prompt prompt
                 :timer (run-at-time seconds seconds
                                     (lambda ()
                                       (lispm-tell agent (if (functionp prompt) (funcall prompt) prompt)
