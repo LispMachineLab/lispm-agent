@@ -42,7 +42,8 @@
                   (lispm-blackboard-error . lispm-error)
                   (lispm-blackboard-cas-error . lispm-blackboard-error)
                   (lispm-budget-error . lispm-error)
-                  (lispm-monitor-error . lispm-error)))
+                  (lispm-monitor-error . lispm-error)
+                  (lispm-skill-distill-error . lispm-error)))
     (should (memq (cdr pair) (get (car pair) 'error-conditions))))
   ;; `lispm-tool-argument-error' is caught by both `lispm-tool-error' and `lispm-error'.
   (should (eq 'caught
