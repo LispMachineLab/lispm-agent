@@ -35,7 +35,12 @@
                   (lispm-collab-error . lispm-error)
                   (lispm-journal-error . lispm-error)
                   (lispm-revert-conflict . lispm-journal-error)
-                  (lispm-revert-conflict . lispm-error)))
+                  (lispm-revert-conflict . lispm-error)
+                  (lispm-task-error . lispm-error)
+                  (lispm-task-cycle-error . lispm-task-error)
+                  (lispm-task-claim-error . lispm-task-error)
+                  (lispm-blackboard-error . lispm-error)
+                  (lispm-blackboard-cas-error . lispm-blackboard-error)))
     (should (memq (cdr pair) (get (car pair) 'error-conditions))))
   ;; `lispm-tool-argument-error' is caught by both `lispm-tool-error' and `lispm-error'.
   (should (eq 'caught
