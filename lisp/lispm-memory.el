@@ -449,12 +449,14 @@ the current task."
                          (pcase scope ("role" 'role) ("self" 'self) (_ 'project))))
 
 (lispm-deftool recall
-    ((query string "Words to look for; entries containing all of them are returned. An empty string lists all titles.")
-     (role string "Also read the role memory of another role instead of yours." :optional t))
-  "Search long-term memory: this project's (or the system's), then your role's.
-A character's own memory is searched first."
+    ((query string "Words or concepts to look for; an empty string lists titles.")
+     (role string "Also read the role memory of another role instead of yours." :optional t)
+     (source string "Corpus to search: memory, episodes, sessions, or all."
+             :optional t :enum ("memory" "episodes" "sessions" "all")))
+  "Search long-term memory, rolled-up episodes, and archived session
+summaries using hybrid BM25 and optional vector ranking."
   :permission memory
-  (lispm-memory-recall lispm-current-agent query role))
+  (lispm-memory-recall lispm-current-agent query role source))
 
 (lispm-deftool forget
     ((title string "Exact title of the memory to delete."))

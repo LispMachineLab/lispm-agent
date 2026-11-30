@@ -29,6 +29,7 @@
 (require 'org)
 (require 'seq)
 (require 'lispm-core)
+(require 'lispm-index)
 
 (defcustom lispm-git t
   "Whether to commit memory, tasks and finished turns to git.
@@ -405,31 +406,218 @@ only during explicit writes or asynchronous consolidation."
                (prev (gethash key tbl)))
           (puthash key (cons (1+ (or (car prev) 0)) stamp) tbl))))))
 
-(defun lispm-memory-recall (agent query &optional role)
-  "Entries of AGENT's memory matching every word of QUERY.
-AGENT's own memory comes first, then that of its role, or of ROLE.  A
-character's own memory comes before all.  The entries returned are
-noted as recalled."
-  (let* ((entries (mapcan (lambda (scope)
-                            (lispm-memory--scope-entries
-                             agent scope
-                             (and role (eq scope 'role) (lispm-role-name (lispm-get-role role)))))
-                          (lispm-memory-scopes agent)))
-         (words (split-string (downcase query) "[ \t\n,]+" t))
-         (titles (lambda (es) (mapconcat (lambda (e) (concat "- " (lispm-memory--label e))) es "\n")))
-         (hits (seq-filter
-                (lambda (e)
-                  (let ((haystack (downcase (concat (plist-get e :title) " "
-                                                    (string-join (plist-get e :tags) " ")
-                                                    " " (plist-get e :body)))))
-                    (seq-every-p (lambda (w) (string-search w haystack)) words)))
-                entries)))
-    (cond ((null entries) "Memory is empty.")
-          ((null words) (concat "All memories:\n" (funcall titles entries)))
-          ((null hits) (concat "Nothing matches. All memories:\n" (funcall titles entries)))
-          (t (let ((shown (seq-take hits 20)))
-               (lispm-memory--note-recalls shown)
-               (mapconcat #'lispm-memory--format shown "\n\n"))))))
+(defun lispm-memory--entry-chunk (entry rank)
+  "Build a `lispm-index' chunk plist from memory ENTRY at scope RANK."
+  (let* ((title (or (plist-get entry :title) ""))
+         (tags (plist-get entry :tags))
+         (body (or (plist-get entry :body) ""))
+         (recalls (or (plist-get entry :recalls) 0))
+         (file (or (plist-get entry :file) ""))
+         (full (concat title "\n" (string-join tags " ") "\n" body)))
+    (list :id (substring (secure-hash 'sha1 (concat file "\0" title "\0" body))
+                         0 16)
+          :source 'memory
+          :file file
+          :title title
+          :keywords (mapcar #'downcase tags)
+          :text body
+          :tokens (lispm-index-tokenize full)
+          :mtime (lispm-memory--last-used entry)
+          :boost (+ (* 0.25 (max 0 (- 3 rank)))
+                    (* 0.15 (log (1+ (max 0 recalls)))))
+          :entry entry)))
+
+(defun lispm-memory--episode-chunks (agent)
+  "Return indexed chunks across AGENT's `episodes/*.org' files."
+  (let* ((base (if (lispm-agent-character agent)
+                   (lispm-character-directory (lispm-agent-character agent))
+                 (lispm-home-directory agent)))
+         (dir (expand-file-name "episodes/" base)))
+    (when (file-directory-p dir)
+      (seq-mapcat (lambda (file) (lispm-index-file-chunks file nil 'episodes))
+                  (sort (directory-files dir t "\\`[0-9].*\\.org\\'") #'string>)))))
+
+(defun lispm-memory--session-summary-chunks (file)
+  "Extract handover `* Summary' chunks from session transcript FILE."
+  (let ((text (lispm-file-text file))
+        (mtime (or (when-let* ((a (file-attributes file)))
+                     (float-time (file-attribute-modification-time a)))
+                   0.0))
+        chunks)
+    (with-temp-buffer
+      (insert text)
+      (goto-char (point-min))
+      (while (re-search-forward "^\\* Summary[ \t]*\n" nil t)
+        (let* ((beg (point))
+               (end (if (re-search-forward "^\\* " nil t)
+                        (match-beginning 0)
+                      (point-max)))
+               (body (string-trim
+                      (org-unescape-code-in-string
+                       (buffer-substring-no-properties beg end)))))
+          (when (not (string-empty-p body))
+            (dolist (piece (lispm-index-split-paragraphs body))
+              (let ((id (substring (secure-hash 'sha1 (concat file "\0" piece))
+                                   0 16)))
+                (push (list :id id
+                            :source 'sessions
+                            :file file
+                            :mtime mtime
+                            :title (file-name-base file)
+                            :keywords '("summary" "handover")
+                            :text piece
+                            :tokens (lispm-index-tokenize
+                                     (concat (file-name-base file) "\n" piece)))
+                      chunks)))))))
+    (nreverse chunks)))
+
+(defun lispm-memory--session-chunks (agent)
+  "Return indexed handover summary chunks across AGENT's archived sessions."
+  (let ((dir (expand-file-name "sessions/"
+                               (lispm-project-directory (lispm-agent-root agent))))
+        (live (and (buffer-live-p (lispm-agent-buffer agent))
+                   (buffer-file-name (lispm-agent-buffer agent)))))
+    (when (file-directory-p dir)
+      (mapcan (lambda (file)
+                (unless (and live (file-equal-p file live))
+                  (lispm-memory--session-summary-chunks file)))
+              (sort (directory-files dir t "\\.org\\'") #'string>)))))
+
+(defun lispm-memory--format-chunk (chunk)
+  "Format retrieved CHUNK (from `memory', `episodes', or `sessions') as text."
+  (pcase (plist-get chunk :source)
+    ('memory (lispm-memory--format (plist-get chunk :entry)))
+    ('episodes
+     (format "## [Episode %s] %s\n%s"
+             (file-name-base (plist-get chunk :file))
+             (plist-get chunk :title)
+             (plist-get chunk :text)))
+    ('sessions
+     (format "## [Session summary %s]\n%s"
+             (plist-get chunk :title)
+             (plist-get chunk :text)))
+    (_ (format "## %s\n%s" (plist-get chunk :title) (plist-get chunk :text)))))
+
+(defun lispm-memory--hybrid-rank (agent query chunks limit)
+  "Rank CHUNKS for AGENT against QUERY using BM25 + optional embeddings."
+  (let* ((model lispm-embedding-model)
+         (backend (and model (lispm-backend-name agent)
+                       (ignore-errors (lispm-agent-backend* agent))))
+         (idx-file (and model backend
+                        (expand-file-name ".rag-index.eld"
+                                          (lispm-home-directory agent)))))
+    (lispm-index-search query chunks
+                        :limit limit
+                        :index-file idx-file
+                        :backend backend
+                        :model model)))
+
+(defun lispm-memory--recall-archive (agent query src entries words)
+  "Search archive corpus SRC (`episodes', `sessions', or `all') for QUERY."
+  (let* ((mem-chunks (when (eq src 'all)
+                       (mapcar (lambda (e)
+                                 (lispm-memory--entry-chunk
+                                  e (or (plist-get e :rank) 0)))
+                               entries)))
+         (ep-chunks (when (memq src '(episodes all))
+                      (lispm-memory--episode-chunks agent)))
+         (sess-chunks (when (memq src '(sessions all))
+                        (lispm-memory--session-chunks agent)))
+         (pool (append mem-chunks ep-chunks sess-chunks)))
+    (cond
+     ((null pool)
+      (pcase src
+        ('episodes "No episodes recorded yet.")
+        ('sessions "No archived session summaries yet.")
+        (_ "Memory is empty.")))
+     ((null words)
+      (mapconcat (lambda (c)
+                   (format "- [%s] %s"
+                           (plist-get c :source) (plist-get c :title)))
+                 (seq-take pool 30) "\n"))
+     (t
+      (let ((ranked (lispm-memory--hybrid-rank agent query pool 20)))
+        (if (null ranked)
+            "Nothing matches in the selected archive."
+          (lispm-memory--note-recalls
+           (delq nil (mapcar (lambda (c) (plist-get c :entry)) ranked)))
+          (mapconcat #'lispm-memory--format-chunk ranked "\n\n")))))))
+
+(defun lispm-memory-recall (agent query &optional role source)
+  "Search AGENT's memory and/or historical archives for QUERY.
+ROLE overrides the role memory consulted.  SOURCE selects the corpus:
+  nil (default) searches `memory' first (exact multi-word match, then
+                BM25/hybrid ranking, then `episodes'/`sessions' fallback);
+  `memory'      searches `memory.org' scopes only;
+  `episodes'    searches `episodes/*.org' (day/week/month summaries);
+  `sessions'    searches archived session handover `* Summary' sections;
+  `all'         ranks across `memory', `episodes', and `sessions' together."
+  (let* ((src (pcase source
+                ((or 'nil 'default "default") nil)
+                ((or 'memory "memory") 'memory)
+                ((or 'episodes "episodes") 'episodes)
+                ((or 'sessions "sessions") 'sessions)
+                ((or 'all "all") 'all)
+                (_ (error "Unknown recall source: %S" source))))
+         (scopes (lispm-memory-scopes agent))
+         (entries (when (memq src '(nil memory all))
+                    (cl-loop for scope in scopes
+                             for rank from 0
+                             append
+                             (mapcar
+                              (lambda (e) (plist-put (copy-sequence e) :rank rank))
+                              (lispm-memory--scope-entries
+                               agent scope
+                               (and role (eq scope 'role)
+                                    (lispm-role-name (lispm-get-role role))))))))
+         (words (split-string (downcase (or query "")) "[ \t\n,]+" t))
+         (titles (lambda (es)
+                   (mapconcat (lambda (e) (concat "- " (lispm-memory--label e)))
+                              es "\n"))))
+    (cond
+     ((memq src '(episodes sessions all))
+      (lispm-memory--recall-archive agent query src entries words))
+     ((and (null entries) (or (eq src 'memory) (null words)))
+      "Memory is empty.")
+     ((null words)
+      (concat "All memories:\n" (funcall titles entries)))
+     (t
+      (let* ((exact (seq-filter
+                     (lambda (e)
+                       (let ((haystack (downcase
+                                        (concat (plist-get e :title) " "
+                                                (string-join (plist-get e :tags) " ")
+                                                " " (plist-get e :body)))))
+                         (seq-every-p (lambda (w) (string-search w haystack))
+                                      words)))
+                     entries))
+             (mem-hits
+              (if exact
+                  (seq-take exact 20)
+                (let* ((chunks (mapcar (lambda (e)
+                                         (lispm-memory--entry-chunk
+                                          e (or (plist-get e :rank) 0)))
+                                       entries))
+                       (ranked (lispm-memory--hybrid-rank agent query chunks 20)))
+                  (mapcar (lambda (c) (plist-get c :entry)) ranked)))))
+        (cond
+         (mem-hits
+          (lispm-memory--note-recalls mem-hits)
+          (mapconcat #'lispm-memory--format mem-hits "\n\n"))
+         ((null src)
+          (let* ((arch (append (lispm-memory--episode-chunks agent)
+                               (lispm-memory--session-chunks agent)))
+                 (arch-hits (and arch
+                                 (lispm-memory--hybrid-rank agent query arch 10))))
+            (cond
+             (arch-hits
+              (mapconcat #'lispm-memory--format-chunk arch-hits "\n\n"))
+             ((null entries) "Memory is empty.")
+             (t (concat "Nothing matches. All memories:\n"
+                        (funcall titles entries))))))
+         (t
+          (concat "Nothing matches. All memories:\n"
+                  (funcall titles entries)))))))))
 
 (defun lispm-memory-forget (agent title)
   "Delete the entry TITLE from AGENT's own memory, or else its role memory.

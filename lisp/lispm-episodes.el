@@ -71,6 +71,9 @@ open; names, paths, values. Leave out what was transient. Reply with the summary
 (defvar lispm-episodes--failed (make-hash-table :test #'equal)
   "Episode directories a rollup failed in, to the time to try again after.")
 
+(defvar lispm-episode-rollup-functions nil
+  "Abnormal hook run with `(AGENT KIND TARGET FILE)' after an episode rollup.")
+
 (defun lispm-episodes-directory (agent)
   "Directory of AGENT's episodes: those of its project, or of the system.
 A character's conversations, wherever they are, have the character's."
@@ -309,7 +312,10 @@ changed.  That is one commit, by AGENT."
         (let ((inhibit-message t)) (revert-buffer t t t))))
     (lispm-git-commit agent (format "%s: roll up the episodes of %s (%s)"
                                     (lispm-agent-name agent) target
-                                    (string-join (remove target names) ", ")))))
+                                    (string-join (remove target names) ", ")))
+    (with-demoted-errors "LispM: episode rollup hook: %S"
+      (run-hook-with-args 'lispm-episode-rollup-functions
+                          agent kind target file))))
 
 (provide 'lispm-episodes)
 ;;; lispm-episodes.el ends here

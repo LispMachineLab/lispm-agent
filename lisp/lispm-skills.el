@@ -82,6 +82,8 @@ That is lowercase letters, digits, - and _, at most 64 of them."
                  (string-match-p "\\`[a-z0-9][a-z0-9_-]\\{0,63\\}\\'" name)))
     (error "The name of a skill is lowercase letters, digits, - and _, at most 64: not %S" name)))
 
+(defalias 'lispm-skills-check-name #'lispm-skills--check-name)
+
 (defun lispm-skills--target (name agent)
   "The file write_skill saves the skill NAME in, for AGENT.
 An error if NAME is no name for a skill (lowercase letters, digits, -
