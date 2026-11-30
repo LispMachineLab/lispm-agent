@@ -29,6 +29,7 @@
 (require 'project)
 (require 'help-fns)
 (require 'lispm-core)
+(require 'lispm-documents)
 (require 'lispm-agents-context)
 (require 'lispm-media)
 (require 'lispm-tool-core)
@@ -43,9 +44,10 @@
   (let ((desc (if (eq (lispm-media-kind file) 'video)
                   (format "[video %s]" (lispm-video-description file))
                 (format "[image %s%s]" (file-name-nondirectory file)
-                        (if-let* (((fboundp 'image-size))
-                                  ((display-images-p))
-                                  (size (ignore-errors (image-size (create-image file) t))))
+                        (if-let* ((size (or (and (fboundp 'image-size)
+                                                 (display-images-p)
+                                                 (ignore-errors (image-size (create-image file) t)))
+                                            (lispm-document-image-dimensions file))))
                             (format ", %d×%d" (car size) (cdr size))
                           "")))))
     (if (and (boundp 'lispm-context-images) (<= lispm-context-images 0))
@@ -55,27 +57,37 @@
 
 (lispm-deftool read_file
     ((path string "File path, absolute or relative to your root directory, or a place [[file:PATH::LINE]].")
-     (offset integer "First line to return, 1-based (default: the place's line, else 1)." :optional t)
+     (offset integer "First line (or page for scanned PDFs) to return, 1-based (default: the place's line, else 1)." :optional t)
      (limit integer "Maximum number of lines (default 2000)." :optional t))
   "Read a file: a text file's lines come prefixed with their numbers;
-an image (png, jpg, gif, webp) you see; a video (mp4, mov, webm, mkv)
-you see as frames taken across it.  If a text file is open in Emacs,
-you get the buffer's current contents, unsaved edits included: what
-the user sees.  Other agents name places as org links,
-[[file:PATH::LINE]]: pass one as the path to read there."
+a PDF or Office/EPUB document comes as extracted numbered text (or page
+images when a PDF is scanned); an image (png, jpg, gif, webp, heic, tiff,
+bmp) you see; a video (mp4, mov, webm, mkv) you see as frames taken
+across it.  If a text file is open in Emacs, you get the buffer's current
+contents, unsaved edits included: what the user sees.  Other agents name
+places as org links, [[file:PATH::LINE]]: pass one as the path to read there."
   :permission read
   :spotlight (lambda (_result path &optional offset limit)
                (let ((file (lispm-tools-file path)))
-                 (unless (or (lispm-media-kind file) (file-directory-p file))
+                 (when (and (file-readable-p file) (lispm-document-text-file-p file))
                    (list :kind 'read-file
                          :file file
                          :start-line (or offset (cdr (lispm-tools-reference path)) 1)
                          :limit (or limit 2000)))))
   (let* ((file (lispm-tools-file path))
          (offset (or offset (cdr (lispm-tools-reference path))))
-         (open (find-buffer-visiting file))
+         (kind (and (not (file-directory-p file)) (lispm-document-kind file)))
+         (open (and (eq kind 'text) (find-buffer-visiting file)))
          (state (and open (lispm-tools-sync open))))
-    (cond ((and (lispm-media-kind file) (file-readable-p file))
+    (cond ((file-directory-p file)
+           (error "%s is a directory; use list_directory" path))
+          ((and (eq kind 'pdf) (file-readable-p file))
+           (lispm-document-read-pdf file #'lispm-tools-number-lines offset limit
+                                    (and (boundp 'lispm-context-images) lispm-context-images)
+                                    #'lispm-tool-result))
+          ((and (eq kind 'office) (file-readable-p file))
+           (lispm-document-read-office file #'lispm-tools-number-lines offset limit))
+          ((and (memq kind '(image video)) (file-readable-p file))
            (lispm-tools--media file))
           ((memq state '(current conflict held))
            ;; Out of step with its file, the buffer is what the user
@@ -87,7 +99,10 @@ the user sees.  Other agents name places as org links,
                        ('held "[the session of an agent, as LispM holds it; the file changed on disk]\n")
                        (_ (if (buffer-modified-p open) "[open in Emacs, unsaved changes]\n" "")))
                      (lispm-tools-number-lines text offset limit))))
-          ((file-directory-p file) (error "%s is a directory; use list_directory" path))
+          ((and (eq kind 'binary) (file-readable-p file))
+           (let ((size (or (file-attribute-size (file-attributes file)) 0)))
+             (format "[binary file %s, %s; cannot read raw binary bytes as text with read_file]"
+                     (file-name-nondirectory file) (file-size-human-readable size))))
           ((file-readable-p file)
            (let ((text (lispm-file-text file)))
              (lispm-tools-record-revision lispm-current-agent file text)

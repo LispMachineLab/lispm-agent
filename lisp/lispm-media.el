@@ -29,6 +29,7 @@
 (require 'subr-x)
 (require 'lispm-exec)
 (require 'lispm-core)
+(require 'lispm-documents)
 
 (defcustom lispm-context-images 5
   "How many of a session's latest images and videos requests carry.
@@ -71,10 +72,11 @@ Nil, or one not installed, and videos are named to the model instead."
   "Video file extensions and their media types.")
 
 (defun lispm-media-kind (file)
-  "What FILE is by its extension: `image', `video' or nil."
+  "What FILE is by its extension: `image', `video', `pdf', or nil."
   (let ((extension (downcase (or (file-name-extension file) ""))))
-    (cond ((assoc extension lispm-transcript-image-types) 'image)
-          ((assoc extension lispm-media--video-types) 'video))))
+    (cond ((lispm-document-image-extension-p extension) 'image)
+          ((assoc extension lispm-media--video-types) 'video)
+          ((equal extension "pdf") 'pdf))))
 
 (defconst lispm-media-link-re
   "^\\(?:\\[\\[file:\\([^]\n]+\\)\\]\\]\\|!\\[[^]\n]*\\](\\([^)\n]+\\))\\)[ \t]*$"
@@ -89,9 +91,9 @@ nothing else on the line; F is returned as written."
     (or (match-string 1 line) (match-string 2 line))))
 
 (defun lispm-media-image-block (file)
-  "A placeholder block for the image or video FILE.
+  "A placeholder block for the image, video, or PDF FILE.
 `lispm-media-load-images' reads it when the request is made."
-  `((type . ,(if (eq (lispm-media-kind file) 'video) "video" "image")) (lispm-file . ,file)))
+  `((type . ,(symbol-name (or (lispm-media-kind file) 'image))) (lispm-file . ,file)))
 
 (defun lispm-media--text-block (text)
   "A model content block holding TEXT."
@@ -126,21 +128,51 @@ blocks inside tool results."
             messages)))
 
 (defun lispm-media--image-data (file)
-  "An image block holding the image FILE, read and encoded."
-  `((type . "image")
-    (source (type . "base64")
-            (media_type . ,(cdr (assoc (downcase (file-name-extension file))
-                                       lispm-transcript-image-types)))
-            (data . ,(with-temp-buffer
-                       (set-buffer-multibyte nil)
-                       (insert-file-contents-literally file)
-                       (base64-encode-region (point-min) (point-max) t)
-                       (buffer-string))))))
+  "An image block holding FILE, normalized and encoded, or a fallback text block."
+  (if-let* ((prepared (lispm-document-prepare-image file lispm-ffmpeg))
+            (target (car prepared))
+            (media-type (cdr prepared)))
+      `((type . "image")
+        (source (type . "base64")
+                (media_type . ,media-type)
+                (data . ,(with-temp-buffer
+                           (set-buffer-multibyte nil)
+                           (insert-file-contents-literally target)
+                           (base64-encode-region (point-min) (point-max) t)
+                           (buffer-string)))))
+    (lispm-media--text-block
+     (format "[image %s; sips or ffmpeg is needed to convert .%s]"
+             (file-name-nondirectory file) (lispm-document-extension file)))))
+
+(defun lispm-media-pdf-blocks (file)
+  "The blocks the model sees for attached PDF FILE: extracted text or page images."
+  (let ((header (lispm-document-pdf-header file))
+        (text (lispm-document-pdf-text file)))
+    (cond (text
+           (let* ((limit lispm-pdf-context-chars)
+                  (truncated (and (> limit 0) (> (length text) limit)))
+                  (body (if truncated (substring text 0 limit) text)))
+             (list (lispm-media--text-block
+                    (concat header "\n" body
+                            (if truncated
+                                (format "\n\n[... %d more characters; call read_file on %s with offset/limit]"
+                                        (- (length text) limit) (file-name-nondirectory file))
+                              ""))))))
+          ((when-let* ((images (lispm-document-pdf-images file 1 lispm-pdf-max-pages)))
+             (cons (lispm-media--text-block
+                    (format "%s (scanned PDF; %d rendered page%s follow)"
+                            header (length images) (if (= (length images) 1) "" "s")))
+                   (mapcar #'lispm-media--image-data images))))
+          (t
+           (list (lispm-media--text-block
+                  (format "%s (install poppler `pdftotext'/`pdftoppm' or `mutool' to read PDF contents)"
+                          header)))))))
 
 (defun lispm-media-load-images (messages)
-  "MESSAGES with their latest image and video placeholders read in: an
-image as an image block, a video as its frames (see `lispm-video-frames').
-The others become a line of text; see `lispm-context-images'."
+  "MESSAGES with their latest image, video, and PDF placeholders read in.
+An image becomes an image block, a video its frames (`lispm-video-frames'),
+and a PDF its extracted text or rendered pages; older items become a line
+of text per `lispm-context-images'."
   (let ((total 0) (seen 0))
     (lispm-media--map-images (lambda (block) (cl-incf total) (list block)) messages)
     (if (zerop total)
@@ -153,15 +185,21 @@ The others become a line of text; see `lispm-context-images'."
         (lispm-media--map-images
          (lambda (block)
            (let* ((file (alist-get 'lispm-file block))
-                  (video (equal (alist-get 'type block) "video"))
-                  (kind (if video "video" "image")))
+                  (type (alist-get 'type block))
+                  (kind (if (member type '("video" "pdf")) type "image")))
              (cl-incf seen)
-             (cond ((<= seen drop)
+             (cond ((and (equal kind "pdf") (file-readable-p file) (<= seen drop))
+                    (if (lispm-document-pdf-text file)
+                        (lispm-media-pdf-blocks file)
+                      (list (lispm-media--text-block
+                             (format "[PDF %s, no longer shown]" (file-name-nondirectory file))))))
+                   ((<= seen drop)
                     (list (lispm-media--text-block
                            (format "[%s %s, no longer shown]" kind (file-name-nondirectory file)))))
                    ((not (file-readable-p file))
                     (list (lispm-media--text-block (format "[%s %s is missing]" kind file))))
-                   (video (lispm-media-video-blocks file))
+                   ((equal kind "video") (lispm-media-video-blocks file))
+                   ((equal kind "pdf") (lispm-media-pdf-blocks file))
                    (t (list (lispm-media--image-data file))))))
          messages)))))
 
@@ -364,32 +402,26 @@ Calls CALLBACK with the JPEG file path or nil."
          1 w)))))
 
 (defun lispm-image-as-png (file)
-  "FILE, an image of a kind models do not take, as a PNG: the file made,
-next to it, or nil where nothing here converts images.  macOS's sips
-does, else ffmpeg."
-  (let ((png (concat (file-name-sans-extension (expand-file-name file)) ".png")))
-    (and (cond ((and (eq system-type 'darwin) (executable-find "sips"))
-                (zerop (call-process "sips" nil nil nil "-s" "format" "png"
-                                     (expand-file-name file) "--out" png)))
-               ((and lispm-ffmpeg (executable-find lispm-ffmpeg))
-                (zerop (call-process lispm-ffmpeg nil nil nil "-v" "error" "-y"
-                                     "-i" (expand-file-name file) png))))
-         (file-exists-p png)
-         png)))
+  "Convert image FILE to a cached PNG without writing to its source folder."
+  (lispm-document-image-as-png file lispm-ffmpeg))
 
 (defun lispm-image-as-png-async (file callback)
-  "Convert image FILE to PNG asynchronously and invoke CALLBACK with its path."
+  "Convert image FILE to a cached PNG asynchronously.
+Call CALLBACK with the converted PNG path or nil."
   (let* ((src (expand-file-name file))
-         (png (concat (file-name-sans-extension src) ".png"))
-         (cmd (cond ((and (eq system-type 'darwin) (executable-find "sips"))
-                     (list "sips" "-s" "format" "png" src "--out" png))
-                    ((and lispm-ffmpeg (executable-find lispm-ffmpeg))
-                     (list lispm-ffmpeg "-v" "error" "-y" "-i" src png)))))
-    (if (not cmd)
-        (funcall callback nil)
-      (lispm-exec (car cmd) (cdr cmd)
-                  (lambda (exit _out _err)
-                    (funcall callback (and (eql exit 0) (file-exists-p png) png)))))))
+         (dir (lispm-document-cache-dir "image" src "png"))
+         (png (expand-file-name "converted.png" dir)))
+    (if (file-readable-p png)
+        (funcall callback png)
+      (let ((cmd (cond ((and (eq system-type 'darwin) (executable-find "sips"))
+                        (list "sips" "-s" "format" "png" src "--out" png))
+                       ((and lispm-ffmpeg (executable-find lispm-ffmpeg))
+                        (list lispm-ffmpeg "-v" "error" "-y" "-i" src png)))))
+        (if (not cmd)
+            (funcall callback nil)
+          (lispm-exec (car cmd) (cdr cmd)
+                      (lambda (exit _out _err)
+                        (funcall callback (and (eql exit 0) (file-readable-p png) png)))))))))
 
 (defun lispm-media-video-blocks (file)
   "The blocks the model sees for the video FILE: a line about it, then

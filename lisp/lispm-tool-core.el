@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'lispm-core)
+(require 'lispm-documents)
 (require 'lispm-agents-context)
 (require 'lispm-deftool-macros)
 
@@ -863,12 +864,19 @@ LispM keeps as it is; ask the user which to keep")
 (defun lispm-tools-find-file (file)
   "Visit FILE, asking nothing; an error if it is too large to.
 Emacs asks before it visits a file larger than
-`large-file-warning-threshold'; tools refuse instead."
-  (let ((size (file-attribute-size (file-attributes file))))
-    (when (and size large-file-warning-threshold (> size large-file-warning-threshold))
+`large-file-warning-threshold'; tools refuse instead, raising the ceiling
+to 64 MiB for image and PDF viewer files."
+  (let* ((size (file-attribute-size (file-attributes file)))
+         (viewer-p (memq (lispm-document-kind file) '(image pdf)))
+         (limit (and large-file-warning-threshold
+                     (if viewer-p
+                         (max large-file-warning-threshold (* 64 1024 1024))
+                       large-file-warning-threshold))))
+    (when (and size limit (> size limit))
       (error "%s is too large to open in Emacs (%s; see `large-file-warning-threshold')"
              (abbreviate-file-name file) (file-size-human-readable size)))
-    (find-file-noselect file t)))
+    (let ((large-file-warning-threshold nil))
+      (find-file-noselect file t))))
 
 (defun lispm-tools-visiting (file &optional conflicts)
   "The buffer visiting FILE, up to date with it, or nil.
