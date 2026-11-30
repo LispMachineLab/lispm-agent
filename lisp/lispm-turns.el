@@ -461,6 +461,8 @@ When non-nil and returning non-nil, AGENT's multi-step turn executes inside
         (unless event-p
           (run-at-time 0.2 nil #'lispm-turns-wake-waiting agent turn steps)))
       t))
+   ((run-hook-with-args-until-success 'lispm-request-gate-functions agent)
+    t)
    ((>= (lispm-agent-steps agent) lispm-max-steps)
     (funcall lispm-runtime-signal-function agent 'step-limit
              (format "Stopped after %d model requests (`lispm-max-steps')." lispm-max-steps)))
@@ -643,7 +645,9 @@ Each is a plist: (:kind text :text TEXT), (:kind thinking :text TEXT) or
 (defun lispm-turns-record-usage (agent usage)
   "Add response USAGE to AGENT's totals and update context size metrics."
   (lispm--add-usage agent usage)
-  (lispm--note-context agent usage))
+  (lispm--note-context agent usage)
+  (with-demoted-errors "LispM: usage hook: %S"
+    (run-hook-with-args 'lispm-usage-functions agent usage)))
 
 (defun lispm--note-context (agent usage)
   "Record the size of AGENT's session that the USAGE of a response reports.
@@ -707,8 +711,7 @@ if the response ended abnormally.  Return (STATE ACTION MESSAGE), or
   "Handle the complete response MESSAGE for AGENT."
   (when (eq (lispm-agent-state agent) 'requesting)
     (setf (lispm-agent-process agent) nil)
-    (lispm--add-usage agent (alist-get 'usage message))
-    (lispm--note-context agent (alist-get 'usage message))
+    (lispm-turns-record-usage agent (alist-get 'usage message))
     (with-demoted-errors "LispM: %S"
       (run-hook-with-args 'lispm-response-functions agent message))
     (lispm-turns-live-delete agent)
