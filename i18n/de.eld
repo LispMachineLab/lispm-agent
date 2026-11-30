@@ -802,4 +802,5 @@
   ("No agent selected" . "Kein Agent ausgewählt")
   ("Office legend — working: typing at desk · blocked: awaiting approval/restart · error: stopped · idle: resting | Keys: RET/i inspect · c chat · m message · y approve · x abort · a all/project · v text/scene · +/-/0 zoom" . "Büro-Legende — arbeitet: tippt am Schreibtisch · blockiert: wartet auf Freigabe/Neustart · Fehler: angehalten · untätig: ruht | Tasten: RET/i prüfen · c Chat · m Nachricht · y freigeben · x abbrechen · a Alle/Projekt · v Text/Szene · +/-/0 Zoom")
   ("Office project: " . "Büroprojekt: ")
-  ("Stop active agent %s and close its session? " . "Aktiven Agenten %s anhalten und seine Sitzung schließen? ")))
+  ("Stop active agent %s and close its session? " . "Aktiven Agenten %s anhalten und seine Sitzung schließen? ")
+  ("is shared, isolated, git-worktree or cow-clone: not %S" . "ist shared, isolated, git-worktree oder cow-clone: nicht %S")))
