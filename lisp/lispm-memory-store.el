@@ -160,15 +160,8 @@ Each has its :scope (`project', `role', `system' or `self') and its
          (mapcar (lambda (e) (plist-put (plist-put e :scope scope) :file file))
                  (lispm-memory-entries (lispm-memory-buffer agent scope role))))))
 
-(defun lispm-tasks--buffer (agent &optional to-change)
-  "Buffer of the tasks of AGENT's project, or of the system's.
-TO-CHANGE is as for `lispm-memory-visit'."
-  (lispm-memory-visit (lispm-tasks-file agent)
-                       (format "#+title: Tasks of %s\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"
-                               (if (lispm-agent-system agent)
-                                   "the system"
-                                 (abbreviate-file-name (lispm-agent-root agent))))
-                       to-change))
+(defvar lispm-tasks-list-function nil
+  "Function `(AGENT &optional INCLUDE-DONE)' formatting open tasks.")
 
 (defvar lispm-memory--recall-stats (make-hash-table :test #'equal)
   "Canonical memory file path -> table of downcased title -> (DELTA . STAMP).")
@@ -238,6 +231,14 @@ number)."
                                   :updated (org-entry-get nil "UPDATED")
                                   :recalled (org-entry-get nil "RECALLED")
                                   :recalls (string-to-number (or (org-entry-get nil "RECALLS") "0"))
+                                  :depends-on (split-string (or (org-entry-get nil "DEPENDS_ON") "")
+                                                            "[, \t]+" t)
+                                  :owner (org-entry-get nil "OWNER")
+                                  :lease-until (when-let* ((lu (org-entry-get nil "LEASE_UNTIL")))
+                                                 (string-to-number lu))
+                                  :workspace (org-entry-get nil "WORKSPACE")
+                                  :revision (string-to-number (or (org-entry-get nil "REVISION") "0"))
+                                  :author (org-entry-get nil "AUTHOR")
                                   :body (progn (org-end-of-meta-data t)
                                                (string-trim
                                                 (org-unescape-code-in-string
@@ -460,90 +461,6 @@ A character's own memory comes first."
     (lispm-git-commit agent (format "%s: forget \"%s\"" (lispm-agent-name agent) title)
                       (list file))
     (format "Forgot \"%s\" (it remains in git history)." title)))
-
-;;;; Tasks
-
-(defconst lispm-tasks--states '("TODO" "NEXT" "BLOCKED" "DONE" "CANCELLED"))
-
-(defun lispm-tasks--find (agent id)
-  "The task of AGENT with ID, as an entry plist."
-  (or (seq-find (lambda (e) (equal (plist-get e :id) id))
-                (lispm-memory-entries (lispm-tasks--buffer agent)))
-      (error "No task with ID %s" id)))
-
-(defun lispm-tasks-add (agent title &optional notes)
-  "Add a TODO titled TITLE (with NOTES) to AGENT's tasks; return its ID."
-  (let* ((buffer (lispm-tasks--buffer agent t))
-         (file (buffer-file-name buffer))
-         (expected (or (lispm-file-sha256 file) :missing))
-         (ids (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries buffer)))
-         (id (cl-loop for id = (format "T%04x" (random #x10000))
-                      unless (member id ids) return id)))
-    (lispm-memory-commit-buffer
-     buffer
-     (lambda ()
-       (save-excursion
-         (save-restriction
-           (widen)
-           (goto-char (point-max))
-           (unless (bolp) (insert "\n"))
-           (insert "* TODO " (lispm-oneline title 120) "\n"
-                   ":PROPERTIES:\n:ID:       " id "\n"
-                   ":CREATED:  " (lispm-memory-stamp) "\n:END:\n"
-                   (if (and notes (not (string-blank-p notes)))
-                       (concat (org-escape-code-in-string (string-trim notes)) "\n")
-                     "")))))
-     expected)
-    (lispm-git-commit agent (format "%s: add task %s" (lispm-agent-name agent) id)
-                      (list file))
-    id))
-
-(defun lispm-tasks-update (agent id &optional state note)
-  "Set task ID of AGENT to STATE and/or append NOTE."
-  (when (and state (not (member state lispm-tasks--states)))
-    (error "State must be one of %s" (string-join lispm-tasks--states ", ")))
-  (let* ((buffer (lispm-tasks--buffer agent t))
-         (file (buffer-file-name buffer))
-         (expected (or (lispm-file-sha256 file) :missing))
-         (task (lispm-tasks--find agent id)))
-    (lispm-memory-commit-buffer
-     buffer
-     (lambda ()
-       (save-excursion
-         (save-restriction
-           (widen)
-           (when note
-             (goto-char (plist-get task :end))
-             (unless (bolp) (insert "\n"))
-             (insert "- " (lispm-memory-stamp) " " (lispm-oneline note 500) "\n"))
-           (when state
-             (goto-char (plist-get task :beg))
-             (let ((case-fold-search nil))
-               (if (looking-at "\\* \\(?:\\(TODO\\|NEXT\\|BLOCKED\\|DONE\\|CANCELLED\\) \\)?")
-                   (replace-match (concat "* " state " ") t t)
-                 (error "Malformed task heading")))))))
-     expected)
-    (lispm-git-commit agent (format "%s: task %s%s" (lispm-agent-name agent) id
-                                    (if state (concat " -> " state) " note"))
-                      (list file))
-    (format "Task %s updated." id)))
-
-(defun lispm-tasks-list (agent &optional include-done)
-  "AGENT's tasks as text; closed ones only if INCLUDE-DONE."
-  (let ((tasks (seq-filter (lambda (e)
-                             (or include-done
-                                 (not (member (plist-get e :todo) '("DONE" "CANCELLED")))))
-                           (and (file-exists-p (lispm-tasks-file agent))
-                                (lispm-memory-entries (lispm-tasks--buffer agent))))))
-    (if tasks
-        (mapconcat (lambda (e)
-                     (format "%s %s %s%s" (plist-get e :id) (plist-get e :todo)
-                             (plist-get e :title)
-                             (if (string-empty-p (plist-get e :body)) ""
-                               (concat "\n  " (replace-regexp-in-string
-                                               "\n" "\n  " (plist-get e :body))))))
-                   tasks "\n")
-      "No tasks.")))
 
 ;;;; Git
 
@@ -834,7 +751,9 @@ there are: none is left out unseen."
   "System prompt section listing AGENT's memories and its open tasks."
   (let ((memories (delq nil (mapcar (lambda (scope) (lispm-memory--scope-entries agent scope))
                                     (lispm-memory-scopes agent))))
-        (tasks (lispm-tasks-list agent)))
+        (tasks (if lispm-tasks-list-function
+                   (funcall lispm-tasks-list-function agent)
+                 "No tasks.")))
     (string-join
      (delq nil
            (list (when memories

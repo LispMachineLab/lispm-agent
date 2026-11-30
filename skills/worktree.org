@@ -69,6 +69,7 @@ unmerged branch are deleted too.  Do that only when the work is not wanted, or t
 #+begin_src emacs-lisp :lispm load
 (require 'lispm-workspace)
 (require 'lispm-collab)
+(require 'lispm-merge-queue)
 
 (defvar lispm-worktree-directory "~/.lispm/worktrees/"
   "Directory of the worktrees worktree_ask makes, each as PROJECT/NAME/.")
@@ -196,12 +197,16 @@ yours.  Changes not committed there stop it, unless FORCE."
 (lispm-deftool worktree_reconcile
     ((name string "The worktree's name, as worktree_list shows it.")
      (target string "Target branch or ref to update lock-free; default: current HEAD branch." :optional t)
-     (commit_uncommitted boolean "Auto-commit uncommitted changes in the worktree before merging." :optional t))
-  "Merge a worktree branch lock-free into TARGET via `git merge-tree --write-tree'
-and CAS `git update-ref', without locking or altering your working tree."
+     (commit_uncommitted boolean "Auto-commit uncommitted changes in the worktree before merging." :optional t)
+     (verify_command string "Optional shell command (e.g. `make test`) that must pass on the merged tree before advancing TARGET." :optional t)
+     (verify_timeout integer "Timeout in seconds for verify_command (default 120)." :optional t)
+     (cleanup boolean "Remove the worktree once merged cleanly." :optional t))
+  "Merge a worktree branch lock-free into TARGET via the serialized merge queue
+(`git merge-tree --write-tree' + optional verification command + CAS `git update-ref'),
+without locking or altering your working tree."
   :permission write
   :async t
-  :concurrency (lambda (name &optional _target _commit) (list 'resource (cons 'worktree name)))
+  :concurrency (lambda (name &rest _) (list 'resource (cons 'worktree name)))
   (let ((root (lispm-tools-root)))
     (lispm-workspace-list-worktrees
      root lispm-worktree-directory
@@ -214,17 +219,18 @@ and CAS `git update-ref', without locking or altering your working tree."
              (let ((ws (or (lispm-workspace-find-by-path (nth 1 tree))
                            (lispm-workspace-for-worktree
                             root (nth 1 tree) (nth 2 tree) name))))
-               (lispm-workspace-reconcile
+               (lispm-merge-queue-enqueue
                 ws
                 (lambda (res)
                   (pcase (plist-get res :status)
                     ('ok
                      (funcall done
-                              (format "Reconciled %s into %s (%s%s)."
+                              (format "Reconciled %s into %s (%s%s%s)."
                                       name
                                       (plist-get res :target-ref)
                                       (substring (plist-get res :commit) 0 7)
-                                      (if (plist-get res :fast-forward) ", fast-forward" ""))
+                                      (if (plist-get res :fast-forward) ", fast-forward" "")
+                                      (if (plist-get res :verified) ", verified" ""))
                               nil))
                     ('noop
                      (funcall done
@@ -239,7 +245,19 @@ and CAS `git update-ref', without locking or altering your working tree."
                                                  (plist-get res :conflicts) "\n")
                                       (or (plist-get res :messages) ""))
                               t))
+                    ('verify-failed
+                     (funcall done
+                              (format "Verification failed merging %s (%s):\n%s"
+                                      name
+                                      (if (plist-get res :timed-out)
+                                          "timed out"
+                                        (format "exit %s" (plist-get res :exit)))
+                                      (or (plist-get res :output) ""))
+                              t))
                     (_ (funcall done (or (plist-get res :error) "Reconcile failed") t))))
                 :target-ref target
+                :verify-command verify_command
+                :verify-timeout verify_timeout
+                :cleanup-on-merge cleanup
                 :commit-uncommitted commit_uncommitted)))))))))
 #+end_src

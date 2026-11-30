@@ -476,6 +476,11 @@ Drops legacy \"reasoning\" blocks and canonical ephemeral thought blocks."
 (define-error 'lispm-collab-error "LispM collaboration error" 'lispm-error)
 (define-error 'lispm-journal-error "LispM journal error" 'lispm-error)
 (define-error 'lispm-revert-conflict "Turn revert conflicts with later edits" 'lispm-journal-error)
+(define-error 'lispm-task-error "LispM task DAG error" 'lispm-error)
+(define-error 'lispm-task-cycle-error "Task dependency cycle" 'lispm-task-error)
+(define-error 'lispm-task-claim-error "Task cannot be claimed" 'lispm-task-error)
+(define-error 'lispm-blackboard-error "LispM blackboard error" 'lispm-error)
+(define-error 'lispm-blackboard-cas-error "Blackboard revision conflict" 'lispm-blackboard-error)
 
 (defvar lispm-change-functions nil
   "Abnormal hook run with (SUBJECT FIELDS EVENT) on agent state changes.
