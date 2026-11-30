@@ -131,9 +131,20 @@ Nil disables automatic stall suspension."
   "Return non-nil when VERDICT is a detected loop descriptor plist."
   (and (consp verdict) (memq (plist-get verdict :period) '(1 2)) t))
 
+(defun lispm-monitor--step-loopable-p (step)
+  "Return non-nil if STEP `(NAME HASH ERRORP READ-ONLY-P ...)' is loop-eligible."
+  (or (nth 2 step) (nth 3 step)))
+
+(defun lispm-monitor--distinct-step-nums (steps)
+  "Count distinct model request step numbers across STEPS, when recorded."
+  (let ((nums (delq nil (mapcar (lambda (s) (nth 4 s)) steps))))
+    (if nums
+        (length (delete-dups nums))
+      (length steps))))
+
 (defun lispm-monitor-detect-loop (steps &optional threshold)
   "Analyze chronological tool STEPS for Period-1 or Period-2 repetition.
-Each element of STEPS is `(TOOL-NAME INPUT-HASH ERROR-P)'.
+Each element of STEPS is `(TOOL-NAME INPUT-HASH ERROR-P [READ-P STEP-NUM])'.
 THRESHOLD defaults to `lispm-monitor-loop-threshold' (clamped >= 2).
 Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
   (let ((k (and (or threshold lispm-monitor-loop-threshold)
@@ -141,11 +152,21 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
         (len (length steps)))
     (when k
       (cond
-       ;; Period-1: last K steps are identical `(A, A, ..., A)'.
+       ;; Period-1: last K steps match `(NAME HASH ERROR-P)', span >= K model
+       ;; steps, and either failed or are pure read-only repetitions.
        ((and (>= len k)
              (let* ((tail (nthcdr (- len k) steps))
-                    (first (car tail)))
-               (and (cl-every (lambda (s) (equal s first)) (cdr tail))
+                    (sig (lambda (s) (list (nth 0 s) (nth 1 s) (nth 2 s))))
+                    (first (car tail))
+                    (first-sig (funcall sig first)))
+               (and (>= (lispm-monitor--distinct-step-nums tail) k)
+                    (cl-every (lambda (s) (equal (funcall sig s) first-sig))
+                              (cdr tail))
+                    (or (cl-some (lambda (s) (nth 2 s)) tail)
+                        ;; When 4-arg pure tuples omit READ-P, treat as eligible.
+                        (cl-every (lambda (s)
+                                    (if (> (length s) 3) (nth 3 s) t))
+                                  tail))
                     (list :period 1
                           :count k
                           :tools (list (nth 0 first))
@@ -155,15 +176,24 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
                                   (if (nth 2 first) "failing " "")
                                   "tool call"
                                   (nth 0 first) k))))))
-       ;; Period-2: last 2K steps alternate `(A, B, A, B, ...)' with A /= B.
+       ;; Period-2: last 2K steps alternate `(A, B, A, B, ...)' across >= K
+       ;; model steps, with at least one error or read-only repetition.
        ((and (>= len (* 2 k))
              (let* ((tail (nthcdr (- len (* 2 k)) steps))
+                    (sig (lambda (s) (list (nth 0 s) (nth 1 s) (nth 2 s))))
                     (a (nth 0 tail))
                     (b (nth 1 tail))
-                    (ok (not (equal a b))))
+                    (sig-a (funcall sig a))
+                    (sig-b (funcall sig b))
+                    (ok (and (not (equal sig-a sig-b))
+                             (>= (lispm-monitor--distinct-step-nums tail) k)
+                             (or (nth 2 a) (nth 2 b)
+                                 (and (if (> (length a) 3) (nth 3 a) t)
+                                      (if (> (length b) 3) (nth 3 b) t))))))
                (cl-loop for s in tail
                         for idx from 0
-                        always (and ok (equal s (if (cl-evenp idx) a b)))
+                        always (and ok (equal (funcall sig s)
+                                              (if (cl-evenp idx) sig-a sig-b)))
                         finally return
                         (when ok
                           (list :period 2
@@ -174,15 +204,20 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
                                 (format "Repeated alternating cycle `%s -> %s' %d times."
                                         (nth 0 a) (nth 0 b) k)))))))))))
 
-(defun lispm-monitor-record-step (agent tool-name input errorp)
-  "Append completed `(TOOL-NAME INPUT ERRORP)' step to AGENT's turn window."
+(defun lispm-monitor-record-step (agent tool-name input errorp &optional read-p)
+  "Append completed `(TOOL-NAME INPUT ERRORP READ-P)' step to AGENT's window."
   (unless (equal tool-name "escalate")
     (let* ((turn (lispm-agent-turn agent))
+           (step-num (lispm-agent-steps agent))
            (cur (gethash agent lispm-monitor--trajectories))
            (steps (if (and cur (eql (plist-get cur :turn) turn))
                       (plist-get cur :steps)
                     nil))
-           (step (list tool-name (lispm-monitor-input-hash input) (and errorp t)))
+           (step (list tool-name
+                       (lispm-monitor-input-hash input)
+                       (and errorp t)
+                       (and read-p t)
+                       step-num))
            (next (append steps (list step))))
       (puthash agent
                (list :turn turn
@@ -357,9 +392,9 @@ Return the list of resumed trigger names."
               :optional t :items ((type . "string")))
      (severity string "Urgency level (default \"medium\")."
                :optional t :enum ("low" "medium" "high")))
-  "Pause the turn at a `WAITING Condition: Escalated' heading and ask the
-human for guidance.  Use when facing high-risk irreversible actions,
-ambiguous requirements, or repeated blockers."
+  "Pause the current turn and ask the human for guidance or a decision.
+Use when facing high-risk irreversible actions, ambiguous requirements,
+or repeated blockers."
   :permission read
   (lispm-monitor-queue-escalation lispm-current-agent summary options severity))
 
@@ -465,8 +500,9 @@ Re-examine your assumptions, try a distinct approach, or call `escalate` if bloc
 (defun lispm-monitor--on-tool-call (agent phase tool input _result errorp)
   "Track intra-turn tool steps and progress for AGENT on TOOL PHASE."
   (when (and (lispm-agent-p agent) (eq phase 'finish) (lispm-tool-p tool))
-    (let ((name (lispm-tool-name tool)))
-      (lispm-monitor-record-step agent name input errorp)
+    (let ((name (lispm-tool-name tool))
+          (read-p (eq (lispm-tool-permission tool) 'read)))
+      (lispm-monitor-record-step agent name input errorp read-p)
       (when (and (not errorp) (member name lispm-monitor--productive-tools))
         (lispm-monitor--mark-progress agent)))))
 
