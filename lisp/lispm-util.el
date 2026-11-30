@@ -474,6 +474,8 @@ Drops legacy \"reasoning\" blocks and canonical ephemeral thought blocks."
 (define-error 'lispm-mcp-error "LispM MCP error" 'lispm-error)
 (define-error 'lispm-session-error "LispM session error" 'lispm-error)
 (define-error 'lispm-collab-error "LispM collaboration error" 'lispm-error)
+(define-error 'lispm-journal-error "LispM journal error" 'lispm-error)
+(define-error 'lispm-revert-conflict "Turn revert conflicts with later edits" 'lispm-journal-error)
 
 (defvar lispm-change-functions nil
   "Abnormal hook run with (SUBJECT FIELDS EVENT) on agent state changes.

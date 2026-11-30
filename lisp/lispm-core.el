@@ -174,10 +174,17 @@ until they had one of their own (see `lispm--permission-fallbacks')."
   :type 'symbol
   :group 'lispm)
 
+(defconst lispm-workspace-policies '(shared isolated git-worktree cow-clone)
+  "Valid declarative `:workspace' policies on roles and agents.")
+
+(defun lispm-workspace-policy-p (value)
+  "Non-nil when VALUE is nil or one of `lispm-workspace-policies'."
+  (or (null value) (memq value lispm-workspace-policies)))
+
 (cl-defstruct (lispm-role (:constructor lispm-role--create)
                           (:copier nil))
   "A kind of agent: the template agents are started from."
-  name description instructions tools policy backend model effort)
+  name description instructions tools policy backend model effort workspace)
 
 (defvar lispm--roles nil
   "Alist of (NAME . ROLE) in definition order.")
@@ -283,7 +290,8 @@ Each is called with the character's name and `defined' or `removed'.")
   ;; Last, so that code compiled against fewer slots still reads the others.
   system                     ; non-nil for an agent of the whole system, in no project
   parent                     ; session id of the agent that started it, for a helper or an agent started for another
-  workspace)                 ; `lispm-workspace' attached to this agent, or nil
+  workspace                  ; `lispm-workspace' attached to this agent, or nil
+  workspace-policy)          ; declarative workspace policy (`shared', `isolated', etc.)
 
 (defvar lispm--agents nil
   "Alist of (NAME . AGENT) of the live agents, oldest first.")
@@ -330,7 +338,8 @@ settings and apply character overrides, if any."
           (lispm-agent-instructions principal) (lispm-role-instructions role)
           (lispm-agent-backend principal) (lispm-role-backend role)
           (lispm-agent-model principal) (lispm-role-model role)
-          (lispm-agent-effort principal) (lispm-role-effort role))
+          (lispm-agent-effort principal) (lispm-role-effort role)
+          (lispm-agent-workspace-policy principal) (lispm-role-workspace role))
     (when-let* ((character (lispm-agent-character* principal)))
       (setf (lispm-agent-description principal) (or (lispm-character-description character)
                                                     (lispm-agent-description principal))
@@ -369,25 +378,29 @@ PROPS are :description, :instructions, :tools (a list of tool names,
 or t for all), :policy, :backend, :model and :effort, and :file, the
 role file it was read from, if it was (see `lispm-role-file').  Live
 agents of the role take on the new definition at once."
-  (let ((role (or (alist-get name lispm--roles)
-                  (let ((new (lispm-role--create :name name)))
-                    (setq lispm--roles (append lispm--roles (list (cons name new))))
-                    new))))
-    (setf (lispm-role-description role) (plist-get props :description)
-          (lispm-role-instructions role) (plist-get props :instructions)
-          (lispm-role-tools role) (if (plist-member props :tools) (plist-get props :tools) t)
-          (lispm-role-policy role) (plist-get props :policy)
-          (lispm-role-backend role) (plist-get props :backend)
-          (lispm-role-model role) (plist-get props :model)
-          (lispm-role-effort role) (plist-get props :effort))
-    (setq lispm--role-files (append (and (plist-get props :file)
-                                         (list (cons name (plist-get props :file))))
-                                    (seq-remove (lambda (entry) (eq (car entry) name))
-                                                lispm--role-files)))
-    (dolist (agent (lispm-agents))
-      (when (eq (lispm-agent-role agent) name)
-        (lispm--apply-role agent role)))
-    role))
+  (let ((ws-policy (plist-get props :workspace)))
+    (unless (lispm-workspace-policy-p ws-policy)
+      (user-error "Invalid :workspace policy %S; expected one of %S" ws-policy lispm-workspace-policies))
+    (let ((role (or (alist-get name lispm--roles)
+                    (let ((new (lispm-role--create :name name)))
+                      (setq lispm--roles (append lispm--roles (list (cons name new))))
+                      new))))
+      (setf (lispm-role-description role) (plist-get props :description)
+            (lispm-role-instructions role) (plist-get props :instructions)
+            (lispm-role-tools role) (if (plist-member props :tools) (plist-get props :tools) t)
+            (lispm-role-policy role) (plist-get props :policy)
+            (lispm-role-backend role) (plist-get props :backend)
+            (lispm-role-model role) (plist-get props :model)
+            (lispm-role-effort role) (plist-get props :effort)
+            (lispm-role-workspace role) ws-policy)
+      (setq lispm--role-files (append (and (plist-get props :file)
+                                           (list (cons name (plist-get props :file))))
+                                      (seq-remove (lambda (entry) (eq (car entry) name))
+                                                  lispm--role-files)))
+      (dolist (agent (lispm-agents))
+        (when (eq (lispm-agent-role agent) name)
+          (lispm--apply-role agent role)))
+      role)))
 
 (defun lispm-unregister-role (name)
   "Remove the role NAME, a symbol or a string; return it, or nil if there was none.
@@ -453,7 +466,7 @@ One of `system', `character', `standing', `child', or `session'."
         ((lispm-agent-parent agent) 'child)
         (t 'session)))
 
-(cl-defun lispm-make-agent (role root &key name id standing system character)
+(cl-defun lispm-make-agent (role root &key name id standing system character workspace)
   "Make a live agent of ROLE working in ROOT, and return it.
 NAME defaults to ROLE@PROJECT, made unique; ID to a fresh session id.
 STANDING non-nil makes it a standing agent, as `lispm-defagent' does.
@@ -461,9 +474,12 @@ SYSTEM non-nil makes it an agent of the whole system, as the agent of
 a system-wide prompt is: it works in no project, and its memory, tasks
 and episodes are the system's (see `lispm-system-directory').
 CHARACTER, the name of a character, makes it that character's
-conversation (see `lispm-character-agent')."
+conversation (see `lispm-character-agent').  WORKSPACE overrides ROLE's
+`:workspace' policy (`shared', `isolated', `git-worktree', `cow-clone')."
   (when (and system character)
     (error "An agent cannot be both system and character scoped"))
+  (unless (lispm-workspace-policy-p workspace)
+    (user-error "Invalid :workspace policy %S; expected one of %S" workspace lispm-workspace-policies))
   (let* ((role (lispm-get-role role))
          (agent (lispm-agent--create
                  :name (or name (lispm-free-name
@@ -475,6 +491,8 @@ conversation (see `lispm-character-agent')."
                  :system system
                  :character character)))
     (lispm--apply-role agent role)
+    (when workspace
+      (setf (lispm-agent-workspace-policy agent) workspace))
     (setq lispm--agents (append lispm--agents
                                 (list (cons (lispm-agent-name agent) agent))))
     (lispm-emit-change agent '(agents))
@@ -533,6 +551,12 @@ define a role NAME.  Redeclaring a live agent keeps its runtime state."
             (lispm-agent-standing agent) t
             (lispm-agent-system agent) sys)
       (lispm--apply-role agent role)
+      (when (plist-member props :workspace)
+        (let ((ws-pol (plist-get props :workspace)))
+          (unless (lispm-workspace-policy-p ws-pol)
+            (user-error "Invalid :workspace policy %S; expected one of %S"
+                        ws-pol lispm-workspace-policies))
+          (setf (lispm-agent-workspace-policy agent) ws-pol)))
       (lispm-emit-change agent '(root))
       (run-hook-with-args 'lispm-agent-declared-functions agent)
       agent)))
@@ -811,30 +835,39 @@ there, a shell command or git, that is the file meant."
                         file)
                       directory)))
 
+(defvar lispm-workspace-origin-function nil
+  "Optional function mapping an isolated workspace DIRECTORY to its origin.")
+
 (defun lispm-main-worktree (directory)
   "DIRECTORY, or its counterpart in the main worktree if it is in a linked one.
 The worktrees `git worktree add' links to a repository are one project
-with its main worktree.  A linked worktree's .git is a file naming its
-own git directory, whose commondir file names the repository's, so
-telling needs no git process.  On a remote DIRECTORY, the names in them
-are names on its machine."
+with its main worktree, as are isolated CoW workspaces mapped by
+`lispm-workspace-origin-function'.  A linked worktree's .git is a file
+naming its own git directory, whose commondir file names the
+repository's, so telling needs no git process.  On a remote DIRECTORY,
+the names in them are names on its machine."
   (let* ((directory (file-name-as-directory (expand-file-name directory)))
-         (top (when-let* ((top (locate-dominating-file directory ".git")))
-                (file-name-as-directory (expand-file-name top))))
+         (ws-origin (and lispm-workspace-origin-function
+                         (funcall lispm-workspace-origin-function directory)))
+         (top (when-let* (((not ws-origin))
+                          (found (locate-dominating-file directory ".git")))
+                (file-name-as-directory (expand-file-name found))))
          (common (when-let* ((top)
                              (gitdir (lispm-first-line (expand-file-name ".git" top)))
                              ((string-match "\\`gitdir:[ \t]*\\(.+\\)" gitdir))
                              (private (lispm-expand-file-name (match-string 1 gitdir) top))
                              (common (lispm-first-line (expand-file-name "commondir" private))))
                    (file-name-as-directory (lispm-expand-file-name common private)))))
-    (if (not common)
-        directory
+    (cond
+     (ws-origin ws-origin)
+     ((not common) directory)
+     (t
       (file-name-as-directory
        (expand-file-name (file-relative-name directory top)
                          ;; A bare repository has no main worktree; it stands for itself.
                          (if (equal (file-name-nondirectory (directory-file-name common)) ".git")
                              (file-name-parent-directory common)
-                           common))))))
+                           common)))))))
 
 (defun lispm-project-directory (root)
   "Directory of the sessions, tasks and memory of the project at ROOT.
