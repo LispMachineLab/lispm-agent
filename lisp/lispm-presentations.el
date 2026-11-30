@@ -278,10 +278,12 @@ See `lispm-inspect.el' for presentation types."
       (lispm-accept-select object)
     (pcase object
       (`(file ,file ,line)
-       (pop-to-buffer (find-file-noselect file))
-       (when line
-         (goto-char (point-min))
-         (forward-line (1- line))))
+       (if external
+           (lispm-open-with-system file)
+         (pop-to-buffer (find-file-noselect file))
+         (when line
+           (goto-char (point-min))
+           (forward-line (1- line)))))
       (`(video ,file) (funcall lispm-play-video-function file))
       (`(buffer ,name)
        (pop-to-buffer (or (get-buffer name) (user-error "%s" (lispm-tr "No buffer named %s" name)))))

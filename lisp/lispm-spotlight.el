@@ -36,6 +36,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'lispm-core)
+(require 'lispm-documents)
 (require 'lispm-i18n)
 (require 'lispm-tools)
 (require 'lispm-ui-frp)
@@ -521,7 +522,7 @@ without touching visible windows; sibling subagents share scroll-lock."
     ("read_file"
      (when-let* ((path (alist-get 'path input))
                  (file (lispm-tools-file path)))
-       (unless (or (lispm-media-kind file) (file-directory-p file))
+       (when (and (file-readable-p file) (lispm-document-text-file-p file))
          (list :kind 'read-file
                :file file
                :start-line (or (alist-get 'offset input)

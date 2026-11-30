@@ -600,8 +600,11 @@ it names one."
                               (length content) path)
                   (lispm-chat--preview content lispm-chat-preview-lines expanded))))
          ('read
-          ;; An image or a video read is said in its line, not counted.
-          (if (or expanded (plist-get item :images)) lines
+          ;; An image, video, PDF, or binary notice is said in its line, not counted.
+          (if (or expanded
+                  (plist-get item :images)
+                  (and (= (length lines) 1) (string-prefix-p "[" (car lines))))
+              lines
             (let ((n (cl-count-if (lambda (l) (string-match-p "\\`[ \t]*[0-9]+\t" l)) lines)))
               (list (lispm-tr-n "Read %d line" "Read %d lines" n)))))
          ('list
@@ -617,12 +620,15 @@ it names one."
   "Abnormal hook called with FILE when async media preview generation finishes.")
 
 (defun lispm-chat--image (file)
-  "FILE, an image or a video, shown: the image, or a frame from the
-middle of the video with its name under it; named where images cannot
-be shown.  RET on an image visits it, on a video plays it."
-  (let* ((video (eq (lispm-media-kind file) 'video))
+  "FILE, an image, video, or PDF, shown: the image, a frame from the
+middle of the video with its name under it, or a PDF attachment link;
+named where images cannot be shown.  RET on an image or PDF visits it,
+on a video plays it."
+  (let* ((kind (lispm-media-kind file))
+         (video (eq kind 'video))
+         (pdf (eq kind 'pdf))
          (name (file-name-nondirectory file))
-         (shown (when (and (display-images-p) (file-readable-p file))
+         (shown (when (and (display-images-p) (file-readable-p file) (not pdf))
                   (if (not video)
                       file
                     (or (lispm-video-poster-cached file)
@@ -638,6 +644,7 @@ be shown.  RET on an image visits it, on a video plays it."
             (concat (lispm-chat--picture-of shown) "\n" (lispm-tr "▶ %s" name)))
            (shown (lispm-chat--picture-of shown))
            (video (lispm-tr "[video %s]" (abbreviate-file-name file)))
+           (pdf (format "[PDF %s]" (abbreviate-file-name file)))
            (t (lispm-tr "[image %s]" (abbreviate-file-name file))))
      (if video (list 'video file) (list 'file file nil)))))
 
