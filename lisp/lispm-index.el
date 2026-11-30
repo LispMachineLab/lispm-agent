@@ -473,10 +473,8 @@ Returns a list of float vectors, one per string in TEXTS, or nil on failure.")
                       (setq dirty t))))
       (when dirty
         (lispm-index-write-cache index-file cache))
-      (when-let* ((q-vec (or (gethash (lispm-index-query-key backend model query)
-                                      lispm-index-query-cache)
-                             (car (funcall lispm-embedding-function
-                                           backend model (list query))))))
+      (when-let* ((q-vec (car (funcall lispm-embedding-function
+                                       backend model (list query)))))
         (lispm-index-cache-query-vec backend model query q-vec)
         (lispm-index-scores-from-cache model chunks cache q-vec)))))
 
