@@ -367,26 +367,30 @@ Calls CALLBACK with `(REPO ERR)'."
     (sort alist (lambda (a b) (string< (car a) (car b))))))
 
 (defun lispm-workspace--copy-cow (origin target callback)
-  "Copy ORIGIN contents into TARGET asynchronously using CoW when available.
+  "Copy ORIGIN contents into TARGET using kernel CoW (`cp') or `copy-directory'.
 Calls CALLBACK with nil on success, or an error string."
   (let* ((src (concat (directory-file-name (expand-file-name origin)) "/."))
          (dst (directory-file-name (expand-file-name target)))
-         (primary (if (eq system-type 'darwin)
-                      (list "-cRp" src dst)
-                    (list "-a" "--reflink=auto" src dst)))
-         (fallback (list "-Rp" src dst)))
+         (cow-args (if (eq system-type 'darwin)
+                       (list "-cRp" src dst)
+                     (list "-a" "--reflink=auto" src dst)))
+         (native-fallback
+          (lambda ()
+            (condition-case err
+                (progn
+                  (copy-directory (file-name-as-directory (expand-file-name origin))
+                                  (file-name-as-directory dst)
+                                  t t t)
+                  (funcall callback nil))
+              (file-error (funcall callback (error-message-string err)))))))
     (make-directory target t)
-    (lispm-exec "cp" primary
-                (lambda (exit _out err)
-                  (if (eql exit 0)
-                      (funcall callback nil)
-                    (lispm-exec "cp" fallback
-                                (lambda (exit2 _out2 err2)
-                                  (if (eql exit2 0)
-                                      (funcall callback nil)
-                                    (funcall callback
-                                             (let ((msg (string-trim (if (string-empty-p err2) err err2))))
-                                               (if (string-empty-p msg) "Failed to copy workspace" msg)))))))))))
+    (if (executable-find "cp")
+        (lispm-exec "cp" cow-args
+                    (lambda (exit _out _err)
+                      (if (eql exit 0)
+                          (funcall callback nil)
+                        (funcall native-fallback))))
+      (funcall native-fallback))))
 
 ;;;; Workspace Creation
 

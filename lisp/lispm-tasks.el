@@ -209,8 +209,6 @@ TO-CHANGE is passed to `lispm-memory-visit'."
           (org-entry-delete nil "LEASE_UNTIL")
           (lispm-tasks--set-heading-state (plist-get cand :beg) "BLOCKED")))))))
 
-(defalias 'lispm-tasks--promote-unblocked #'lispm-tasks--sync-blocked)
-
 (cl-defun lispm-tasks-update (agent id &optional state note (depends-on :unspecified))
   "Set task ID of AGENT to STATE, append NOTE, and/or update DEPENDS-ON."
   (when (and state (not (member state lispm-tasks--states)))
@@ -268,7 +266,7 @@ TO-CHANGE is passed to `lispm-memory-visit'."
                (org-entry-delete nil "LEASE_UNTIL"))
              (when state
                (lispm-tasks--set-heading-state (plist-get task :beg) state)))
-           (lispm-tasks--promote-unblocked buffer)
+           (lispm-tasks--sync-blocked buffer)
            (let* ((final-entries (lispm-memory-entries buffer))
                   (final-map (lispm-tasks--index final-entries)))
              (setq unblocked

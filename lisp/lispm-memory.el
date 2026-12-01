@@ -449,23 +449,16 @@ the current task."
                          (pcase scope ("role" 'role) ("self" 'self) (_ 'project))))
 
 (lispm-deftool recall
-    ((query string "Keywords or `rg'/`grep -E' regex pattern (e.g. \"safe_div|unittest\"); an empty string lists titles.")
+    ((query string "Keywords or regex pattern (e.g. \"safe_div|unittest\"); an empty string lists titles.")
      (role string "Also read the role memory of another role instead of yours." :optional t)
-     (source string "Corpus to grep: memory, episodes, sessions, or all."
+     (source string "Corpus to search: memory, episodes, sessions, or all."
              :optional t :enum ("memory" "episodes" "sessions" "all")))
-  "Grep long-term memory (`memory.org'), rolled-up `episodes/*.org', and
-archived `sessions/*.org' (case-insensitive `rg'/`grep', no vectorization).
-Pass exact identifiers, keywords, or `|' alternation patterns rather than
-natural-language sentences."
+  "Search long-term memory (`memory.org'), rolled-up `episodes/*.org', and
+archived `sessions/*.org' using case-insensitive pattern matching (no
+vectorization).  Pass exact identifiers, keywords, or `|' alternation
+patterns rather than full sentences."
   :permission memory
-  :async t
-  :concurrency 'parallel
-  (condition-case err
-      (lispm-memory-recall-async
-       lispm-current-agent query
-       (lambda (text) (funcall done text nil))
-       role source)
-    (error (funcall done (error-message-string err) t))))
+  (lispm-memory-recall lispm-current-agent query role source))
 
 (lispm-deftool forget
     ((title string "Exact title of the memory to delete."))

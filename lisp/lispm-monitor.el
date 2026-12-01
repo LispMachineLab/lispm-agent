@@ -123,8 +123,10 @@ Nil disables automatic stall suspension."
 
 (defun lispm-monitor-input-hash (input)
   "Return deterministic SHA-256 hex digest of tool INPUT."
-  (secure-hash 'sha256
-               (lispm-json-encode (lispm-monitor-canonicalize-input input))))
+  (let ((print-length nil)
+        (print-level nil))
+    (secure-hash 'sha256
+                 (prin1-to-string (lispm-monitor-canonicalize-input input)))))
 
 (defun lispm-monitor-loop-verdict-p (verdict)
   "Return non-nil when VERDICT is a detected loop descriptor plist."

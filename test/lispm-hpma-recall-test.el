@@ -88,7 +88,7 @@
         (should (equal (lispm-memory-recall agent "dirty_live_session_secret_token" nil "sessions")
                        "Nothing matches in the selected archive."))
         ;; 3. Regex alternation (`foo|bar') and malformed regex (`arr[0') fallback.
-        (let ((rx-res (car (lispm-test--call-async
+        (let ((rx-res (car (lispm-test--call
                             agent "recall"
                             '((query . "byte-compile|Redis|backpressure")
                               (source . "all"))))))
@@ -101,14 +101,14 @@
         ;; 4. Default `recall' tool falls back to episodes/sessions when memory.org misses!
         (should (string-match-p
                  "Redis lease renewal"
-                 (car (lispm-test--call-async agent "recall" '((query . "Redis"))))))
+                 (car (lispm-test--call agent "recall" '((query . "Redis"))))))
         ;; 5. Zero disk writes on `memory.org'.
         (should (equal (lispm-file-sha256 mem-file) before-sha))))))
 
-;;;; 2. System-agent session grep, subagent skill guard, and symlink/workspace invariants
+;;;; 2. System-agent session search, subagent skill guard, and symlink/workspace invariants
 
 (ert-deftest lispm-hpma-recall-test-system-sessions-guards-and-symlinks ()
-  "System agent greps `system/sessions/'; subagent & symlink invariants hold."
+  "System agent searches `system/sessions/'; subagent & symlink invariants hold."
   (lispm-test-env
     ;; 1. System agent resolves `system/sessions/' without creating a bogus project slug.
     (let* ((sys (lispm-system-agent))
@@ -118,9 +118,9 @@
         (insert "* Summary\nConfigured launchd plist keepalive daemon.\n"))
       (should (string-match-p
                "launchd plist"
-               (car (lispm-test--call-async sys "recall"
-                                            '((query . "launchd|keepalive")
-                                              (source . "sessions")))))))
+               (car (lispm-test--call sys "recall"
+                                      '((query . "launchd|keepalive")
+                                        (source . "sessions")))))))
     ;; 2. Subagents are denied direct `write_skill' and directed to their parent agent.
     (lispm-defrole skill-worker :description "Worker" :tools '(write_skill))
     (let* ((lead (lispm-defagent skill-lead :role 'skill-worker :root project))
