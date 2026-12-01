@@ -813,4 +813,6 @@
   ("Inject a corrective hint and continue" . "是正ヒントを挿入して続行")
   ("Pause for human guidance" . "人間の判断を待つため一時停止")
   ("Escalated" . "エスカレーション")
-  ("Reply with guidance and continue" . "指示を返して続行")))
+  ("Reply with guidance and continue" . "指示を返して続行")
+  ("Reject skill candidate: " . "スキル候補を却下: ")
+  ("Promote skill candidate: " . "スキル候補を昇格: ")))

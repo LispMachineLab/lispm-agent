@@ -227,7 +227,37 @@
                   'approved))
       ;; 4. Rejecting the mined workflow prevents re-staging on later passes.
       (lispm-reject-skill-candidate "workflow-search_files-edit_file-run_shell")
-      (should (null (lispm-distill-skills agent 2))))))
+      (should (null (lispm-distill-skills agent 2)))
+      ;; 5. Path traversal names are rejected BEFORE touching files outside `skill-candidates/'.
+      (let ((victim (expand-file-name "victim.org" lispm-directory)))
+        (with-temp-file victim (insert "#+title: Keep intact\n"))
+        (should-error (lispm-reject-skill-candidate "../victim")
+                      :type 'lispm-skill-distill-error)
+        (should-error (lispm-promote-skill-candidate "../victim" t)
+                      :type 'lispm-skill-distill-error)
+        (should (equal (lispm-file-text victim) "#+title: Keep intact\n")))
+      ;; 6. Unrelated episode dates are excluded from candidate provenance; matching ones included.
+      (let ((ep-dir (expand-file-name "episodes/" (lispm-project-directory project))))
+        (make-directory ep-dir t)
+        (with-temp-file (expand-file-name "1999-01-01.org" ep-dir)
+          (insert "* Unrelated historical episode\n"))
+        (let* ((pats (lispm-skill-distill-extract-patterns agent 2))
+               (prov (plist-get (car pats) :provenance)))
+          (should (seq-some (lambda (p) (string-search "2026-11-01.org" p)) prov))
+          (should-not (seq-some (lambda (p) (string-search "1999-01-01.org" p)) prov))))
+      ;; 7. Session summary retrieval caches by mtime/size without circular list mutation.
+      (let ((ssum (expand-file-name "20261201-sum.org" sess-dir)))
+        (with-temp-file ssum
+          (insert "* Summary\nImplemented deterministic RRF fusion cache.\n"))
+        (let ((reads 0))
+          (cl-letf (((symbol-function 'lispm-file-text)
+                     (let ((orig (symbol-function 'lispm-file-text)))
+                       (lambda (f) (cl-incf reads) (funcall orig f)))))
+            (should (= (length (lispm-memory--session-chunks agent)) 1))
+            (should (= reads 3))
+            (setq reads 0)
+            (should (= (length (lispm-memory--session-chunks agent)) 1))
+            (should (= reads 0))))))))
 
 (provide 'lispm-hpma-distill-test)
 ;;; lispm-hpma-distill-test.el ends here

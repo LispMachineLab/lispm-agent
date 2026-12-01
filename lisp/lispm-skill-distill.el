@@ -86,6 +86,21 @@ Nil defaults to `skill-candidates/' inside `lispm-directory'."
                          (expand-file-name "skill-candidates/"
                                            lispm-directory)))))
 
+(defun lispm-skill-distill--candidate-file (name)
+  "Validate candidate NAME and return its path inside `skill-candidates/'."
+  (condition-case err
+      (lispm-skills-check-name name)
+    (error
+     (signal 'lispm-skill-distill-error
+             (list (format "Invalid skill candidate name %S: %s"
+                           name (error-message-string err))))))
+  (let* ((dir (lispm-skill-distill-directory))
+         (file (expand-file-name (concat name ".org") dir)))
+    (unless (equal (file-name-directory file) dir)
+      (signal 'lispm-skill-distill-error
+              (list (format "Candidate path escapes staging directory: %s" name))))
+    file))
+
 (defun lispm-skill-distill--header-alist (text)
   "Parse leading `#+KEY: VALUE' lines in Org TEXT as a downcased alist."
   (let (headers)
@@ -203,18 +218,33 @@ Each item is `(:signature LIST :calls LIST :file FILE)'."
             (file-expand-wildcards
              (expand-file-name "system/sessions/*.org" lispm-directory)))))
 
-(defun lispm-skill-distill--episode-provenance (agent)
-  "Collect `(LINK . TITLE)' provenance references from AGENT's episodes."
-  (let ((files (if (lispm-agent-p agent)
-                   (append (lispm-episodes-files agent 'day)
-                           (lispm-episodes-files agent 'week)
-                           (lispm-episodes-files agent 'month))
-                 (file-expand-wildcards
-                  (expand-file-name "projects/*/episodes/*.org"
-                                    lispm-directory))))
-        refs)
-    (dolist (file files)
-      (push (format "[[file:%s]]" (abbreviate-file-name file)) refs))
+(defun lispm-skill-distill--matching-episodes (agent session-files)
+  "Return episode links whose date or content matches supporting SESSION-FILES."
+  (let ((episodes (if (lispm-agent-p agent)
+                      (append (lispm-episodes-files agent 'day)
+                              (lispm-episodes-files agent 'week)
+                              (lispm-episodes-files agent 'month))
+                    (file-expand-wildcards
+                     (expand-file-name "projects/*/episodes/*.org"
+                                       lispm-directory))))
+        dates names refs)
+    (dolist (sf session-files)
+      (let ((base (file-name-base sf)))
+        (push (file-name-nondirectory sf) names)
+        (when (string-match "\\`\\([0-9]\\{4\\}\\)\\([0-9]\\{2\\}\\)\\([0-9]\\{2\\}\\)" base)
+          (push (format "%s-%s-%s"
+                        (match-string 1 base)
+                        (match-string 2 base)
+                        (match-string 3 base))
+                dates)
+          (push (format "%s-%s" (match-string 1 base) (match-string 2 base))
+                dates))))
+    (dolist (ep episodes)
+      (let ((ep-base (file-name-base ep)))
+        (when (or (member ep-base dates)
+                  (let ((txt (ignore-errors (lispm-file-text ep))))
+                    (and txt (seq-some (lambda (n) (string-search n txt)) names))))
+          (push (format "[[file:%s]]" (abbreviate-file-name ep)) refs))))
     (delete-dups (nreverse refs))))
 
 (defun lispm-skill-distill--slug (words)
@@ -231,7 +261,6 @@ Return pattern plists `(:name :title :description :signature :occurrences
 :provenance :examples)' occurring at least MIN-OCCURRENCES times."
   (let* ((min-occ (max 1 (or min-occurrences lispm-skill-distill-min-occurrences)))
          (files (lispm-skill-distill--session-files agent))
-         (ep-links (lispm-skill-distill--episode-provenance agent))
          (groups (make-hash-table :test #'equal))
          patterns)
     (dolist (file files)
@@ -242,15 +271,16 @@ Return pattern plists `(:name :title :description :signature :occurrences
      (lambda (sig items)
        (when (>= (length items) min-occ)
          (let* ((ordered (nreverse items))
+                (src-files (delete-dups (mapcar (lambda (it) (plist-get it :file))
+                                                ordered)))
+                (ep-links (lispm-skill-distill--matching-episodes agent src-files))
                 (name (lispm-skill-distill--slug sig))
                 (arrow (string-join sig " -> "))
                 (prov (delete-dups
                        (append
-                        (mapcar (lambda (it)
-                                  (format "[[file:%s]]"
-                                          (abbreviate-file-name
-                                           (plist-get it :file))))
-                                ordered)
+                        (mapcar (lambda (f)
+                                  (format "[[file:%s]]" (abbreviate-file-name f)))
+                                src-files)
                         (seq-take ep-links 3))))
                 (examples
                  (seq-take
@@ -313,12 +343,12 @@ Return pattern plists `(:name :title :description :signature :occurrences
           &key code provenance occurrences (status 'pending))
   "Validate and stage candidate skill NAME in `skill-candidates/<name>.org'.
 Never evaluates CODE; signals `lispm-skill-distill-error' if invalid."
-  (let* ((text (lispm-skill-distill--render-candidate
+  (let* ((file (lispm-skill-distill--candidate-file name))
+         (text (lispm-skill-distill--render-candidate
                 title description instructions code provenance
                 occurrences status))
          (checked (lispm-skill-distill-validate text name))
-         (dir (lispm-skill-distill-directory))
-         (file (expand-file-name (concat name ".org") dir)))
+         (dir (file-name-directory file)))
     (make-directory dir t)
     (lispm-write-file-atomic file text)
     (append (list :file file
@@ -335,8 +365,7 @@ Existing `APPROVED' or `REJECTED' candidates of the same name are preserved."
         staged)
     (dolist (pat patterns)
       (let* ((name (plist-get pat :name))
-             (file (expand-file-name (concat name ".org")
-                                     (lispm-skill-distill-directory)))
+             (file (lispm-skill-distill--candidate-file name))
              (existing-headers (and (file-exists-p file)
                                     (lispm-skill-distill--header-alist
                                      (lispm-file-text file))))
@@ -425,12 +454,11 @@ Existing `APPROVED' or `REJECTED' candidates of the same name are preserved."
   "Mark staged skill candidate NAME as `REJECTED'."
   (interactive
    (list (completing-read
-          "Reject skill candidate: "
+          (lispm-tr "Reject skill candidate: ")
           (mapcar (lambda (c) (plist-get c :name))
                   (lispm-skill-candidates 'pending))
           nil t)))
-  (let ((file (expand-file-name (concat name ".org")
-                                (lispm-skill-distill-directory))))
+  (let ((file (lispm-skill-distill--candidate-file name)))
     (unless (file-regular-p file)
       (signal 'lispm-skill-distill-error
               (list (format "No skill candidate named %s" name))))
@@ -455,12 +483,11 @@ Unless NOCONFIRM is non-nil, `lispm-install-skill' shows the code or diff
 and requires explicit user confirmation before installing."
   (interactive
    (list (completing-read
-          "Promote skill candidate: "
+          (lispm-tr "Promote skill candidate: ")
           (mapcar (lambda (c) (plist-get c :name))
                   (lispm-skill-candidates 'pending))
           nil t)))
-  (let ((file (expand-file-name (concat name ".org")
-                                (lispm-skill-distill-directory))))
+  (let ((file (lispm-skill-distill--candidate-file name)))
     (unless (file-regular-p file)
       (signal 'lispm-skill-distill-error
               (list (format "No skill candidate named %s" name))))

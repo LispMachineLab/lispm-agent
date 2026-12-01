@@ -437,39 +437,51 @@ only during explicit writes or asynchronous consolidation."
       (seq-mapcat (lambda (file) (lispm-index-file-chunks file nil 'episodes))
                   (sort (directory-files dir t "\\`[0-9].*\\.org\\'") #'string>)))))
 
+(defvar lispm-memory--session-chunk-cache (make-hash-table :test #'equal)
+  "Cache `CANON-FILE -> (MTIME SIZE . CHUNKS)' for session `* Summary' chunks.")
+
 (defun lispm-memory--session-summary-chunks (file)
-  "Extract handover `* Summary' chunks from session transcript FILE."
-  (let ((text (lispm-file-text file))
-        (mtime (or (when-let* ((a (file-attributes file)))
-                     (float-time (file-attribute-modification-time a)))
-                   0.0))
-        chunks)
-    (with-temp-buffer
-      (insert text)
-      (goto-char (point-min))
-      (while (re-search-forward "^\\* Summary[ \t]*\n" nil t)
-        (let* ((beg (point))
-               (end (if (re-search-forward "^\\* " nil t)
-                        (match-beginning 0)
-                      (point-max)))
-               (body (string-trim
-                      (org-unescape-code-in-string
-                       (buffer-substring-no-properties beg end)))))
-          (when (not (string-empty-p body))
-            (dolist (piece (lispm-index-split-paragraphs body))
-              (let ((id (substring (secure-hash 'sha1 (concat file "\0" piece))
-                                   0 16)))
-                (push (list :id id
-                            :source 'sessions
-                            :file file
-                            :mtime mtime
-                            :title (file-name-base file)
-                            :keywords '("summary" "handover")
-                            :text piece
-                            :tokens (lispm-index-tokenize
-                                     (concat (file-name-base file) "\n" piece)))
-                      chunks)))))))
-    (nreverse chunks)))
+  "Extract handover `* Summary' chunks from FILE, cached by mtime and size."
+  (let* ((canon (expand-file-name file))
+         (attrs (file-attributes canon))
+         (mtime (if attrs (float-time (file-attribute-modification-time attrs)) 0.0))
+         (size (if attrs (or (file-attribute-size attrs) 0) -1))
+         (cached (gethash canon lispm-memory--session-chunk-cache)))
+    (if (and cached
+             (= (nth 0 cached) mtime)
+             (= (nth 1 cached) size))
+        (cddr cached)
+      (let ((text (lispm-file-text canon))
+            chunks)
+        (with-temp-buffer
+          (insert text)
+          (goto-char (point-min))
+          (while (re-search-forward "^\\* Summary[ \t]*\n" nil t)
+            (let* ((beg (point))
+                   (end (if (re-search-forward "^\\* " nil t)
+                            (match-beginning 0)
+                          (point-max)))
+                   (body (string-trim
+                          (org-unescape-code-in-string
+                           (buffer-substring-no-properties beg end)))))
+              (when (not (string-empty-p body))
+                (dolist (piece (lispm-index-split-paragraphs body))
+                  (let ((id (substring (secure-hash 'sha1 (concat canon "\0" piece))
+                                       0 16)))
+                    (push (list :id id
+                                :source 'sessions
+                                :file file
+                                :mtime mtime
+                                :title (file-name-base canon)
+                                :keywords '("summary" "handover")
+                                :text piece
+                                :tokens (lispm-index-tokenize
+                                         (concat (file-name-base canon) "\n" piece)))
+                          chunks)))))))
+        (let ((result (nreverse chunks)))
+          (puthash canon (cons mtime (cons size result))
+                   lispm-memory--session-chunk-cache)
+          result)))))
 
 (defun lispm-memory--session-chunks (agent)
   "Return indexed handover summary chunks across AGENT's archived sessions."
@@ -478,10 +490,10 @@ only during explicit writes or asynchronous consolidation."
         (live (and (buffer-live-p (lispm-agent-buffer agent))
                    (buffer-file-name (lispm-agent-buffer agent)))))
     (when (file-directory-p dir)
-      (mapcan (lambda (file)
-                (unless (and live (file-equal-p file live))
-                  (lispm-memory--session-summary-chunks file)))
-              (sort (directory-files dir t "\\.org\\'") #'string>)))))
+      (seq-mapcat (lambda (file)
+                    (unless (and live (file-equal-p file live))
+                      (lispm-memory--session-summary-chunks file)))
+                  (sort (directory-files dir t "\\.org\\'") #'string>)))))
 
 (defun lispm-memory--format-chunk (chunk)
   "Format retrieved CHUNK (from `memory', `episodes', or `sessions') as text."

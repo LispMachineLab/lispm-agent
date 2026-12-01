@@ -813,4 +813,6 @@
   ("Inject a corrective hint and continue" . "注入纠正提示并继续")
   ("Pause for human guidance" . "暂停并等待人工指导")
   ("Escalated" . "已请求人工介入")
-  ("Reply with guidance and continue" . "回复指导意见并继续")))
+  ("Reply with guidance and continue" . "回复指导意见并继续")
+  ("Reject skill candidate: " . "拒绝候选技能：")
+  ("Promote skill candidate: " . "启用候选技能：")))

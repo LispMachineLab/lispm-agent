@@ -813,4 +813,6 @@
   ("Inject a corrective hint and continue" . "Korrekturhinweis einfügen und fortfahren")
   ("Pause for human guidance" . "Für menschliche Rückmeldung pausieren")
   ("Escalated" . "Eskaliert")
-  ("Reply with guidance and continue" . "Mit Hinweis antworten und fortfahren")))
+  ("Reply with guidance and continue" . "Mit Hinweis antworten und fortfahren")
+  ("Reject skill candidate: " . "Fähigkeitskandidat ablehnen: ")
+  ("Promote skill candidate: " . "Fähigkeitskandidat übernehmen: ")))
