@@ -253,17 +253,6 @@ its historical `journal.git/' path for backward compatibility."
               ((eq (lispm-workspace-kind ws) 'cow-clone)))
     (file-name-as-directory (expand-file-name (lispm-workspace-path ws)))))
 
-(defun lispm-workspace-origin-for-path (directory)
-  "Return canonical origin directory when DIRECTORY lies in an isolated workspace."
-  (when-let* ((ws (lispm-workspace-find-by-path directory))
-              (wpath (lispm-workspace-path ws))
-              (origin (lispm-workspace-origin ws)))
-    (file-name-as-directory
-     (expand-file-name (file-relative-name (expand-file-name directory)
-                                           (expand-file-name wpath))
-                       origin))))
-(setq lispm-workspace-origin-function #'lispm-workspace-origin-for-path)
-
 ;;;; Attachment
 
 (defun lispm-workspace-attach (agent workspace)
@@ -785,16 +774,22 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
         (funcall callback (list :status 'noop :workspace id))
       ;; Verify every target file matches the workspace baseline before mutating origin.
       (dolist (rel added)
-        (let ((orig-hash (lispm-file-sha256 (expand-file-name rel origin))))
-          (cond ((null orig-hash) (push (cons rel :missing) to-write))
-                ((not (equal orig-hash (lispm-file-sha256 (expand-file-name rel wspath))))
-                 (push rel conflicts)))))
-      (dolist (rel (append modified deleted))
-        (let ((expected (cdr (assoc rel base #'equal))))
-          (if (not (equal (lispm-file-sha256 (expand-file-name rel origin)) expected))
-              (push rel conflicts)
-            (when (member rel modified)
-              (push (cons rel expected) to-write)))))
+        (let ((orig-hash (lispm-file-sha256 (expand-file-name rel origin)))
+              (ws-hash (lispm-file-sha256 (expand-file-name rel wspath))))
+          (cond
+           ((null orig-hash) (push (cons rel :missing) to-write))
+           ((not (equal orig-hash ws-hash)) (push rel conflicts)))))
+      (dolist (rel modified)
+        (let ((expected (cdr (assoc rel base)))
+              (actual (lispm-file-sha256 (expand-file-name rel origin))))
+          (if (equal actual expected)
+              (push (cons rel expected) to-write)
+            (push rel conflicts))))
+      (dolist (rel deleted)
+        (let ((expected (cdr (assoc rel base)))
+              (actual (lispm-file-sha256 (expand-file-name rel origin))))
+          (unless (equal actual expected)
+            (push rel conflicts))))
       (if conflicts
           (let ((sorted (sort (delete-dups conflicts) #'string<)))
             (funcall callback

@@ -67,7 +67,6 @@
 (require 'lispm-api)
 (require 'lispm-tools)
 (require 'lispm-memory-store)
-(require 'lispm-tasks)
 
 ;;;; Consolidation
 
@@ -449,14 +448,12 @@ the current task."
                          (pcase scope ("role" 'role) ("self" 'self) (_ 'project))))
 
 (lispm-deftool recall
-    ((query string "Words or concepts to look for; an empty string lists titles.")
-     (role string "Also read the role memory of another role instead of yours." :optional t)
-     (source string "Corpus to search: memory, episodes, sessions, or all."
-             :optional t :enum ("memory" "episodes" "sessions" "all")))
-  "Search long-term memory, rolled-up episodes, and archived session
-summaries using hybrid BM25 and optional vector ranking."
+    ((query string "Words to look for; entries containing all of them are returned. An empty string lists all titles.")
+     (role string "Also read the role memory of another role instead of yours." :optional t))
+  "Search long-term memory: this project's (or the system's), then your role's.
+A character's own memory is searched first."
   :permission memory
-  (lispm-memory-recall lispm-current-agent query role source))
+  (lispm-memory-recall lispm-current-agent query role))
 
 (lispm-deftool forget
     ((title string "Exact title of the memory to delete."))
@@ -467,39 +464,21 @@ summaries using hybrid BM25 and optional vector ranking."
 
 (lispm-deftool task_add
     ((title string "What needs doing, one line.")
-     (notes string "Details, context, acceptance criteria." :optional t)
-     (depends_on array "Task IDs that must reach DONE before this task becomes ready."
-                 :optional t :items ((type . "string"))))
+     (notes string "Details, context, acceptance criteria." :optional t))
   "Add a task to this project's task list, which persists across sessions,
 is shared by the project's agents and shows in the user's org agenda.  Use it for work that will not be
 finished in this turn.  Returns the task ID."
   :permission memory
-  (format "Added task %s." (lispm-tasks-add lispm-current-agent title notes depends_on)))
+  (format "Added task %s." (lispm-tasks-add lispm-current-agent title notes)))
 
 (lispm-deftool task_update
     ((id string "Task ID, e.g. T3f2a.")
      (state string "New state." :optional t
             :enum ("TODO" "NEXT" "BLOCKED" "DONE" "CANCELLED"))
-     (note string "A progress note to append." :optional t)
-     (depends_on array "Updated prerequisite task IDs."
-                 :optional t :items ((type . "string"))))
-  "Change a task's state, append a progress note, and/or update its dependencies."
+     (note string "A progress note to append." :optional t))
+  "Change a task's state and/or append a progress note."
   :permission memory
-  (lispm-tasks-update lispm-current-agent id state note
-                      (if depends_on depends_on :unspecified)))
-
-(lispm-deftool task_claim
-    ((id string "Specific ready task ID to claim; omit to claim the next ready task." :optional t)
-     (ttl integer "Lease duration in seconds (default `lispm-task-lease-seconds')." :optional t))
-  "Atomically claim a ready unleased task with a time-bounded lease so sibling
-agents do not duplicate work."
-  :permission memory
-  (if-let* ((claimed (lispm-tasks-claim lispm-current-agent id ttl)))
-      (format "Claimed %s: %s (owner: %s)"
-              (plist-get claimed :id)
-              (plist-get claimed :title)
-              (plist-get claimed :owner))
-    "No ready unclaimed tasks."))
+  (lispm-tasks-update lispm-current-agent id state note))
 
 (lispm-deftool task_list
     ((include-done boolean "Also list DONE and CANCELLED tasks." :optional t))

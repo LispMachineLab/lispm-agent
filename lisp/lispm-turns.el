@@ -252,15 +252,8 @@ is given up: the session goes on."
    (list :type 'message-taken :id (plist-get (lispm-agent-entry agent) :id)
          :from (plist-get entry :from) :to (list 'lispm (lispm-agent-id agent))
          :request-id (or (plist-get entry :request-id) (plist-get entry :reply-to))))
-  (if (or (lispm-journal-workspace-busy-p agent)
-          (lispm-journal-workspace-needed-p agent))
-      (lispm-journal-ensure-workspace
-       agent
-       (lambda ()
-         (with-demoted-errors "LispM: taking a snapshot: %S"
-           (lispm-journal-begin agent))))
-    (with-demoted-errors "LispM: taking a snapshot: %S"
-      (lispm-journal-begin agent)))
+  (with-demoted-errors "LispM: taking a snapshot: %S"
+    (lispm-journal-begin agent))
   (lispm-turns-request agent))
 
 (defun lispm-turns-wake-waiting (agent &optional turn steps)
@@ -274,22 +267,15 @@ is given up: the session goes on."
     (lispm-turns-request agent)))
 
 (defun lispm--journal-wait (agent)
-  "What AGENT's request waits for while workspace or snapshot setup is running.
+  "What AGENT's request waits for, if a snapshot of its project is being taken.
 Registers an event-driven readiness callback and returns `(event . DESC)'
 so `lispm-turns-request' avoids polling."
-  (cond
-   ((lispm-journal-workspace-busy-p agent)
-    (let ((turn (lispm-agent-turn agent))
-          (steps (lispm-agent-steps agent)))
-      (lispm-journal-on-workspace-ready
-       agent (lambda () (lispm-turns-wake-waiting agent turn steps))))
-    (cons 'event "provisioning isolated workspace"))
-   ((lispm-journal-busy-p agent)
+  (when (lispm-journal-busy-p agent)
     (let ((turn (lispm-agent-turn agent))
           (steps (lispm-agent-steps agent)))
       (lispm-journal-on-ready
        agent (lambda () (lispm-turns-wake-waiting agent turn steps))))
-    (cons 'event "taking a snapshot of the project"))))
+    (cons 'event "taking a snapshot of the project")))
 
 (add-hook 'lispm-request-wait-functions #'lispm--journal-wait)
 
@@ -461,8 +447,6 @@ When non-nil and returning non-nil, AGENT's multi-step turn executes inside
         (unless event-p
           (run-at-time 0.2 nil #'lispm-turns-wake-waiting agent turn steps)))
       t))
-   ((run-hook-with-args-until-success 'lispm-request-gate-functions agent)
-    t)
    ((>= (lispm-agent-steps agent) lispm-max-steps)
     (funcall lispm-runtime-signal-function agent 'step-limit
              (format "Stopped after %d model requests (`lispm-max-steps')." lispm-max-steps)))
@@ -645,9 +629,7 @@ Each is a plist: (:kind text :text TEXT), (:kind thinking :text TEXT) or
 (defun lispm-turns-record-usage (agent usage)
   "Add response USAGE to AGENT's totals and update context size metrics."
   (lispm--add-usage agent usage)
-  (lispm--note-context agent usage)
-  (with-demoted-errors "LispM: usage hook: %S"
-    (run-hook-with-args 'lispm-usage-functions agent usage)))
+  (lispm--note-context agent usage))
 
 (defun lispm--note-context (agent usage)
   "Record the size of AGENT's session that the USAGE of a response reports.
@@ -711,7 +693,8 @@ if the response ended abnormally.  Return (STATE ACTION MESSAGE), or
   "Handle the complete response MESSAGE for AGENT."
   (when (eq (lispm-agent-state agent) 'requesting)
     (setf (lispm-agent-process agent) nil)
-    (lispm-turns-record-usage agent (alist-get 'usage message))
+    (lispm--add-usage agent (alist-get 'usage message))
+    (lispm--note-context agent (alist-get 'usage message))
     (with-demoted-errors "LispM: %S"
       (run-hook-with-args 'lispm-response-functions agent message))
     (lispm-turns-live-delete agent)

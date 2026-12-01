@@ -132,12 +132,6 @@ Each is called with (AGENT PHASE TOOL INPUT RESULT ERRORP), where
 PHASE is `start' before TOOL runs (RESULT and ERRORP nil) or `finish'
 once TOOL has finished.")
 
-(defvar lispm-usage-functions nil
-  "Abnormal hook run with (AGENT USAGE) when a response records token usage.")
-
-(defvar lispm-request-gate-functions nil
-  "Hook run with (AGENT) before each model request; first non-nil gates it.")
-
 ;;;; Utilities
 
 (defvar lispm--idle-work (make-hash-table :test #'equal)
@@ -480,16 +474,6 @@ Drops legacy \"reasoning\" blocks and canonical ephemeral thought blocks."
 (define-error 'lispm-mcp-error "LispM MCP error" 'lispm-error)
 (define-error 'lispm-session-error "LispM session error" 'lispm-error)
 (define-error 'lispm-collab-error "LispM collaboration error" 'lispm-error)
-(define-error 'lispm-journal-error "LispM journal error" 'lispm-error)
-(define-error 'lispm-revert-conflict "Turn revert conflicts with later edits" 'lispm-journal-error)
-(define-error 'lispm-task-error "LispM task DAG error" 'lispm-error)
-(define-error 'lispm-task-cycle-error "Task dependency cycle" 'lispm-task-error)
-(define-error 'lispm-task-claim-error "Task cannot be claimed" 'lispm-task-error)
-(define-error 'lispm-blackboard-error "LispM blackboard error" 'lispm-error)
-(define-error 'lispm-blackboard-cas-error "Blackboard revision conflict" 'lispm-blackboard-error)
-(define-error 'lispm-budget-error "LispM budget error" 'lispm-error)
-(define-error 'lispm-monitor-error "LispM monitor error" 'lispm-error)
-(define-error 'lispm-skill-distill-error "LispM skill distillation error" 'lispm-error)
 
 (defvar lispm-change-functions nil
   "Abnormal hook run with (SUBJECT FIELDS EVENT) on agent state changes.
