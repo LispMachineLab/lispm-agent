@@ -44,10 +44,14 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+(require 'seq)
 (require 'subr-x)
+(require 'lispm-util)
 (require 'lispm-core)
 (require 'lispm-exec)
 (require 'lispm-workspace)
+(require 'lispm-tool-core)
 
 (defcustom lispm-journal-git t
   "Whether to take snapshots of a project's git work tree at every turn.
@@ -90,17 +94,31 @@ Returns nil for a remote ROOT so TRAMP keeps the in-memory journal only."
         (when (zerop (call-process "git" nil nil nil "init" "-q" "--bare" dir))
           dir)))))
 
+(defvar lispm-journal--init-waiters (make-hash-table :test #'equal)
+  "Map from journal DIR currently initializing to pending CALLBACK list.")
+
 (defun lispm-journal--ensure-directory-async (root callback &optional workspace)
   "Ensure the journal repository for ROOT and WORKSPACE exists without blocking.
 Calls CALLBACK with the repository directory or nil on failure."
   (let ((dir (lispm-journal--directory-path root workspace)))
-    (if (file-exists-p (expand-file-name "HEAD" dir))
-        (funcall callback dir)
+    (cond
+     ((file-exists-p (expand-file-name "HEAD" dir))
+      (funcall callback dir))
+     ((gethash dir lispm-journal--init-waiters)
+      (puthash dir (append (gethash dir lispm-journal--init-waiters)
+                           (list callback))
+               lispm-journal--init-waiters))
+     (t
+      (puthash dir (list callback) lispm-journal--init-waiters)
       (make-directory dir t)
       (let ((process-environment (lispm-git-environment)))
         (lispm-exec "git" (list "init" "-q" "--bare" dir)
                     (lambda (exit _out _err)
-                      (funcall callback (and (eql exit 0) dir))))))))
+                      (let ((waiters (gethash dir lispm-journal--init-waiters))
+                            (res (and (eql exit 0) dir)))
+                        (remhash dir lispm-journal--init-waiters)
+                        (dolist (cb waiters)
+                          (funcall cb res))))))))))
 
 (defun lispm-journal--environment (dir top)
   "The environment of git commands on the journal DIR whose work tree is TOP."
@@ -270,6 +288,170 @@ turn must not be taken before the end of the one before."
 (defvar lispm-journal--waiters (make-hash-table :test #'eq :weakness 'key)
   "Map from `lispm-agent' to list of callbacks waiting for journal readiness.")
 
+(defvar lispm-journal--ws-busy (make-hash-table :test #'eq :weakness 'key)
+  "Map from `lispm-agent' to callbacks waiting for isolated workspace setup.")
+
+(defvar lispm-journal--ws-errors (make-hash-table :test #'eq :weakness 'key)
+  "Map from `lispm-agent' to provisioning error string when isolation fails.")
+
+(defvar lispm-journal--auto-workspaces (make-hash-table :test #'eq :weakness 'key)
+  "Map from ephemeral `lispm-agent' to auto-provisioned `lispm-workspace'.")
+
+(defvar lispm-journal-workspace-adopt-function nil
+  "Function `(AGENT WORKSPACE)' adopting a provisioned workspace on AGENT.")
+
+(defun lispm-journal-workspace-error-p (agent)
+  "Non-nil if AGENT has an unhandled isolated-workspace provisioning failure."
+  (and (gethash agent lispm-journal--ws-errors) t))
+
+(defun lispm-journal-take-workspace-error (agent)
+  "Pop and return AGENT's pending isolated-workspace provisioning error, or nil."
+  (prog1 (gethash agent lispm-journal--ws-errors)
+    (remhash agent lispm-journal--ws-errors)))
+
+(defun lispm-journal--workspace-slug (agent)
+  "Return workspace directory/branch slug for AGENT.
+Standing agents keep their stable agent name; ephemeral sessions append
+a short session-id suffix so repeated spawns never collide."
+  (let ((base (replace-regexp-in-string "[^[:alnum:]._-]" "-"
+                                        (symbol-name (lispm-agent-name agent)))))
+    (if (lispm-agent-standing agent)
+        base
+      (let* ((raw-id (replace-regexp-in-string "[^[:alnum:]]" ""
+                                               (or (lispm-agent-id agent) "")))
+             (suffix (substring raw-id (max 0 (- (length raw-id) 8)))))
+        (if (string-empty-p suffix) base (format "%s-%s" base suffix))))))
+
+(defun lispm-journal-workspace-needed-p (agent)
+  "Non-nil when AGENT requires an isolated workspace that is not yet attached."
+  (and (lispm-agent-p agent)
+       (not (lispm-agent-system agent))
+       (not (file-remote-p (lispm-agent-root agent)))
+       (not (and (lispm-agent-workspace agent)
+                 (lispm-workspace-path (lispm-agent-workspace agent))
+                 (file-directory-p (lispm-workspace-path (lispm-agent-workspace agent)))))
+       (memq (lispm-agent-workspace-policy agent) '(isolated git-worktree cow-clone))
+       t))
+
+(defun lispm-journal-workspace-busy-p (agent)
+  "Non-nil while AGENT is provisioning its declarative isolated workspace."
+  (and (gethash agent lispm-journal--ws-busy) t))
+
+(defun lispm-journal-on-workspace-ready (agent callback)
+  "Invoke CALLBACK once AGENT finishes provisioning its isolated workspace."
+  (if (lispm-journal-workspace-busy-p agent)
+      (puthash agent (append (gethash agent lispm-journal--ws-busy) (list callback))
+               lispm-journal--ws-busy)
+    (run-at-time 0 nil callback)))
+
+(defun lispm-journal-ensure-workspace (agent &optional callback)
+  "Provision and attach AGENT's declarative isolated workspace asynchronously.
+Fail-closed on error: records the error in `lispm-journal--ws-errors' so
+`lispm-turns-request' parks at `workspace-failed' rather than writing to
+the shared root."
+  (cond
+   ((lispm-journal-workspace-busy-p agent)
+    (when callback
+      (puthash agent (append (gethash agent lispm-journal--ws-busy) (list callback))
+               lispm-journal--ws-busy)))
+   ((not (lispm-journal-workspace-needed-p agent))
+    (remhash agent lispm-journal--ws-errors)
+    (when callback (funcall callback)))
+   (t
+    (let* ((policy (lispm-agent-workspace-policy agent))
+           (kind (if (eq policy 'isolated) 'auto policy))
+           (origin (lispm-main-worktree (lispm-agent-root agent)))
+           (slug (lispm-journal--workspace-slug agent)))
+      (remhash agent lispm-journal--ws-errors)
+      (puthash agent (if callback (list callback) (list #'ignore)) lispm-journal--ws-busy)
+      (lispm-workspace-create
+       origin
+       (lambda (ws err)
+         (let ((waiters (gethash agent lispm-journal--ws-busy)))
+           (remhash agent lispm-journal--ws-busy)
+           (cond
+            (err
+             (puthash agent err lispm-journal--ws-errors))
+            ((and ws (memq agent (lispm-agents)))
+             (unless (lispm-agent-standing agent)
+               (puthash agent ws lispm-journal--auto-workspaces))
+             (if lispm-journal-workspace-adopt-function
+                 (funcall lispm-journal-workspace-adopt-function agent ws)
+               (lispm-workspace-attach agent ws)
+               (setf (lispm-agent-root agent) (lispm-workspace-effective-root ws)))))
+           (dolist (fn waiters)
+             (unless (eq fn #'ignore)
+               (with-demoted-errors "LispM: workspace waiter: %S"
+                 (funcall fn))))))
+       :kind kind :name slug)))))
+
+;;;; Turn Touch-Set Provenance
+
+(defun lispm-journal--rel-path (file top)
+  "Return canonical path of FILE relative to TOP when inside TOP, else nil."
+  (when (and (stringp file) (stringp top) (not (file-remote-p file)) (not (file-remote-p top)))
+    (let* ((exp-top (file-name-as-directory (expand-file-name top)))
+           (true-top (file-name-as-directory (file-truename exp-top)))
+           (exp-file (expand-file-name file exp-top))
+           (parent (file-name-directory exp-file))
+           (true-file (if (and parent (file-exists-p parent))
+                          (expand-file-name (file-name-nondirectory exp-file)
+                                            (file-truename parent))
+                        exp-file)))
+      (cond
+       ((file-in-directory-p exp-file exp-top)
+        (file-relative-name exp-file exp-top))
+       ((file-in-directory-p true-file true-top)
+        (file-relative-name true-file true-top))))))
+
+(defun lispm-journal-record-touch (agent file)
+  "Record that AGENT touched FILE in its active turn; mark siblings' `:foreign'."
+  (when (and (lispm-agent-p agent) (stringp file))
+    (when-let* ((own (lispm-journal--current agent))
+                (top (plist-get own :top))
+                (dir (plist-get own :dir))
+                (rel (lispm-journal--rel-path file top)))
+      (plist-put own :touched (cl-adjoin rel (plist-get own :touched) :test #'equal))
+      (dolist (other (lispm-agents))
+        (unless (eq other agent)
+          (when-let* ((other-snap (lispm-journal--current other))
+                      ((equal (plist-get other-snap :dir) dir)))
+            (plist-put other-snap :foreign
+                       (cl-adjoin rel (plist-get other-snap :foreign) :test #'equal))))))))
+
+(defun lispm-journal--record-foreign-touch (file)
+  "Record a non-agent edit to FILE as `:foreign' on active shared snapshots."
+  (when (stringp file)
+    (dolist (agent (lispm-agents))
+      (when-let* ((snap (lispm-journal--current agent))
+                  (top (plist-get snap :top))
+                  (rel (lispm-journal--rel-path file top)))
+        (plist-put snap :foreign
+                   (cl-adjoin rel (plist-get snap :foreign) :test #'equal))))))
+
+(defun lispm-journal--on-tool-call (agent phase tool input _text _errorp)
+  "Track per-turn file touch-set and unscoped tool classes for AGENT."
+  (when (and (lispm-agent-p agent) (memq phase '(start finish)))
+    (when-let* ((snap (lispm-journal--current agent)))
+      (let ((perm (lispm-tool-call-permission tool input)))
+        (cond
+         ((eq perm 'write)
+          (dolist (res (lispm-tool-call-resources tool input))
+            (when (stringp res)
+              (lispm-journal-record-touch agent res))))
+         ((memq perm '(shell exec mcp))
+          (plist-put snap :unscoped t)))))))
+
+(defun lispm-journal--on-buffer-change (buffer _old _new)
+  "Record buffer-backed file edits for the acting agent or foreign user."
+  (when-let* ((file (and (buffer-live-p buffer) (buffer-file-name buffer))))
+    (if (lispm-agent-p lispm-current-agent)
+        (lispm-journal-record-touch lispm-current-agent file)
+      (lispm-journal--record-foreign-touch file))))
+
+(add-hook 'lispm-tool-call-functions #'lispm-journal--on-tool-call)
+(add-hook 'lispm-buffer-change-functions #'lispm-journal--on-buffer-change)
+
 (defun lispm-journal-on-ready (agent callback)
   "Call CALLBACK once AGENT has no snapshot in flight.
 Runs asynchronously via timer if AGENT's journal is already idle."
@@ -279,8 +461,23 @@ Runs asynchronously via timer if AGENT's journal is already idle."
     (run-at-time 0 nil callback)))
 
 (defun lispm-journal--cleanup-waiters (agent)
-  "Drop queued readiness callbacks when AGENT's session ends."
-  (remhash agent lispm-journal--waiters))
+  "Drop queued readiness callbacks and reclaim clean ephemeral workspaces."
+  (remhash agent lispm-journal--waiters)
+  (remhash agent lispm-journal--ws-busy)
+  (remhash agent lispm-journal--ws-errors)
+  (when-let* ((ws (gethash agent lispm-journal--auto-workspaces)))
+    (remhash agent lispm-journal--auto-workspaces)
+    (when (and (not (lispm-agent-standing agent))
+               (lispm-workspace-p ws)
+               (lispm-workspace-path ws)
+               (file-directory-p (lispm-workspace-path ws)))
+      (lispm-workspace-state
+       ws
+       (lambda (state err)
+         (when (and (null err)
+                    (null state)
+                    (file-directory-p (lispm-workspace-path ws)))
+           (lispm-workspace-remove ws #'ignore :force t)))))))
 
 (add-hook 'lispm-session-end-functions #'lispm-journal--cleanup-waiters)
 
@@ -350,6 +547,7 @@ then it goes on from the snapshot taken as it first began, if any."
                        (progn
                          (plist-put snapshot :ref (plist-get begun :ref))
                          (plist-put snapshot :before (plist-get begun :commit))
+                         (plist-put snapshot :unscoped t)
                          (lispm-journal--taken agent snapshot))
                      (lispm-journal--begin-snapshot agent top ready-dir snapshot))))))
              (t
@@ -363,29 +561,88 @@ must see the files as that turn left them."
   (seq-some (lambda (entry) (plist-get (cdr entry) :busy))
             (lispm-agent-snapshots agent)))
 
+(defun lispm-journal--format-provenance (snapshot)
+  "Serialize SNAPSHOT's touch-set provenance plist as a commit body string."
+  (let ((print-length nil)
+        (print-level nil)
+        (prov (list :scoped (not (plist-get snapshot :unscoped))
+                    :touched (sort (copy-sequence (plist-get snapshot :touched)) #'string<)
+                    :foreign (sort (copy-sequence (plist-get snapshot :foreign)) #'string<))))
+    (prin1-to-string prov)))
+
+(defun lispm-journal-provenance (record)
+  "Read structured provenance plist from RECORD's commit body, or nil."
+  (when-let* ((body (lispm-journal--git (plist-get record :dir) (plist-get record :top)
+                                        "show" "-s" "--format=%b" (plist-get record :commit)))
+              (trimmed (string-trim body))
+              ((string-prefix-p "(" trimmed)))
+    (condition-case nil
+        (let ((form (car (read-from-string trimmed))))
+          (and (proper-list-p form) (plist-member form :scoped) form))
+      (error nil))))
+
+(defun lispm-journal--filter-rel-changes (changes provenance)
+  "Filter `(STATUS . REL-FILE)' CHANGES according to PROVENANCE plist."
+  (cond
+   ((null provenance) changes)
+   ((plist-get provenance :scoped)
+    (let ((touched (plist-get provenance :touched)))
+      (seq-filter (lambda (entry) (member (cdr entry) touched)) changes)))
+   (t
+    (let ((touched (plist-get provenance :touched))
+          (foreign (plist-get provenance :foreign)))
+      (seq-filter (lambda (entry)
+                    (or (member (cdr entry) touched)
+                        (not (member (cdr entry) foreign))))
+                  changes)))))
+
 (defun lispm-journal-end (agent)
   "Take a snapshot of AGENT's project as its turn ends.
-A turn that changed nothing leaves no snapshot."
+A turn that changed nothing attributable to AGENT leaves no snapshot."
   (when-let* ((snapshot (lispm-journal--current agent))
               (before (plist-get snapshot :before)))
-    (let ((message (format "%s turn %d" (lispm-agent-name agent) (lispm-agent-turn agent))))
+    (let* ((dir (plist-get snapshot :dir))
+           (top (plist-get snapshot :top))
+           (ref (plist-get snapshot :ref))
+           (scoped-noop (and (not (plist-get snapshot :unscoped))
+                             (null (plist-get snapshot :touched))))
+           (prov-str (lispm-journal--format-provenance snapshot))
+           (message (format "%s turn %d\n\n%s"
+                            (lispm-agent-name agent) (lispm-agent-turn agent) prov-str)))
       (lispm-journal--take
        agent snapshot
        (lambda ()
-         ;; The tree the turn began with, read without waiting for git.
-         (lispm-journal--git-later
-          (plist-get snapshot :dir) (plist-get snapshot :top) (list "rev-parse" (concat before "^{tree}"))
-          (lambda (same)
-            (lispm-journal--snapshot
-             (plist-get snapshot :top) (plist-get snapshot :dir)
-             :index (lispm-journal--index (plist-get snapshot :dir) agent)
-             :ref (plist-get snapshot :ref)
-             :message message
-             :author (symbol-name (lispm-agent-name agent))
-             :parent before :same (string-trim (or same ""))
-             :callback (lambda (_tree commit)
-                         (plist-put snapshot :after commit)
-                         (lispm-journal--taken agent snapshot))))))))))
+         (if scoped-noop
+             (lispm-journal--git-later
+              dir top (list "update-ref" "-d" ref)
+              (lambda (_out)
+                (plist-put snapshot :after nil)
+                (lispm-journal--taken agent snapshot)))
+           (lispm-journal--git-later
+            dir top (list "rev-parse" (concat before "^{tree}"))
+            (lambda (same)
+              (lispm-journal--snapshot
+               top dir
+               :index (lispm-journal--index dir agent)
+               :ref ref :message message
+               :author (symbol-name (lispm-agent-name agent))
+               :parent before :same (string-trim (or same ""))
+               :callback
+               (lambda (_tree commit)
+                 (if (null commit)
+                     (progn
+                       (plist-put snapshot :after nil)
+                       (lispm-journal--taken agent snapshot))
+                   (let ((rec (list :dir dir :top top :commit commit :ref ref)))
+                     (if (lispm-journal-changes rec)
+                         (progn
+                           (plist-put snapshot :after commit)
+                           (lispm-journal--taken agent snapshot))
+                       (lispm-journal--git-later
+                        dir top (list "update-ref" "-d" ref)
+                        (lambda (_out2)
+                          (plist-put snapshot :after nil)
+                          (lispm-journal--taken agent snapshot))))))))))))))))
 
 (defun lispm-journal--parse-records (output)
   "Parse `git for-each-ref' OUTPUT into snapshot record plists."
@@ -444,9 +701,8 @@ turn of this Emacs session.  Only finished turns are listed."
             (seq-filter (lambda (record) (plist-get record :finished))
                         (lispm-journal--records dir (lispm-agent-id agent))))))
 
-(defun lispm-journal-changes (record)
-  "The files RECORD's turn changed: a list of (STATUS . FILE).
-STATUS is A (added), D (deleted) or M (changed); FILE is absolute."
+(defun lispm-journal--raw-rel-changes (record)
+  "Return raw `(STATUS . REL-FILE)' pairs between RECORD's parent and commit."
   (when-let* ((output (lispm-journal--git (plist-get record :dir) (plist-get record :top)
                                           "diff" "--no-renames" "--name-status" "-z"
                                           (concat (plist-get record :commit) "^")
@@ -455,8 +711,21 @@ STATUS is A (added), D (deleted) or M (changed); FILE is absolute."
       (while fields
         (let ((status (substring (pop fields) 0 1))
               (file (pop fields)))
-          (push (cons status (expand-file-name file (plist-get record :top))) changes)))
+          (push (cons status file) changes)))
       (nreverse changes))))
+
+(defun lispm-journal-changes (record)
+  "The files RECORD's turn changed: a list of `(STATUS . FILE)'.
+STATUS is A (added), D (deleted) or M (changed); FILE is absolute.
+Filtered by RECORD's per-turn provenance so concurrent turns in a shared
+work tree never contaminate each other's file lists."
+  (let* ((top (plist-get record :top))
+         (prov (lispm-journal-provenance record))
+         (filtered (lispm-journal--filter-rel-changes
+                    (lispm-journal--raw-rel-changes record) prov)))
+    (mapcar (lambda (entry)
+              (cons (car entry) (expand-file-name (cdr entry) top)))
+            filtered)))
 
 (defun lispm-journal-text-before (record file)
   "The text FILE had as RECORD's turn began, or nil if it did not exist."
@@ -466,17 +735,175 @@ STATUS is A (added), D (deleted) or M (changed); FILE is absolute."
                               (file-relative-name file (plist-get record :top)))))
 
 (defun lispm-journal-diff (record)
-  "The diff of what RECORD's turn changed."
-  (or (lispm-journal--git (plist-get record :dir) (plist-get record :top)
-                          "diff" "--no-color" "--no-renames"
-                          (concat (plist-get record :commit) "^") (plist-get record :commit))
-      ""))
+  "The diff of what RECORD's turn changed, restricted to attributed files."
+  (let* ((top (plist-get record :top))
+         (rels (mapcar (lambda (entry) (file-relative-name (cdr entry) top))
+                       (lispm-journal-changes record))))
+    (if (null rels)
+        ""
+      (or (apply #'lispm-journal--git
+                 (plist-get record :dir) top
+                 "diff" "--no-color" "--no-renames"
+                 (concat (plist-get record :commit) "^") (plist-get record :commit)
+                 "--" rels)
+          ""))))
+
+;;;; CAS & Lock-Free 3-Way File Revert
+
+(defun lispm-journal--blob-bytes (dir top rev-path)
+  "Read raw unibyte blob REV-PATH from journal DIR (work tree TOP), or nil."
+  (let ((process-environment (lispm-journal--environment dir top))
+        (default-directory top)
+        (coding-system-for-read 'no-conversion)
+        (coding-system-for-write 'no-conversion))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (when (zerop (call-process "git" nil '(t nil) nil "cat-file" "blob" rev-path))
+        (buffer-string)))))
+
+(defun lispm-journal--disk-bytes (file)
+  "Read raw unibyte contents of FILE on disk, or nil when absent."
+  (when (file-exists-p file)
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally file)
+      (buffer-string))))
+
+(defun lispm-journal--binary-bytes-p (bytes)
+  "Non-nil when unibyte string BYTES contains a NUL byte."
+  (and (stringp bytes) (string-search "\0" bytes) t))
+
+(defun lispm-journal--merge-bytes-3way (current-bytes after-bytes before-bytes)
+  "Compute 3-way reverse merge (`current', base=`after', target=`before').
+Return `(:ok . MERGED-BYTES)' on clean hunk merge, or `(:conflict . REASON)'."
+  (if (or (lispm-journal--binary-bytes-p current-bytes)
+          (lispm-journal--binary-bytes-p after-bytes)
+          (lispm-journal--binary-bytes-p before-bytes))
+      (cons :conflict "binary file modified after turn")
+    (let ((cur-f (make-temp-file "lispm-rev-cur-"))
+          (aft-f (make-temp-file "lispm-rev-aft-"))
+          (bef-f (make-temp-file "lispm-rev-bef-"))
+          (coding-system-for-read 'no-conversion)
+          (coding-system-for-write 'no-conversion))
+      (unwind-protect
+          (progn
+            (write-region current-bytes nil cur-f nil 'silent)
+            (write-region after-bytes nil aft-f nil 'silent)
+            (write-region before-bytes nil bef-f nil 'silent)
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (let ((exit (call-process "git" nil '(t nil) nil
+                                        "merge-file" "-p"
+                                        "-L" "current" "-L" "turn-end" "-L" "turn-begin"
+                                        cur-f aft-f bef-f)))
+                (if (eql exit 0)
+                    (cons :ok (buffer-string))
+                  (cons :conflict "overlapping edits after turn")))))
+        (dolist (f (list cur-f aft-f bef-f))
+          (when (file-exists-p f) (delete-file f)))))))
+
+(defun lispm-journal--plan-one-file (record status file)
+  "Compute atomic revert action plist for `(STATUS . FILE)' of RECORD.
+Signal `lispm-revert-conflict' if post-turn changes conflict."
+  (let* ((dir (plist-get record :dir))
+         (top (plist-get record :top))
+         (commit (plist-get record :commit))
+         (rel (file-relative-name file top))
+         (before (unless (equal status "A")
+                   (lispm-journal--blob-bytes dir top (concat commit "^:" rel))))
+         (after (unless (equal status "D")
+                  (lispm-journal--blob-bytes dir top (concat commit ":" rel))))
+         (current (lispm-journal--disk-bytes file))
+         (cur-hash (and current (secure-hash 'sha256 current))))
+    (pcase status
+      ("A"
+       (cond
+        ((null current) (list :op 'noop :file file))
+        ((equal current after) (list :op 'delete :file file :expected cur-hash))
+        (t (signal 'lispm-revert-conflict
+                   (list (format "Cannot revert %s: file created in turn was modified afterwards"
+                                 (abbreviate-file-name file)))))))
+      ("D"
+       (cond
+        ((null before) (list :op 'noop :file file))
+        ((null current) (list :op 'write :file file :bytes before :expected :missing))
+        ((equal current before) (list :op 'noop :file file))
+        (t (signal 'lispm-revert-conflict
+                   (list (format "Cannot revert %s: deleted file was recreated with new contents"
+                                 (abbreviate-file-name file)))))))
+      (_
+       (cond
+        ((null before)
+         (signal 'lispm-revert-conflict
+                 (list (format "Cannot revert %s: baseline snapshot blob missing"
+                               (abbreviate-file-name file)))))
+        ((null current)
+         (signal 'lispm-revert-conflict
+                 (list (format "Cannot revert %s: file was deleted after the turn"
+                               (abbreviate-file-name file)))))
+        ((equal current before) (list :op 'noop :file file))
+        ((equal current after)
+         (list :op 'write :file file :bytes before :expected cur-hash))
+        ((null after)
+         (signal 'lispm-revert-conflict
+                 (list (format "Cannot revert %s: post-turn snapshot blob missing"
+                               (abbreviate-file-name file)))))
+        (t
+         (pcase-let ((`(,tag . ,val) (lispm-journal--merge-bytes-3way current after before)))
+           (if (eq tag :ok)
+               (list :op 'write :file file :bytes val :expected cur-hash :merged t)
+             (signal 'lispm-revert-conflict
+                     (list (format "Cannot revert %s: %s"
+                                   (abbreviate-file-name file) val)))))))))))
+
+(defun lispm-journal-revert-plan (record changes)
+  "Validate and return atomic revert actions for CHANGES of RECORD.
+All files are checked up front so conflicts abort before any write."
+  (mapcar (pcase-lambda (`(,status . ,file))
+            (lispm-journal--plan-one-file record status file))
+          changes))
+
+(defun lispm-journal-apply-revert-action (action &optional confirm-delete-fn)
+  "Execute one revert ACTION plist on disk and synchronize open buffers.
+Optional CONFIRM-DELETE-FN predicates deletion of added files."
+  (let* ((op (plist-get action :op))
+         (file (plist-get action :file))
+         (buffer (find-buffer-visiting file)))
+    (pcase op
+      ('noop nil)
+      ('delete
+       (when (or (null confirm-delete-fn) (funcall confirm-delete-fn file))
+         (let ((actual (lispm-file-sha256 file)))
+           (unless (equal actual (plist-get action :expected))
+             (signal 'lispm-revert-conflict
+                     (list (format "Cannot delete %s: file changed concurrently on disk"
+                                   (abbreviate-file-name file))))))
+         (when buffer
+           (with-current-buffer buffer (set-buffer-modified-p nil))
+           (kill-buffer buffer))
+         (when (file-exists-p file)
+           (delete-file file))))
+      ('write
+       (let ((bytes (plist-get action :bytes))
+             (expected (plist-get action :expected))
+             (coding-system-for-write 'no-conversion))
+         (lispm-write-file-atomic file bytes expected)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (let ((old (save-restriction
+                          (widen)
+                          (buffer-substring-no-properties (point-min) (point-max))))
+                   (inhibit-message t))
+               (revert-buffer t t t)
+               (run-hook-with-args 'lispm-buffer-change-functions buffer old
+                                   (save-restriction
+                                     (widen)
+                                     (buffer-substring-no-properties (point-min) (point-max))))))))))))
 
 (defun lispm-journal-restore (record file)
   "Give FILE back, on disk, the contents it had as RECORD's turn began."
-  (lispm-journal--git (plist-get record :dir) (plist-get record :top)
-                      "checkout" (concat (plist-get record :commit) "^") "--"
-                      (file-relative-name file (plist-get record :top))))
+  (lispm-journal-apply-revert-action
+   (lispm-journal--plan-one-file record "M" file)))
 
 (defun lispm-journal-forget (record)
   "Remove RECORD's turn from the journal, once it is reverted."

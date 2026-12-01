@@ -165,13 +165,11 @@ not recorded, and must not be guessed from intervening events.")
       (buffer-local-value 'lispm-session-turn-start buf))))
 
 (defvar-local lispm-session-agent-tools nil
-  "Schemas of the tools the session in this buffer offers the model.
-See `lispm-session-tools'.")
+  "Schemas of the tools the session in this buffer offers the model.")
 (put 'lispm-session-agent-tools 'permanent-local t)
 
 (defvar-local lispm-session-turn-context nil
   "Live scenario context captured for the current turn: (TURN . TEXT), or nil.")
-
 
 (defvar lispm-runtime-live-delete-function nil
   "Hook called with AGENT to clear live streaming UI overlays before saving.")
@@ -358,6 +356,15 @@ does not call this.  No desktop or background reader is needed."
     (insert-file-contents file nil 0 8192)
     (lispm-transcript-keywords)))
 
+(defun lispm--restore-session-workspace (agent keywords)
+  "Re-attach any persisted `#+lispm_workspace' from KEYWORDS onto AGENT."
+  (when-let* ((ws-id (cdr (assoc "workspace" keywords)))
+              (ws (lispm-workspace-get ws-id))
+              (path (lispm-workspace-path ws))
+              ((file-directory-p path)))
+    (lispm-workspace-attach agent ws)
+    (setf (lispm-agent-root agent) (lispm-workspace-effective-root ws))))
+
 (defun lispm--session-agent ()
   "The agent of the session in the current buffer, resumed if need be.
 A live agent with the session's id is it; a standing agent named in
@@ -374,6 +381,7 @@ the session's agent is started again from its role."
              (not (lispm-agent-character standing))
              (not (buffer-live-p (lispm-agent-buffer standing))))
         (when id (setf (lispm-agent-id standing) id))
+        (lispm--restore-session-workspace standing keywords)
         standing)
        ;; A character's conversation goes on in the agent it has there.
        ((when-let* ((character (lispm-get-character (or (cdr (assoc "character" keywords)) "") t))
@@ -381,10 +389,13 @@ the session's agent is started again from its role."
                     (agent (lispm-character-agent character root)))
           (if (buffer-live-p (lispm-agent-buffer agent))
               ;; An earlier conversation of it there, while it has another open.
-              (lispm-make-agent (lispm-agent-role agent) root
-                                :name (lispm-free-name name) :id id
-                                :character (lispm-character-name character))
+              (let (( resumed (lispm-make-agent (lispm-agent-role agent) root
+                                                :name (lispm-free-name name) :id id
+                                                :character (lispm-character-name character))))
+                (lispm--restore-session-workspace resumed keywords)
+                resumed)
             (when id (setf (lispm-agent-id agent) id))
+            (lispm--restore-session-workspace agent keywords)
             agent)))
        ((lispm-get-role (intern (or (cdr (assoc "role" keywords)) "")) t)
         (let ((agent (lispm-make-agent (intern (cdr (assoc "role" keywords)))
@@ -395,6 +406,7 @@ the session's agent is started again from its role."
           (when-let* ((ceiling (assoc "ceiling" keywords)))
             (setf (lispm-agent-ceiling agent) (lispm--read-ceiling (cdr ceiling))))
           (setf (lispm-agent-parent agent) (cdr (assoc "parent" keywords)))
+          (lispm--restore-session-workspace agent keywords)
           agent))
        (t (message "%s" (lispm-tr "LispM: no role %s to resume this session with"
                                   (cdr (assoc "role" keywords))))
@@ -450,6 +462,35 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
     (with-current-buffer (lispm-agent-buffer agent)
       (lispm--set-keyword "parent" parent))
     (lispm-save-session agent)))
+
+(defun lispm-set-workspace (agent workspace)
+  "Attach WORKSPACE to AGENT, point AGENT's root at it, and persist metadata."
+  (let ((old-line (concat "- Your root directory is "
+                          (abbreviate-file-name (lispm-agent-root agent)) "."))
+        (new-root (lispm-workspace-effective-root workspace)))
+    (lispm-workspace-attach agent workspace)
+    (setf (lispm-agent-root agent) new-root)
+    (lispm-emit-change agent '(root))
+    (when (buffer-live-p (lispm-agent-buffer agent))
+      (with-current-buffer (lispm-agent-buffer agent)
+        (setq default-directory new-root)
+        (lispm--set-keyword "root" (abbreviate-file-name new-root))
+        (lispm--set-keyword "workspace" (lispm-workspace-id workspace))
+        (when (save-excursion
+                (save-restriction
+                  (widen)
+                  (goto-char (point-min))
+                  (not (re-search-forward
+                        (lispm-transcript-heading-regexp 'assistant) nil t))))
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char (point-min))
+              (when (search-forward old-line nil t)
+                (replace-match (concat "- Your root directory is "
+                                       (abbreviate-file-name new-root) ".") t t))))))
+      (lispm-save-session agent))))
+(setq lispm-journal-workspace-adopt-function #'lispm-set-workspace)
 
 (defvar lispm--retiring nil
   "Non-nil while `lispm-retire' programmatically closes a session buffer.")
@@ -614,6 +655,8 @@ the continuation keeps the title the conversation is listed under."
                     `(("character" . ,character)))
                 ,@(when-let* ((parent (lispm-agent-parent agent)))
                     `(("parent" . ,parent)))
+                ,@(when-let* ((ws (lispm-agent-workspace agent)))
+                    `(("workspace" . ,(lispm-workspace-id ws))))
                 ,@(when-let* ((ceiling (lispm-agent-ceiling agent)))
                     `(("ceiling" . ,(let ((print-length nil) (print-level nil))
                                       (prin1-to-string ceiling)))))
@@ -683,15 +726,20 @@ is none, a fresh session starts."
             (file (and (not new) (lispm-agent-standing agent)
                        (lispm--latest-session-file agent))))
         ;; A standing agent goes on with its session: its id is the session's.
-        (when-let* ((id (and file (cdr (assoc "id" (lispm--file-keywords file))))))
-          (setf (lispm-agent-id agent) id))
+        (when-let* ((kw (and file (lispm--file-keywords file))))
+          (when-let* ((id (cdr (assoc "id" kw))))
+            (setf (lispm-agent-id agent) id))
+          (lispm--restore-session-workspace agent kw))
         (unless file
           (when new
             ;; What waits for the agent waits for it in the new session.
             (lispm-inbox-forget agent)
+            (lispm-workspace-detach agent)
             (setf (lispm-agent-id agent) (lispm-new-id)))
           (setq file (lispm-session-create-file agent)))
         (prog1 (lispm-session-visit agent file)
+          (when (lispm-journal-workspace-needed-p agent)
+            (lispm-journal-ensure-workspace agent))
           (lispm--record-session-opening agent opened)
           (when new (lispm-inbox-save agent)))))))
 
@@ -944,7 +992,6 @@ The event's heading is \"Event: TITLE\".  The model reads it with
 the next input."
   (lispm-session-add-section agent (lispm-transcript-title 'event title) text))
 
-
 (defvar lispm-chat-agent)
 
 (defun lispm-buffer-agent ()
@@ -953,7 +1000,5 @@ the next input."
       (bound-and-true-p lispm-chat-agent)
       (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)"))))
 
-
 (provide 'lispm-session)
-
 ;;; lispm-session.el ends here

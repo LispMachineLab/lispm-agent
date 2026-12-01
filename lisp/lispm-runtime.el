@@ -622,45 +622,35 @@ turn's snapshots show them, even from before Emacs restarted."
                                                                      (mapcar #'car (cdr parts))))))))
       (user-error "%s" (lispm-tr "Nothing reverted: %s changed on disk, and in Emacs too; save or revert first"
                                  (mapconcat #'buffer-name conflicts ", "))))
-    (unless (or (not (called-interactively-p 'any))
-                (yes-or-no-p (lispm-tr-n "Revert %d file or buffer %s changed in %s? "
-                                         "Revert %d files and buffers %s changed in %s? "
-                                         (length names)
-                                         (length names) (lispm-agent-name agent) (lispm--turn-label turn))))
-      (user-error "%s" (lispm-tr "Cancelled")))
-    (let ((lispm-current-agent nil))
-      (pcase-dolist (`(,status . ,file) (car parts))
-        (let ((buffer (find-buffer-visiting file)))
-          (if (equal status "A")
-              (progn
-                (when buffer
-                  (with-current-buffer buffer (set-buffer-modified-p nil))
-                  (kill-buffer buffer))
-                (when (and (file-exists-p file)
-                           (or (not (called-interactively-p 'any))
-                               (yes-or-no-p (lispm-tr "Delete %s, which %s created? "
-                                                      file (lispm-agent-name agent)))))
-                  (delete-file file)))
-            (if buffer
-                (lispm-tools-set-text buffer (lispm-journal-text-before record file))
-              (lispm-journal-restore record file)))))
-      (dolist (s (cdr parts))
-        (let* ((buffer (car s))
-               (props (cdr s))
-               (file (plist-get props :file)))
-          (cond
-           ((and file (not (plist-get props :existed)))
-            (when (buffer-live-p buffer)
-              (with-current-buffer buffer (set-buffer-modified-p nil))
-              (kill-buffer buffer))
-            (when (and (file-exists-p file)
-                       (or (not (called-interactively-p 'any))
-                           (yes-or-no-p (lispm-tr "Delete %s, which %s created? "
-                                                  file (lispm-agent-name agent)))))
-              (delete-file file)))
-           ((buffer-live-p buffer) (lispm-tools-set-text buffer (plist-get props :text)))
-           (file (let ((coding-system-for-write 'utf-8))
-                   (write-region (plist-get props :text) nil file nil 'silent)))))))
+    (let ((plan (and record (lispm-journal-revert-plan record (car parts)))))
+      (unless (or (not (called-interactively-p 'any))
+                  (yes-or-no-p (lispm-tr-n "Revert %d file or buffer %s changed in %s? "
+                                           "Revert %d files and buffers %s changed in %s? "
+                                           (length names)
+                                           (length names) (lispm-agent-name agent) (lispm--turn-label turn))))
+        (user-error "%s" (lispm-tr "Cancelled")))
+      (let ((lispm-current-agent nil)
+            (confirm-del (when (called-interactively-p 'any)
+                           (lambda (f)
+                             (yes-or-no-p (lispm-tr "Delete %s, which %s created? "
+                                                    f (lispm-agent-name agent)))))))
+        (dolist (action plan)
+          (lispm-journal-apply-revert-action action confirm-del))
+        (dolist (s (cdr parts))
+          (let* ((buffer (car s))
+                 (props (cdr s))
+                 (file (plist-get props :file)))
+            (cond
+             ((and file (not (plist-get props :existed)))
+              (when (buffer-live-p buffer)
+                (with-current-buffer buffer (set-buffer-modified-p nil))
+                (kill-buffer buffer))
+              (when (and (file-exists-p file)
+                         (or (null confirm-del) (funcall confirm-del file)))
+                (delete-file file)))
+             ((buffer-live-p buffer) (lispm-tools-set-text buffer (plist-get props :text)))
+             (file (let ((coding-system-for-write 'utf-8))
+                     (write-region (plist-get props :text) nil file nil 'silent))))))))
     (when-let* ((number (plist-get turn :turn)))
       (setf (lispm-agent-journal agent) (assq-delete-all number (lispm-agent-journal agent))))
     (when record

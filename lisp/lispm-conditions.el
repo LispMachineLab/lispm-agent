@@ -101,6 +101,13 @@
     (interrupted
      :title ,(lispm-tr-noop "Turn interrupted")
      :restarts ((continue ,(lispm-tr-noop "Go on with the turn") lispm--restart-retry)
+                (abort ,(lispm-tr-noop "Stop here") lispm--restart-abort)))
+    (workspace-failed
+     :title ,(lispm-tr-noop "Workspace isolation failed")
+     :restarts ((retry ,(lispm-tr-noop "Retry provisioning isolated workspace")
+                       lispm--restart-workspace-retry)
+                (use-shared ,(lispm-tr-noop "Continue in the shared project directory")
+                            lispm--restart-workspace-shared)
                 (abort ,(lispm-tr-noop "Stop here") lispm--restart-abort))))
   "Kinds of conditions a turn can stop at, and how it can go on.
 Each entry is (TYPE :title TITLE :restarts RESTARTS).  TITLE says what
@@ -139,7 +146,8 @@ Turns started by another agent's message or by an event go by
     (paused continue :times 10 :then abort)
     (compaction-failed skip)
     (tool-error report)
-    (interrupted continue :then abort))
+    (interrupted continue :then abort)
+    (workspace-failed abort))
   "Restarts chosen without asking in turns nobody may be watching.
 Those are turns started by another agent's message (a helper's, say)
 or by an event (a hook, a timer), which, left to wait for the user,
@@ -455,6 +463,23 @@ The condition's heading records it, so it outlives a restart of Emacs."
 (defun lispm--restart-abort (agent condition _value)
   "End AGENT's turn at CONDITION, as a turn stopped early used to end."
   (lispm-turns-finish agent (plist-get condition :message)))
+
+(defun lispm--restart-workspace-retry (agent _condition _value)
+  "Retry provisioning AGENT's isolated workspace and resume its request."
+  (lispm-journal-ensure-workspace
+   agent
+   (lambda ()
+     (unless (lispm-journal-workspace-error-p agent)
+       (with-demoted-errors "LispM: taking a snapshot: %S"
+         (lispm-journal-begin agent)))))
+  (lispm-turns-request agent))
+
+(defun lispm--restart-workspace-shared (agent _condition _value)
+  "Explicitly switch AGENT to the shared project directory and continue."
+  (setf (lispm-agent-workspace-policy agent) 'shared)
+  (with-demoted-errors "LispM: taking a snapshot: %S"
+    (lispm-journal-begin agent))
+  (lispm-turns-request agent))
 
 (defun lispm-conditions-tool-error (id name text marker &optional images)
   "The condition of the call ID, of the tool NAME, stopped at the error TEXT.
