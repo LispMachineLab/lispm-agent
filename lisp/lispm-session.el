@@ -33,6 +33,7 @@
 (require 'lispm-transcript)
 (require 'lispm-api)
 (require 'lispm-tools)
+(require 'lispm-tasks)
 (require 'lispm-inbox)
 (require 'lispm-journal)
 
@@ -803,6 +804,22 @@ A standing agent stays declared and resumes its session when needed."
         (when lispm-runtime-unwatch-function
           (funcall lispm-runtime-unwatch-function agent))
         (lispm-forget-agent agent)))))
+
+(defun lispm-session--evict-expired-owner (claimant prev-owner task other-active-p)
+  "Stop or retire stalled PREV-OWNER when CLAIMANT reclaims expired TASK."
+  (unless other-active-p
+    (when-let* ((stale (lispm-get-agent (intern prev-owner) t))
+                ((not (eq stale claimant))))
+      (let ((note (format "Stopped: lease on task %s expired and was reclaimed by %s."
+                          (plist-get task :id)
+                          (lispm-principal-name claimant))))
+        (when (and lispm-runtime-stop-function
+                   (or (lispm-agent-busy-p stale) (lispm-agent-suspended stale)))
+          (funcall lispm-runtime-stop-function stale note))
+        (unless (lispm-agent-standing stale)
+          (lispm-retire stale))))))
+
+(add-hook 'lispm-task-lease-evicted-functions #'lispm-session--evict-expired-owner)
 
 (defun lispm--take-up (agent)
   "Take up what the standing AGENT was doing when Emacs last stopped, if anything.

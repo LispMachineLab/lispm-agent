@@ -47,6 +47,10 @@
 (defvar lispm-task-ready-functions nil
   "Abnormal hook run with `(AGENT TASK)' when completing a task unblocks TASK.")
 
+(defvar lispm-task-lease-evicted-functions nil
+  "Abnormal hook run on expired lease takeover.
+Called with `(CLAIMANT PREV-OWNER TASK OTHER-ACTIVE-P)'.")
+
 (defvar lispm-tasks--last-renew (make-hash-table :test #'equal)
   "Map from owner string to epoch of its most recent lease renewal.")
 
@@ -189,14 +193,23 @@ TO-CHANGE is passed to `lispm-memory-visit'."
                       (list file))
     id))
 
-(defun lispm-tasks--promote-unblocked (buffer)
-  "Promote `BLOCKED' tasks in BUFFER whose dependencies are now all `DONE'."
+(defun lispm-tasks--sync-blocked (buffer)
+  "Synchronize `BLOCKED' and `TODO' states in BUFFER with dependencies."
   (let* ((entries (lispm-memory-entries buffer))
          (by-id (lispm-tasks--index entries)))
     (dolist (cand (reverse entries))
-      (when (and (equal (plist-get cand :todo) "BLOCKED")
-                 (lispm-task-deps-satisfied-p cand by-id))
-        (lispm-tasks--set-heading-state (plist-get cand :beg) "TODO")))))
+      (let ((todo (plist-get cand :todo))
+            (satisfied (lispm-task-deps-satisfied-p cand by-id)))
+        (cond
+         ((and (equal todo "BLOCKED") satisfied)
+          (lispm-tasks--set-heading-state (plist-get cand :beg) "TODO"))
+         ((and (member todo '("TODO" "NEXT")) (not satisfied))
+          (goto-char (plist-get cand :beg))
+          (org-entry-delete nil "OWNER")
+          (org-entry-delete nil "LEASE_UNTIL")
+          (lispm-tasks--set-heading-state (plist-get cand :beg) "BLOCKED")))))))
+
+(defalias 'lispm-tasks--promote-unblocked #'lispm-tasks--sync-blocked)
 
 (cl-defun lispm-tasks-update (agent id &optional state note (depends-on :unspecified))
   "Set task ID of AGENT to STATE, append NOTE, and/or update DEPENDS-ON."
@@ -296,7 +309,17 @@ Return claimed task plist, or nil when ID is nil and no task is ready."
                           (t (format "Task %s is actively leased by %s"
                                      id (plist-get target :owner)))))))
     (when target
-      (let ((tid (plist-get target :id)))
+      (let* ((tid (plist-get target :id))
+             (prev-owner (plist-get target :owner))
+             (evicted-p (and prev-owner (not (string-empty-p prev-owner))
+                             (not (equal prev-owner owner))))
+             (other-active-p
+              (and evicted-p
+                   (seq-some (lambda (e)
+                               (and (not (equal (plist-get e :id) tid))
+                                    (equal (plist-get e :owner) prev-owner)
+                                    (lispm-task-lease-active-p e now)))
+                             entries))))
         (lispm-memory-commit-buffer
          buffer
          (lambda ()
@@ -314,7 +337,12 @@ Return claimed task plist, or nil when ID is nil and no task is ready."
                                          (lispm-memory-entries buffer)))))))
          expected)
         (puthash owner now lispm-tasks--last-renew)
-        (lispm-git-commit agent (format "%s: claim task %s" owner tid) (list file))))
+        (when (and evicted-p (not other-active-p))
+          (remhash prev-owner lispm-tasks--last-renew))
+        (lispm-git-commit agent (format "%s: claim task %s" owner tid) (list file))
+        (when evicted-p
+          (run-hook-with-args 'lispm-task-lease-evicted-functions
+                              agent prev-owner claimed other-active-p))))
     claimed))
 
 (defun lispm-tasks-renew-owned (agent &optional ttl)

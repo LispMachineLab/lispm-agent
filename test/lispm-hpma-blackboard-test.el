@@ -122,7 +122,31 @@
           (should (equal (plist-get (lispm-tasks--find w1 t3) :todo) "BLOCKED"))
           ;; Preserve existing dependencies when calling 4-arg `lispm-tasks-update'.
           (lispm-tasks-update w1 t3 nil "Still waiting on store")
-          (should (equal (plist-get (lispm-tasks--find w1 t3) :depends-on) (list t2))))))))
+          (should (equal (plist-get (lispm-tasks--find w1 t3) :depends-on) (list t2)))
+          ;; Adding an unfinished dependency to a TODO task automatically demotes it to BLOCKED.
+          (let ((t4 (lispm-tasks-add w1 "Write docs")))
+            (should (equal (plist-get (lispm-tasks--find w1 t4) :todo) "TODO"))
+            (lispm-tasks-update w1 t4 nil nil (list t2))
+            (should (equal (plist-get (lispm-tasks--find w1 t4) :todo) "BLOCKED"))
+            (lispm-tasks-update w1 t4 nil nil nil)
+            (should (equal (plist-get (lispm-tasks--find w1 t4) :todo) "TODO"))
+            ;; Ephemeral worker holding an expired lease is automatically retired on takeover!
+            (let ((ephem (lispm-make-agent (lispm-get-role 'worker-1) project
+                                           :name 'ephem-zombie)))
+              (setf (lispm-agent-parent ephem) (lispm-agent-id w1))
+              (should (lispm-get-agent 'ephem-zombie t))
+              (lispm-tasks-claim ephem t4 300)
+              (with-current-buffer (lispm-tasks-buffer w1 t)
+                (let ((expected (lispm-file-sha256 (buffer-file-name))))
+                  (lispm-memory-commit-buffer
+                   (current-buffer)
+                   (lambda ()
+                     (goto-char (plist-get (lispm-tasks--find w1 t4) :beg))
+                     (org-entry-put nil "LEASE_UNTIL"
+                                    (format "%.0f" (- (float-time) 10))))
+                   expected)))
+              (lispm-tasks-claim w2 t4 300)
+              (should-not (lispm-get-agent 'ephem-zombie t)))))))))
 
 (ert-deftest lispm-hpma-blackboard-test-verified-merge-queue ()
   "Merge queue serializes concurrent landings, blocks failing/hung tests, and advances target ref."
