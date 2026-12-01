@@ -41,12 +41,19 @@
     ;; Distinct arguments do not trigger Period-1.
     (should-not (lispm-monitor-detect-loop
                  `(("read_file" ,h1 nil) ("read_file" ,h2 nil) ("read_file" ,h3 nil)) 3))
-    ;; Period-1 exact repeat.
+    ;; Period-1 exact repeat (both failing and non-failing non-read tools like `run_shell').
     (let ((v1 (lispm-monitor-detect-loop
-               `(("run_shell" ,h1 t) ("run_shell" ,h1 t) ("run_shell" ,h1 t)) 3)))
+               `(("run_shell" ,h1 t nil 1) ("run_shell" ,h1 t nil 2) ("run_shell" ,h1 t nil 3)) 3))
+          (v-ok (lispm-monitor-detect-loop
+                 `(("run_shell" ,h1 nil nil 1)
+                   ("run_shell" ,h1 nil nil 2)
+                   ("run_shell" ,h1 nil nil 3))
+                 3)))
       (should (lispm-monitor-loop-verdict-p v1))
       (should (= (plist-get v1 :period) 1))
-      (should (plist-get v1 :error-p)))
+      (should (plist-get v1 :error-p))
+      (should (lispm-monitor-loop-verdict-p v-ok))
+      (should-not (plist-get v-ok :error-p)))
     ;; Period-2 alternating `A -> B -> A -> B -> A -> B'.
     (let ((v2 (lispm-monitor-detect-loop
                `(("edit_file" ,h1 nil) ("run_shell" ,h2 t)

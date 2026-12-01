@@ -130,10 +130,6 @@ Nil disables automatic stall suspension."
   "Return non-nil when VERDICT is a detected loop descriptor plist."
   (and (consp verdict) (memq (plist-get verdict :period) '(1 2)) t))
 
-(defun lispm-monitor--step-loopable-p (step)
-  "Return non-nil if STEP `(NAME HASH ERRORP READ-ONLY-P ...)' is loop-eligible."
-  (or (nth 2 step) (nth 3 step)))
-
 (defun lispm-monitor--distinct-step-nums (steps)
   "Count distinct model request step numbers across STEPS, when recorded."
   (let ((nums (delq nil (mapcar (lambda (s) (nth 4 s)) steps))))
@@ -151,8 +147,7 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
         (len (length steps)))
     (when k
       (cond
-       ;; Period-1: last K steps match `(NAME HASH ERROR-P)', span >= K model
-       ;; steps, and either failed or are pure read-only repetitions.
+       ;; Period-1: last K steps match `(NAME HASH ERROR-P)' across >= K model steps.
        ((and (>= len k)
              (let* ((tail (nthcdr (- len k) steps))
                     (sig (lambda (s) (list (nth 0 s) (nth 1 s) (nth 2 s))))
@@ -161,11 +156,6 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
                (and (>= (lispm-monitor--distinct-step-nums tail) k)
                     (cl-every (lambda (s) (equal (funcall sig s) first-sig))
                               (cdr tail))
-                    (or (cl-some (lambda (s) (nth 2 s)) tail)
-                        ;; When 4-arg pure tuples omit READ-P, treat as eligible.
-                        (cl-every (lambda (s)
-                                    (if (> (length s) 3) (nth 3 s) t))
-                                  tail))
                     (list :period 1
                           :count k
                           :tools (list (nth 0 first))
@@ -175,8 +165,7 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
                                   (if (nth 2 first) "failing " "")
                                   "tool call"
                                   (nth 0 first) k))))))
-       ;; Period-2: last 2K steps alternate `(A, B, A, B, ...)' across >= K
-       ;; model steps, with at least one error or read-only repetition.
+       ;; Period-2: last 2K steps alternate `(A, B, A, B, ...)' across >= K model steps.
        ((and (>= len (* 2 k))
              (let* ((tail (nthcdr (- len (* 2 k)) steps))
                     (sig (lambda (s) (list (nth 0 s) (nth 1 s) (nth 2 s))))
@@ -185,10 +174,7 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
                     (sig-a (funcall sig a))
                     (sig-b (funcall sig b))
                     (ok (and (not (equal sig-a sig-b))
-                             (>= (lispm-monitor--distinct-step-nums tail) k)
-                             (or (nth 2 a) (nth 2 b)
-                                 (and (if (> (length a) 3) (nth 3 a) t)
-                                      (if (> (length b) 3) (nth 3 b) t))))))
+                             (>= (lispm-monitor--distinct-step-nums tail) k))))
                (cl-loop for s in tail
                         for idx from 0
                         always (and ok (equal (funcall sig s)
@@ -269,12 +255,11 @@ Return nil or `(:period 1|2 :count K :tools LIST :error-p BOOL :message STR)'."
 (defun lispm-monitor-turn-progressed-p (agent &optional turn)
   "Return non-nil when AGENT's TURN produced file, task, memory, or msg work."
   (let* ((turn (or turn (lispm-agent-turn agent)))
-         (meta (gethash agent lispm-monitor--turn-meta)))
+         (meta (gethash agent lispm-monitor--turn-meta))
+         (snap (alist-get turn (lispm-agent-snapshots agent))))
     (or (and meta (eql (plist-get meta :turn) turn) (plist-get meta :progressed))
         (and (alist-get turn (lispm-agent-journal agent)) t)
-        (and (seq-some (lambda (rec) (eql (plist-get rec :turn) turn))
-                       (ignore-errors (lispm-journal-records (lispm-agent-id agent))))
-             t))))
+        (and (plist-get snap :after) t))))
 
 (defun lispm-monitor--suspend-trigger (agent trigger count)
   "Pause timer TRIGGER of AGENT after COUNT consecutive no-op turns."
@@ -529,6 +514,21 @@ Re-examine your assumptions, try a distinct approach, or call `escalate` if bloc
   (when (and (lispm-agent-p subject) (memq 'turn fields))
     (lispm-monitor--note-turn-meta subject)))
 
+(defun lispm-monitor--apply-stall-check (agent turn name)
+  "Update stall counter for AGENT's timer NAME after TURN snapshot settles."
+  (when-let* ((trigger (lispm-monitor--timer-trigger agent name)))
+    (let* ((progressed (lispm-monitor-turn-progressed-p agent turn))
+           (alist (copy-sequence (gethash agent lispm-monitor--stall-counts)))
+           (next-count (if progressed
+                           0
+                         (1+ (or (alist-get name alist nil nil #'equal) 0)))))
+      (setf (alist-get name alist nil nil #'equal) next-count)
+      (puthash agent alist lispm-monitor--stall-counts)
+      (when (and (not progressed)
+                 lispm-monitor-stall-limit
+                 (>= next-count (max 1 lispm-monitor-stall-limit)))
+        (lispm-monitor--suspend-trigger agent trigger next-count)))))
+
 (defun lispm-monitor--on-turn-end (agent _reply)
   "Update `lispm-every' stall counters when AGENT finishes a turn."
   (let* ((turn (lispm-agent-turn agent))
@@ -538,18 +538,12 @@ Re-examine your assumptions, try a distinct approach, or call `escalate` if bloc
          (trigger (and event (lispm-monitor--timer-trigger agent event))))
     (remhash agent lispm-monitor--pending-escalations)
     (when trigger
-      (let* ((name (plist-get trigger :name))
-             (progressed (lispm-monitor-turn-progressed-p agent turn))
-             (alist (copy-sequence (gethash agent lispm-monitor--stall-counts)))
-             (next-count (if progressed
-                             0
-                           (1+ (or (alist-get name alist nil nil #'equal) 0)))))
-        (setf (alist-get name alist nil nil #'equal) next-count)
-        (puthash agent alist lispm-monitor--stall-counts)
-        (when (and (not progressed)
-                   lispm-monitor-stall-limit
-                   (>= next-count (max 1 lispm-monitor-stall-limit)))
-          (lispm-monitor--suspend-trigger agent trigger next-count))))))
+      (let ((name (plist-get trigger :name)))
+        (if (and (not (lispm-monitor-turn-progressed-p agent turn))
+                 (lispm-journal-busy-p agent))
+            (lispm-journal-on-ready
+             agent (lambda () (lispm-monitor--apply-stall-check agent turn name)))
+          (lispm-monitor--apply-stall-check agent turn name))))))
 
 (defun lispm-monitor--request-gate (agent)
   "Pre-request gate checking pending `escalate' calls and tool-call loops."
