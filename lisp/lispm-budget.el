@@ -1,4 +1,4 @@
-;;; lispm-budget.el --- Persistent token/cost ledgers and pre-request quotas  -*- lexical-binding: t; -*-
+;;; lispm-budget.el --- Persistent token ledgers and pre-request quotas  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Ryan.K
 
@@ -19,21 +19,23 @@
 
 ;;; Commentary:
 
-;; Persistent hierarchical token and USD cost accounting and pre-request
-;; budget enforcement for unattended and interactive agents (#219).
+;; Persistent hierarchical token accounting and pre-request token quota
+;; enforcement for unattended and interactive agents (#219).
 ;;
 ;; Model Basis Proof:
-;;   Domain: Multi-scope cumulative token/cost quotas surviving Emacs restarts.
+;;   Domain: Multi-scope cumulative token quotas surviving Emacs restarts.
 ;;   Basis: (lispm-budget-record-usage, lispm-budget-usage,
 ;;           lispm-budget-check, lispm-budget-grant-allowance).
 ;;   1. Minimality: Removing persistent scope ledgers loses cross-restart
-;;      spend; removing session-parent attribution loses helper subtree caps;
-;;      removing pre-request gating lets runaway loops bill before stopping;
-;;      removing allowances blocks interactive `extend-budget' recovery.
-;;   2. Tightness: Every counter is a monotonic non-negative number bucketed
-;;      by `(scope, YYYY-MM-DD)' and persisted atomically in `usage.eld'.
-;;   3. Orthogonality: Pure accounting and quota evaluation decoupled from
-;;      HTTP transport, tool execution, and UI rendering.
+;;      token totals; removing session-parent attribution loses helper
+;;      subtree caps; removing pre-request gating lets runaway loops send
+;;      requests before stopping; removing allowances blocks interactive
+;;      `extend-budget' recovery.
+;;   2. Tightness: Every counter is an exact monotonic non-negative integer
+;;      reported by the model API, bucketed by `(scope, YYYY-MM-DD)' and
+;;      persisted atomically via SHA-256 CAS in `usage.eld'.
+;;   3. Orthogonality: Pure token accounting and quota evaluation decoupled
+;;      from provider billing, HTTP transport, tool execution, and UI.
 ;;   4. Canonicity: Single ledger format consulted at `lispm-turns-request'
 ;;      and updated via `lispm-usage-functions'.
 
@@ -50,42 +52,19 @@
 ;;;; Customization
 
 (defcustom lispm-budget-limits nil
-  "Hierarchical token and cost quotas checked before each model request.
+  "Hierarchical token quotas checked before each model request.
 Plist supporting any subset of keys (nil or omitted keys mean unlimited):
   `:turn-tokens'          max input+output tokens in a single turn
   `:subagent-tokens'      max daily input+output tokens for a helper subtree
   `:daily-project-tokens' max daily input+output tokens in the project
   `:daily-role-tokens'    max daily input+output tokens for the role
-  `:daily-system-tokens'  max daily input+output tokens system-wide
-  `:daily-cost-usd'       max daily estimated USD spend in project/system."
-  :type '(plist :key-type symbol :value-type (choice (const nil) number))
+  `:daily-system-tokens'  max daily input+output tokens system-wide."
+  :type '(plist :key-type symbol :value-type (choice (const nil) natnum))
   :group 'lispm)
 
 (defcustom lispm-budget-default-extension 50000
   "Extra token headroom granted by `extend-budget' when no value is given."
   :type 'natnum
-  :group 'lispm)
-
-(defcustom lispm-budget-default-cost-extension 1.0
-  "Extra USD headroom granted by `extend-budget' when cost quota is hit."
-  :type 'number
-  :group 'lispm)
-
-(defcustom lispm-budget-model-rates
-  '(("opus" :input 15.0 :output 75.0 :cache-read 1.5 :cache-write 18.75)
-    ("sonnet" :input 3.0 :output 15.0 :cache-read 0.3 :cache-write 3.75)
-    ("haiku" :input 0.8 :output 4.0 :cache-read 0.08 :cache-write 1.0)
-    ("gpt-4o-mini" :input 0.15 :output 0.6 :cache-read 0.075 :cache-write 0.15)
-    ("gpt-4o" :input 2.5 :output 10.0 :cache-read 1.25 :cache-write 2.5)
-    ("o3-mini" :input 1.1 :output 4.4 :cache-read 0.55 :cache-write 1.1))
-  "Estimated USD rates per 1M tokens matched case-insensitively on model name."
-  :type '(alist :key-type string :value-type plist)
-  :group 'lispm)
-
-(defcustom lispm-budget-default-rate
-  '(:input 3.0 :output 15.0 :cache-read 0.3 :cache-write 3.75)
-  "Fallback USD rates per 1M tokens when no `lispm-budget-model-rates' match."
-  :type 'plist
   :group 'lispm)
 
 (defvar lispm-budget-day-function nil
@@ -94,40 +73,18 @@ Plist supporting any subset of keys (nil or omitted keys mean unlimited):
 ;;;; Internal turn and allowance state
 
 (defvar lispm-budget--turn-usage (make-hash-table :test #'eq :weakness 'key)
-  "Agent -> (TURN INPUT OUTPUT CACHED COST-USD) for the active turn.")
+  "Agent -> (TURN INPUT OUTPUT CACHED CACHE-WRITE) for the active turn.")
 
 (defvar lispm-budget--allowances (make-hash-table :test #'eq :weakness 'key)
-  "Agent -> (:tokens EXTRA-TOKENS :cost-usd EXTRA-USD) granted by restarts.")
+  "Agent -> (TURN . EXTRA-TOKENS) granted for `:turn-tokens' restarts.")
 
-;;;; Pure pricing & predicates
+;;;; Pure predicates
 
 (defun lispm-budget-today ()
   "Return the current local calendar day as `YYYY-MM-DD'."
   (if (functionp lispm-budget-day-function)
       (funcall lispm-budget-day-function)
     (format-time-string "%Y-%m-%d")))
-
-(defun lispm-budget-rate-for-model (model)
-  "Return rate plist `(:input :output :cache-read :cache-write)' for MODEL."
-  (let ((case-fold-search t)
-        (name (or model "")))
-    (or (cdr (seq-find (lambda (entry)
-                         (string-match-p (regexp-quote (car entry)) name))
-                       lispm-budget-model-rates))
-        lispm-budget-default-rate)))
-
-(defun lispm-budget-estimate-cost (model input output &optional cached cache-write)
-  "Estimate USD cost for MODEL given INPUT, OUTPUT, CACHED, and CACHE-WRITE."
-  (let* ((rate (lispm-budget-rate-for-model model))
-         (in-r (or (plist-get rate :input) 0.0))
-         (out-r (or (plist-get rate :output) 0.0))
-         (cr-r (or (plist-get rate :cache-read) 0.0))
-         (cw-r (or (plist-get rate :cache-write) in-r)))
-    (/ (+ (* (max 0 input) in-r)
-          (* (max 0 output) out-r)
-          (* (max 0 (or cached 0)) cr-r)
-          (* (max 0 (or cache-write 0)) cw-r))
-       1000000.0)))
 
 (defun lispm-budget-exceeded-p (verdict)
   "Return non-nil when budget VERDICT indicates a quota violation."
@@ -193,33 +150,36 @@ AGENT supplies project root or role name when SCOPE is not `system'."
              (signal (car err) (cdr err)))))))
     result))
 
-(defun lispm-budget--add-bucket (plist input output cached cost-usd)
-  "Return PLIST with INPUT, OUTPUT, CACHED, and COST-USD added monotonically."
+(defun lispm-budget--add-bucket (plist input output cached cache-write)
+  "Return PLIST with INPUT, OUTPUT, CACHED, and CACHE-WRITE added."
   (let* ((p (copy-sequence plist))
          (in (+ (or (plist-get p :input) 0) input))
          (out (+ (or (plist-get p :output) 0) output))
          (cr (+ (or (plist-get p :cached) 0) cached))
-         (usd (+ (or (plist-get p :cost-usd) 0.0) cost-usd)))
+         (cw (+ (or (plist-get p :cache-write) 0) cache-write)))
     (setq p (plist-put p :input in))
     (setq p (plist-put p :output out))
     (setq p (plist-put p :cached cr))
-    (plist-put p :cost-usd usd)))
+    (plist-put p :cache-write cw)))
 
-(defun lispm-budget--update-ledger-file (file day input output cached cost-usd
+(defun lispm-budget--update-ledger-file (file day input output cached cache-write
                                               &optional session-id parent-id)
-  "Add usage delta for DAY into FILE via CAS, recording SESSION-ID and PARENT-ID."
+  "Add token delta for DAY into FILE via CAS, recording SESSION-ID and PARENT-ID."
   (lispm-budget--cas-mutate-ledger
    file
    (lambda (ledger)
      (let* ((days (copy-sequence (plist-get ledger :days)))
             (entry (cdr (assoc day days)))
-            (updated (lispm-budget--add-bucket entry input output cached cost-usd)))
+            (updated (lispm-budget--add-bucket
+                      entry input output cached cache-write)))
        (when session-id
          (let* ((sessions (copy-sequence (plist-get updated :sessions)))
                 (prev (cdr (assoc session-id sessions)))
-                (next (lispm-budget--add-bucket prev input output cached cost-usd)))
+                (next (lispm-budget--add-bucket
+                       prev input output cached cache-write)))
            (when (or parent-id (plist-get prev :parent))
-             (setq next (plist-put next :parent (or parent-id (plist-get prev :parent)))))
+             (setq next (plist-put next :parent
+                                   (or parent-id (plist-get prev :parent)))))
            (setf (alist-get session-id sessions nil nil #'equal) next)
            (setq updated (plist-put updated :sessions sessions))))
        (setf (alist-get day days nil nil #'equal) updated)
@@ -230,15 +190,12 @@ AGENT supplies project root or role name when SCOPE is not `system'."
 ;;;; Public accounting & queries
 
 (defun lispm-budget-record-usage (agent usage)
-  "Persist response USAGE alist for AGENT across turn and scope ledgers."
+  "Persist exact response token USAGE alist for AGENT across ledgers."
   (when (and (lispm-agent-p agent) (consp usage))
     (let* ((in (max 0 (or (alist-get 'input_tokens usage) 0)))
            (out (max 0 (or (alist-get 'output_tokens usage) 0)))
            (cached (max 0 (or (alist-get 'cache_read_input_tokens usage) 0)))
            (cwrite (max 0 (or (alist-get 'cache_creation_input_tokens usage) 0)))
-           (model (and (lispm-backend-name agent)
-                       (ignore-errors (lispm-agent-model* agent))))
-           (usd (lispm-budget-estimate-cost model in out cached cwrite))
            (turn (lispm-agent-turn agent))
            (prev (gethash agent lispm-budget--turn-usage)))
       (when (> (+ in out cached cwrite) 0)
@@ -247,22 +204,23 @@ AGENT supplies project root or role name when SCOPE is not `system'."
                                  (+ (nth 1 prev) in)
                                  (+ (nth 2 prev) out)
                                  (+ (nth 3 prev) cached)
-                                 (+ (nth 4 prev) usd))
+                                 (+ (nth 4 prev) cwrite))
                      lispm-budget--turn-usage)
-          (puthash agent (list turn in out cached usd) lispm-budget--turn-usage))
+          (puthash agent (list turn in out cached cwrite) lispm-budget--turn-usage))
         (let ((day (lispm-budget-today))
               (sid (lispm-agent-id agent))
               (pid (lispm-agent-parent agent))
               (sys-file (lispm-budget-ledger-file 'system agent))
               (proj-file (lispm-budget-ledger-file 'project agent))
               (role-file (lispm-budget-ledger-file 'role agent)))
-          (lispm-budget--update-ledger-file sys-file day in out cached usd sid pid)
+          (lispm-budget--update-ledger-file sys-file day in out cached cwrite sid pid)
           (unless (equal proj-file sys-file)
-            (lispm-budget--update-ledger-file proj-file day in out cached usd sid pid))
-          (lispm-budget--update-ledger-file role-file day in out cached usd))))))
+            (lispm-budget--update-ledger-file
+             proj-file day in out cached cwrite sid pid))
+          (lispm-budget--update-ledger-file role-file day in out cached cwrite))))))
 
 (defun lispm-budget-usage (scope &optional agent day)
-  "Return usage plist `(:input :output :tokens :cached :cost-usd)' for SCOPE.
+  "Return token plist `(:input :output :tokens :cached :cache-write)' for SCOPE.
 SCOPE is `turn', `subagent', `project', `role', or `system'.
 DAY defaults to `lispm-budget-today'."
   (let ((day (or day (lispm-budget-today))))
@@ -272,18 +230,19 @@ DAY defaults to `lispm-budget-today'."
          (if (and rec (eql (nth 0 rec) (lispm-agent-turn agent)))
              (list :input (nth 1 rec) :output (nth 2 rec)
                    :tokens (+ (nth 1 rec) (nth 2 rec))
-                   :cached (nth 3 rec) :cost-usd (nth 4 rec))
-           (list :input 0 :output 0 :tokens 0 :cached 0 :cost-usd 0.0))))
+                   :cached (nth 3 rec) :cache-write (nth 4 rec))
+           (list :input 0 :output 0 :tokens 0 :cached 0 :cache-write 0))))
       ('subagent
        (lispm-budget--subagent-usage agent day))
       ((or 'project 'role 'system)
-       (let* ((ledger (lispm-budget--read-ledger (lispm-budget-ledger-file scope agent)))
+       (let* ((ledger (lispm-budget--read-ledger
+                       (lispm-budget-ledger-file scope agent)))
               (bucket (cdr (assoc day (plist-get ledger :days))))
               (in (or (plist-get bucket :input) 0))
               (out (or (plist-get bucket :output) 0)))
          (list :input in :output out :tokens (+ in out)
                :cached (or (plist-get bucket :cached) 0)
-               :cost-usd (or (plist-get bucket :cost-usd) 0.0))))
+               :cache-write (or (plist-get bucket :cache-write) 0))))
       (_ (signal 'lispm-budget-error (list "Unknown budget query scope" scope))))))
 
 (defun lispm-budget--subagent-root-id (sid sessions)
@@ -312,21 +271,24 @@ DAY defaults to `lispm-budget-today'."
     found))
 
 (defun lispm-budget--subagent-usage (agent day)
-  "Return cumulative daily helper-tree usage plist for helper AGENT on DAY."
+  "Return cumulative daily helper-tree token plist for helper AGENT on DAY."
   (if (not (and (lispm-agent-p agent) (lispm-agent-parent agent)))
-      (list :input 0 :output 0 :tokens 0 :cached 0 :cost-usd 0.0)
-    (let* ((ledger (lispm-budget--read-ledger (lispm-budget-ledger-file 'system agent)))
-           (sessions (plist-get (cdr (assoc day (plist-get ledger :days))) :sessions))
+      (list :input 0 :output 0 :tokens 0 :cached 0 :cache-write 0)
+    (let* ((ledger (lispm-budget--read-ledger
+                    (lispm-budget-ledger-file 'system agent)))
+           (sessions (plist-get (cdr (assoc day (plist-get ledger :days)))
+                                :sessions))
            (sid (lispm-agent-id agent))
            (tree-root (or (lispm-budget--subagent-root-id sid sessions) sid))
-           (in 0) (out 0) (cached 0) (usd 0.0))
+           (in 0) (out 0) (cached 0) (cwrite 0))
       (pcase-dolist (`(,id . ,props) sessions)
         (when (lispm-budget--descends-from-p id tree-root sessions)
           (cl-incf in (or (plist-get props :input) 0))
           (cl-incf out (or (plist-get props :output) 0))
           (cl-incf cached (or (plist-get props :cached) 0))
-          (cl-incf usd (or (plist-get props :cost-usd) 0.0))))
-      (list :input in :output out :tokens (+ in out) :cached cached :cost-usd usd))))
+          (cl-incf cwrite (or (plist-get props :cache-write) 0))))
+      (list :input in :output out :tokens (+ in out)
+            :cached cached :cache-write cwrite))))
 
 ;;;; Allowances & quota evaluation
 
@@ -339,63 +301,52 @@ DAY defaults to `lispm-budget-today'."
      (cons (lispm-budget-ledger-file 'role agent) :daily-role-tokens))
     (:daily-system-tokens
      (cons (lispm-budget-ledger-file 'system agent) :daily-system-tokens))
-    (:daily-cost-usd
-     (cons (lispm-budget-ledger-file (if (lispm-agent-system agent) 'system 'project) agent)
-           :daily-cost-usd))
     (:subagent-tokens
      (let* ((file (lispm-budget-ledger-file 'system agent))
             (ledger (lispm-budget--read-ledger file))
-            (sessions (plist-get (cdr (assoc day (plist-get ledger :days))) :sessions))
+            (sessions (plist-get (cdr (assoc day (plist-get ledger :days)))
+                                 :sessions))
             (sid (lispm-agent-id agent))
             (root (or (lispm-budget--subagent-root-id sid sessions) sid)))
        (cons file (cons :subagent-tokens root))))))
 
 (defun lispm-budget-allowance (agent &optional kind day)
-  "Return granted headroom for AGENT on quota KIND (or plist when KIND is nil)."
-  (let ((day (or day (lispm-budget-today))))
-    (cond
-     ((null kind)
-      (list :tokens (lispm-budget-allowance agent :daily-project-tokens day)
-            :cost-usd (lispm-budget-allowance agent :daily-cost-usd day)))
-     ((eq kind :turn-tokens)
-      (let ((rec (gethash agent lispm-budget--allowances)))
-        (if (and (consp rec) (eql (car rec) (lispm-agent-turn agent)))
-            (cdr rec)
-          0)))
-     (t
-      (pcase-let* ((`(,file . ,akey) (lispm-budget--allowance-target agent kind day))
+  "Return granted token headroom integer for AGENT on quota KIND."
+  (let ((day (or day (lispm-budget-today)))
+        (target-kind (or kind :daily-project-tokens)))
+    (if (eq target-kind :turn-tokens)
+        (let ((rec (gethash agent lispm-budget--allowances)))
+          (if (and (consp rec) (eql (car rec) (lispm-agent-turn agent)))
+              (cdr rec)
+            0))
+      (pcase-let* ((`(,file . ,akey)
+                    (lispm-budget--allowance-target agent target-kind day))
                    (ledger (and file (lispm-budget--read-ledger file)))
                    (bucket (cdr (assoc day (plist-get ledger :days))))
                    (allows (plist-get bucket :allowances)))
-        (or (cdr (assoc akey allows #'equal))
-            (if (eq kind :daily-cost-usd) 0.0 0)))))))
+        (or (cdr (assoc akey allows #'equal)) 0)))))
 
-(defun lispm-budget-grant-allowance (agent &optional extra-tokens extra-usd kind)
-  "Grant AGENT additional headroom on quota KIND (default active exceeded kind)."
+(defun lispm-budget-grant-allowance (agent &optional extra-tokens kind)
+  "Grant AGENT additional token headroom on quota KIND (default exceeded kind)."
   (let* ((day (lispm-budget-today))
          (verdict (lispm-budget-check agent))
          (target-kind (or kind
                           (and (lispm-budget-exceeded-p verdict)
                                (plist-get verdict :kind))
-                          (if (and extra-usd (null extra-tokens))
-                              :daily-cost-usd
-                            :daily-project-tokens)))
+                          :daily-project-tokens))
          (cur (lispm-budget-allowance agent target-kind day))
          (overage (if (and (lispm-budget-exceeded-p verdict)
                            (eq (plist-get verdict :kind) target-kind))
-                      (max (if (eq target-kind :daily-cost-usd) 0.0 0)
-                           (- (plist-get verdict :used)
-                              (plist-get verdict :base-limit)))
-                    cur)))
+                      (max 0 (- (plist-get verdict :used)
+                                (plist-get verdict :base-limit)))
+                    cur))
+         (delta (max 0 (or extra-tokens lispm-budget-default-extension)))
+         (next (+ overage delta)))
     (if (eq target-kind :turn-tokens)
-        (let ((next (+ overage (max 0 (or extra-tokens lispm-budget-default-extension)))))
-          (puthash agent (cons (lispm-agent-turn agent) next) lispm-budget--allowances)
-          (list :kind target-kind :tokens next))
-      (pcase-let* ((`(,file . ,akey) (lispm-budget--allowance-target agent target-kind day))
-                   (delta (if (eq target-kind :daily-cost-usd)
-                              (max 0.0 (or extra-usd lispm-budget-default-cost-extension))
-                            (max 0 (or extra-tokens lispm-budget-default-extension))))
-                   (next (+ overage delta)))
+        (puthash agent (cons (lispm-agent-turn agent) next)
+                 lispm-budget--allowances)
+      (pcase-let ((`(,file . ,akey)
+                   (lispm-budget--allowance-target agent target-kind day)))
         (lispm-budget--cas-mutate-ledger
          file
          (lambda (ledger)
@@ -405,10 +356,8 @@ DAY defaults to `lispm-budget-today'."
              (setf (alist-get akey allows nil nil #'equal) next)
              (setq bucket (plist-put bucket :allowances allows))
              (setf (alist-get day days nil nil #'equal) bucket)
-             (list :version 1 :days days))))
-        (if (eq target-kind :daily-cost-usd)
-            (list :kind target-kind :cost-usd next)
-          (list :kind target-kind :tokens next))))))
+             (list :version 1 :days days))))))
+    (list :kind target-kind :tokens next)))
 
 (defun lispm-budget--check-token-rule (kind scope label base-limit agent day)
   "Check token quota KIND on SCOPE with BASE-LIMIT and scoped allowance."
@@ -428,7 +377,7 @@ DAY defaults to `lispm-budget-today'."
                                label used limit))))))
 
 (defun lispm-budget-check (agent &optional limits)
-  "Evaluate quota LIMITS (default `lispm-budget-limits') for AGENT.
+  "Evaluate token LIMITS (default `lispm-budget-limits') for AGENT.
 Return `(:status :ok)' or `(:status :exceeded :kind ... :message ...)'."
   (let ((limits (or limits lispm-budget-limits)))
     (if (null limits)
@@ -450,45 +399,29 @@ Return `(:status :ok)' or `(:status :exceeded :kind ... :message ...)'."
             (lispm-budget--check-token-rule
              :daily-system-tokens 'system "Daily system"
              (plist-get limits :daily-system-tokens) agent day)
-            (let ((base-usd (plist-get limits :daily-cost-usd)))
-              (when (and (numberp base-usd) (>= base-usd 0))
-                (let* ((scope (if (lispm-agent-system agent) 'system 'project))
-                       (used (plist-get (lispm-budget-usage scope agent day) :cost-usd))
-                       (extra-usd (lispm-budget-allowance agent :daily-cost-usd day))
-                       (limit (+ base-usd extra-usd)))
-                  (when (>= used limit)
-                    (list :status :exceeded
-                          :kind :daily-cost-usd
-                          :scope scope
-                          :used used
-                          :base-limit base-usd
-                          :limit limit
-                          :message (format "Daily cost budget reached ($%.4f / $%.4f)."
-                                           used limit))))))
             '(:status :ok))))))
 
 (defun lispm-budget-summary (agent)
-  "Return a concise human-readable daily project/system spend string for AGENT."
+  "Return a concise human-readable daily project/system token summary for AGENT."
   (let* ((scope (if (lispm-agent-system agent) 'system 'project))
          (stats (lispm-budget-usage scope agent)))
-    (format "%d tokens ($%.4f) today"
+    (format "%d tokens (%d in, %d out, %d from cache) today"
             (plist-get stats :tokens)
-            (plist-get stats :cost-usd))))
+            (plist-get stats :input)
+            (plist-get stats :output)
+            (plist-get stats :cached))))
 
 ;;;; Condition & pre-request gate
 
 (defun lispm-budget-restart-extend (agent _condition value)
-  "Grant extra token/cost allowance VALUE to AGENT and resume its request."
+  "Grant extra token allowance VALUE to AGENT and resume its request."
   (cond
-   ((and (consp value) (or (plist-member value :tokens)
-                           (plist-member value :cost-usd)))
-    (lispm-budget-grant-allowance agent
-                                  (plist-get value :tokens)
-                                  (plist-get value :cost-usd)))
+   ((and (consp value) (plist-member value :tokens))
+    (lispm-budget-grant-allowance agent (plist-get value :tokens)))
    ((numberp value)
-    (lispm-budget-grant-allowance agent value nil))
+    (lispm-budget-grant-allowance agent value))
    (t
-    (lispm-budget-grant-allowance agent nil nil)))
+    (lispm-budget-grant-allowance agent nil)))
   (lispm-turns-request agent))
 
 (lispm-define-condition-type
@@ -505,7 +438,7 @@ Return `(:status :ok)' or `(:status :exceeded :kind ... :message ...)'."
               lispm-conditions-restart-abort)))
 
 (defun lispm-budget--request-gate (agent)
-  "Gate AGENT's next model request when a configured budget quota is reached."
+  "Gate AGENT's next model request when a configured token quota is reached."
   (let ((verdict (lispm-budget-check agent)))
     (when (lispm-budget-exceeded-p verdict)
       (lispm-signal agent 'budget-exceeded (plist-get verdict :message))

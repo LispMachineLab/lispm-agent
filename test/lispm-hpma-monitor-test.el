@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; ERT tests verifying HPMA Phase 3 (#219):
-;;   1. Persistent hierarchical token/cost ledgers (`usage.eld') surviving
+;;   1. Persistent hierarchical token ledgers (`usage.eld') surviving
 ;;      restarts and tracking delegated subagent trees via `:parent'.
 ;;   2. Pre-request `budget-exceeded' gating and `extend-budget' restart.
 ;;   3. Pure Period-1 & Period-2 trajectory loop detection and unattended
@@ -34,7 +34,7 @@
        (null (lispm-agent-inbox agent))))
 
 (ert-deftest lispm-hpma-monitor-test-budget-persistence-and-subagent-tree ()
-  "Token and USD spend persists across restarts by project/role/system and helper tree."
+  "Token usage persists across restarts by project/role/system and helper tree."
   (lispm-test-env
     (lispm-defrole worker :description "Worker role for budget tests.")
     (let* ((lispm-budget-day-function (lambda () "2026-12-01"))
@@ -63,7 +63,6 @@
                 (sub-stats (lispm-budget-usage 'subagent helper2 "2026-12-01")))
             (should (= (plist-get proj-stats :tokens) 2500))
             (should (= (plist-get proj-stats :cached) 200))
-            (should (> (plist-get proj-stats :cost-usd) 0.0))
             (should (= (plist-get role-stats :tokens) 2500))
             (should (= (plist-get sys-stats :tokens) 2500))
             (should (= (plist-get sub-stats :tokens) 1000)))
