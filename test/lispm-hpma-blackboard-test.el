@@ -228,13 +228,41 @@
 (ert-deftest lispm-hpma-blackboard-test-security-cow-and-lease-ownership ()
   "Verify `verify_command' shell-policy gating, CoW merged-tree verify, and lease ownership."
   (lispm-test-env
-    ;; 1. `workspace_enqueue_merge' classifies `verify_command' as `shell' and bare merge as `write'.
-    (let ((tool (lispm-get-tool "workspace_enqueue_merge")))
-      (lispm-defrole write-only-merger "May write, may not run shell."
+    ;; 1. `workspace_enqueue_merge' enforces shell policy, outside-root approval, and parent review.
+    (let* ((tool (lispm-get-tool "workspace_enqueue_merge"))
+           (other-proj (file-name-as-directory (expand-file-name "other-proj/" tmp)))
+           (await-ws (lambda (dir name)
+                       (let ((done :pending))
+                         (lispm-workspace-create
+                          dir (lambda (res &optional err)
+                                (when err (error "%s" err))
+                                (setq done res))
+                          :kind 'cow-clone :name name)
+                         (should (lispm-test--wait (lambda () (not (eq done :pending))) 10))
+                         done))))
+      (make-directory other-proj t)
+      (lispm-defrole write-only-merger "May write in own root, may not run shell."
         :policy '((write . auto) (shell . deny)))
-      (let ((ag (lispm-start 'write-only-merger project)))
-        (should (eq (lispm-tool-action ag tool '((why . "merge only"))) 'auto))
-        (should (eq (lispm-tool-action ag tool '((why . "run cmd") (verify_command . "id")))
+      (let* ((ws-own (funcall await-ws project "own-cw"))
+             (ws-foreign (funcall await-ws other-proj "foreign-cw"))
+             (parent (lispm-start 'write-only-merger project))
+             (sub (lispm-start 'write-only-merger (lispm-workspace-path ws-own))))
+        (lispm-set-parent sub (lispm-agent-id parent))
+        ;; Parent rooted at `project' may merge `ws-own' (`auto'), cannot run `verify_command' (`deny'),
+        ;; and must ask (`ask') before touching foreign `other-proj'!
+        (should (eq (lispm-tool-action parent tool `((why . "merge own")
+                                                     (workspace_id . ,(lispm-workspace-id ws-own))))
+                    'auto))
+        (should (eq (lispm-tool-action parent tool `((why . "run cmd")
+                                                     (workspace_id . ,(lispm-workspace-id ws-own))
+                                                     (verify_command . "id")))
+                    'deny))
+        (should (eq (lispm-tool-action parent tool `((why . "foreign")
+                                                     (workspace_id . ,(lispm-workspace-id ws-foreign))))
+                    'ask))
+        ;; Isolated subagent is DENIED self-merging into outer `origin'; must defer to parent!
+        (should (eq (lispm-tool-action sub tool `((why . "self merge")
+                                                  (workspace_id . ,(lispm-workspace-id ws-own))))
                     'deny))))
     ;; 2. `cow-clone' runs `verify_command' on the merged candidate tree (origin + clone).
     (let* ((plain (file-name-as-directory (expand-file-name "cow-orig/" tmp)))

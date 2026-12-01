@@ -133,13 +133,16 @@ tools require a per-call allowance rather than a bare tool name."
                          (equal (lispm-tools--call-key (cdr entry) tool) key)))
                   allowed))))
 
-(defun lispm-tools--outside-write-p (agent tool input)
+(defun lispm-tool-outside-write-p (agent tool input)
   "Non-nil if AGENT's call of TOOL with INPUT writes outside AGENT's root."
-  (and (eq (lispm-tool-permission tool) 'write)
+  (and (or (eq (lispm-tool-call-permission tool input) 'write)
+           (lispm-tool-targets tool))
        (let ((targets (lispm-tools--targets agent tool input)))
          (or (eq targets t)
              (seq-some (lambda (file) (not (lispm-tools--in-root-p agent file)))
                        targets)))))
+
+(defalias 'lispm-tools--outside-write-p #'lispm-tool-outside-write-p)
 
 (defun lispm-tools--targets (agent tool input)
   "Files AGENT's call of TOOL with INPUT changes, as far as can be told before.

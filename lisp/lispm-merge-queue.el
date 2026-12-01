@@ -266,6 +266,28 @@ CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 
 ;;;; Tool
 
+(defun lispm-merge-queue--resolve-workspace (agent workspace-id)
+  "Resolve WORKSPACE-ID or AGENT's attached workspace."
+  (cond ((and workspace-id (not (string-empty-p workspace-id)))
+         (lispm-workspace-get workspace-id))
+        ((and (lispm-agent-p agent) (lispm-agent-workspace agent))
+         (lispm-agent-workspace agent))))
+
+(defun lispm-merge-queue--subagent-action (agent tool input)
+  "Deny isolated subagents from merging directly into an outer origin.
+Subagents must return their workspace ID to their parent agent for review."
+  (when (and (lispm-agent-p agent)
+             (lispm-agent-parent agent)
+             (member (lispm-tool-name tool)
+                     '("workspace_enqueue_merge" "worktree_reconcile"))
+             (lispm-tool-outside-write-p agent tool input))
+    (cons 'deny
+          (format "%s runs in an isolated subagent workspace; return the workspace ID to parent session %s to review and merge."
+                  (lispm-agent-name agent)
+                  (lispm-agent-parent agent)))))
+
+(add-hook 'lispm-tool-action-functions #'lispm-merge-queue--subagent-action)
+
 (lispm-deftool workspace_enqueue_merge
     ((workspace_id string "Workspace ID (or omit to use your own attached workspace)."
                    :optional t)
@@ -285,14 +307,17 @@ gating target-ref advancement on a passing verification command."
   :class (lambda (_ws _target verify_command &rest _)
            (unless (and (stringp verify_command) (not (string-blank-p verify_command)))
              'write))
+  :targets (lambda (&optional workspace_id &rest _)
+             (if-let* ((ws (lispm-merge-queue--resolve-workspace
+                            lispm-current-agent workspace_id))
+                       (origin (lispm-workspace-origin ws)))
+                 (list origin)
+               t))
   :deferred t
   :async t
   :concurrency 'parallel
   (let* ((agent lispm-current-agent)
-         (ws (cond ((and workspace_id (not (string-empty-p workspace_id)))
-                    (lispm-workspace-get workspace_id))
-                   ((and (lispm-agent-p agent) (lispm-agent-workspace agent))
-                    (lispm-agent-workspace agent)))))
+         (ws (lispm-merge-queue--resolve-workspace agent workspace_id)))
     (if (null ws)
         (funcall done "No workspace specified or attached to this agent." t)
       (lispm-merge-queue-enqueue

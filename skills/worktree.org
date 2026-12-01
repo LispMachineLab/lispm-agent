@@ -208,6 +208,7 @@ without locking or altering your working tree."
   :class (lambda (_name _target _commit verify_command &rest _)
            (unless (and (stringp verify_command) (not (string-blank-p verify_command)))
              'write))
+  :targets (lambda (&rest _) (list (lispm-main-worktree (lispm-tools-root))))
   :async t
   :concurrency (lambda (name &rest _) (list 'resource (cons 'worktree name)))
   (let ((root (lispm-tools-root)))
