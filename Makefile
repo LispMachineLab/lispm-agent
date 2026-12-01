@@ -16,7 +16,7 @@ ELS = $(addprefix lisp/, \
       lispm-agents-claude.el lispm-agents-codex.el \
       lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
-      lispm-index.el lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
+      lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
       lispm-inbox.el lispm-journal.el lispm-session.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \

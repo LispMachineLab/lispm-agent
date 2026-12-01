@@ -449,12 +449,14 @@ the current task."
                          (pcase scope ("role" 'role) ("self" 'self) (_ 'project))))
 
 (lispm-deftool recall
-    ((query string "Words or concepts to look for; an empty string lists titles.")
+    ((query string "Keywords or `rg'/`grep -E' regex pattern (e.g. \"safe_div|unittest\"); an empty string lists titles.")
      (role string "Also read the role memory of another role instead of yours." :optional t)
-     (source string "Corpus to search: memory, episodes, sessions, or all."
+     (source string "Corpus to grep: memory, episodes, sessions, or all."
              :optional t :enum ("memory" "episodes" "sessions" "all")))
-  "Search long-term memory, rolled-up episodes, and archived session
-summaries using hybrid BM25 and optional vector ranking."
+  "Grep long-term memory (`memory.org'), rolled-up `episodes/*.org', and
+archived `sessions/*.org' (case-insensitive `rg'/`grep', no vectorization).
+Pass exact identifiers, keywords, or `|' alternation patterns rather than
+natural-language sentences."
   :permission memory
   :async t
   :concurrency 'parallel

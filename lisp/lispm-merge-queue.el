@@ -202,7 +202,8 @@ Invoke CALLBACK with `(EXIT OUTPUT TIMED-OUT-P SANDBOX-ERR)'."
 
 (cl-defun lispm-merge-queue-enqueue (workspace callback &key target-ref verify-command
                                                verify-timeout message commit-uncommitted
-                                               cleanup-on-merge max-retries sync-worktree)
+                                               cleanup-on-merge max-retries
+                                               (sync-worktree t))
   "Enqueue WORKSPACE for serialized verified merge reconciliation.
 CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 `conflict', `verify-failed', or `error')."
@@ -297,7 +298,7 @@ Subagents must return their workspace ID to their parent agent for review."
      (commit_uncommitted boolean "Auto-commit dirty files in the workspace first."
                          :optional t)
      (cleanup boolean "Remove the workspace after a clean merge." :optional t)
-     (sync_worktree boolean "Also update origin's checked-out working tree when clean."
+     (sync_worktree boolean "Update origin's checked-out working tree too (default true; pass false for ref-only)."
                     :optional t))
   "Enqueue an isolated workspace into the serialized merge queue, optionally
 gating target-ref advancement on a passing verification command."
@@ -313,7 +314,9 @@ gating target-ref advancement on a passing verification command."
   :async t
   :concurrency 'parallel
   (let* ((agent lispm-current-agent)
-         (ws (lispm-merge-queue--resolve-workspace agent workspace_id)))
+         (ws (lispm-merge-queue--resolve-workspace agent workspace_id))
+         (raw-sync (assq 'sync_worktree (plist-get lispm-current-call :input)))
+         (sync-p (if raw-sync sync_worktree t)))
     (if (null ws)
         (funcall done "No workspace specified or attached to this agent." t)
       (lispm-merge-queue-enqueue
@@ -327,7 +330,7 @@ gating target-ref advancement on a passing verification command."
        :verify-timeout verify_timeout
        :commit-uncommitted commit_uncommitted
        :cleanup-on-merge cleanup
-       :sync-worktree sync_worktree))))
+       :sync-worktree sync-p))))
 
 (provide 'lispm-merge-queue)
 ;;; lispm-merge-queue.el ends here
