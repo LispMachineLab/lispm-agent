@@ -206,9 +206,7 @@ Invoke CALLBACK with `(EXIT OUTPUT TIMED-OUT-P SANDBOX-ERR)'."
   "Enqueue WORKSPACE for serialized verified merge reconciliation.
 CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 `conflict', `verify-failed', or `error')."
-  (let ((ws (if (lispm-workspace-p workspace)
-                workspace
-              (lispm-workspace-get workspace))))
+  (let ((ws (lispm-workspace-resolve workspace)))
     (if (null ws)
         (funcall callback (list :status 'error :error "Workspace not found"))
       (let* ((key (lispm-merge-queue--key ws target-ref))
@@ -267,9 +265,9 @@ CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 ;;;; Tool
 
 (defun lispm-merge-queue--resolve-workspace (agent workspace-id)
-  "Resolve WORKSPACE-ID or AGENT's attached workspace."
-  (cond ((and workspace-id (not (string-empty-p workspace-id)))
-         (lispm-workspace-get workspace-id))
+  "Resolve WORKSPACE-ID (ID, name, branch, or path) or AGENT's workspace."
+  (cond ((and workspace-id (not (string-empty-p (string-trim workspace-id))))
+         (lispm-workspace-resolve workspace-id))
         ((and (lispm-agent-p agent) (lispm-agent-workspace agent))
          (lispm-agent-workspace agent))))
 
@@ -308,12 +306,10 @@ gating target-ref advancement on a passing verification command."
            (unless (and (stringp verify_command) (not (string-blank-p verify_command)))
              'write))
   :targets (lambda (&optional workspace_id &rest _)
-             (if-let* ((ws (lispm-merge-queue--resolve-workspace
-                            lispm-current-agent workspace_id))
-                       (origin (lispm-workspace-origin ws)))
-                 (list origin)
-               t))
-  :deferred t
+             (when-let* ((ws (lispm-merge-queue--resolve-workspace
+                              lispm-current-agent workspace_id))
+                         (origin (lispm-workspace-origin ws)))
+               (list origin)))
   :async t
   :concurrency 'parallel
   (let* ((agent lispm-current-agent)

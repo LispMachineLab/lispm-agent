@@ -66,7 +66,9 @@
     (paused continue :times 10 :then abort)
     (compaction-failed skip)
     (tool-error report)
-    (interrupted continue :then abort))
+    (loop-detected nudge :times 1 :then abort)
+    (interrupted continue :then abort)
+    (workspace-failed abort))
   "Condition handlers for unattended batch turns.")
 
 (defconst lispm-batch-provider-routes

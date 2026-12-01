@@ -189,7 +189,53 @@
                                            (instructions . "Steps")))))
             (should errp)
             (should (string-search (lispm-agent-id lead) txt)))
-        (lispm-forget-agent sub)))))
+        (lispm-forget-agent sub)))
+    ;; 4. Symlinked repo root + git-worktree resolve to identical project directory,
+    ;; `lispm-workspace-resolve' matches name/branch/path, and isolated subagents
+    ;; cannot prematurely mark tasks DONE before parent merge.
+    (when (executable-find "git")
+      (let* ((real-repo (lispm-test--git-repo (expand-file-name "real-repo/" tmp)))
+             (sym-repo (expand-file-name "sym-repo" tmp))
+             (created-ws nil))
+        (make-symbolic-link (directory-file-name real-repo) sym-repo)
+        ;; `lispm-journal--rel-path' never escapes via `../../' across symlinked roots!
+        (should (equal (lispm-journal--rel-path
+                        (expand-file-name "README.md" real-repo)
+                        (file-name-as-directory sym-repo))
+                       "README.md"))
+        (should (equal (lispm-journal--rel-path
+                        (expand-file-name "sub/new.el" sym-repo)
+                        real-repo)
+                       "sub/new.el"))
+        (lispm-workspace-create
+         (file-name-as-directory sym-repo)
+         (lambda (ws err)
+           (when err (error "ws err: %s" err))
+           (setq created-ws ws))
+         :kind 'git-worktree :name "feat-div")
+        (should (lispm-test--wait (lambda () created-ws) 5))
+        (should (equal (lispm-project-directory (file-name-as-directory sym-repo))
+                       (lispm-project-directory (lispm-workspace-path created-ws))))
+        (should (eq (lispm-workspace-resolve "feat-div") created-ws))
+        (should (eq (lispm-workspace-resolve (lispm-workspace-branch created-ws))
+                    created-ws))
+        (should (eq (lispm-workspace-resolve (lispm-workspace-path created-ws))
+                    created-ws))
+        (let* ((lead2 (lispm-defagent sym-lead :role 'skill-worker
+                        :root (file-name-as-directory sym-repo)))
+               (tid (lispm-tasks-add lead2 "Implement safe_div"))
+               (sub2 (lispm-make-agent (lispm-get-role 'skill-worker)
+                                       (lispm-workspace-path created-ws)
+                                       :name 'sub-iso)))
+          (lispm-workspace-attach sub2 created-ws)
+          (setf (lispm-agent-parent sub2) (lispm-agent-id lead2))
+          (unwind-protect
+              (progn
+                (lispm-tasks-claim sub2 tid 300)
+                (should-error (lispm-tasks-update sub2 tid "DONE" "Premature close")
+                              :type 'lispm-task-error)
+                (lispm-tasks-update sub2 tid nil "Ready for parent review"))
+            (lispm-forget-agent sub2)))))))
 
 (provide 'lispm-hpma-recall-test)
 ;;; lispm-hpma-recall-test.el ends here

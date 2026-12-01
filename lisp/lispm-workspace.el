@@ -184,6 +184,34 @@ NAME records the short worktree name."
     (or (gethash id lispm-workspace--registry)
         (lispm-workspace--load-file (lispm-workspace--store-file id)))))
 
+(defun lispm-workspace-resolve (designator)
+  "Resolve DESIGNATOR (workspace struct, ID, name, branch, or path) to a workspace."
+  (cond
+   ((lispm-workspace-p designator) designator)
+   ((and (stringp designator) (not (string-empty-p (string-trim designator))))
+    (let ((trimmed (string-trim designator)))
+      (or (lispm-workspace-get trimmed)
+          (progn
+            (lispm-workspace--load-all)
+            (let (hit)
+              (maphash
+               (lambda (_id ws)
+                 (when (and (null hit)
+                            (not (eq (lispm-workspace-kind ws) 'shared))
+                            (or (equal (plist-get (lispm-workspace-metadata ws) :name)
+                                       trimmed)
+                                (equal (lispm-workspace-branch ws) trimmed)
+                                (when-let* ((p (lispm-workspace-path ws)))
+                                  (equal (file-name-nondirectory
+                                          (directory-file-name p))
+                                         trimmed))))
+                   (setq hit ws)))
+               lispm-workspace--registry)
+              (or hit
+                  (when (or (file-name-absolute-p trimmed)
+                            (string-prefix-p "~" trimmed))
+                    (lispm-workspace-find-by-path trimmed))))))))))
+
 (defun lispm-workspace-find-by-path (root)
   "Return the registered workspace containing ROOT, or nil."
   (when (and (stringp root) (not (file-remote-p root)))
@@ -698,12 +726,14 @@ Removes WORKSPACE if it left no changes, then passes final text to CALLBACK."
           (state
            (funcall callback
                     (format "%s\n\nIts work is in the worktree %s, on the branch %s, made from %s.\n%s\
-Take it from there (the worktree skill says how); worktree_remove %s removes it."
+Take it from there (workspace_id: %s; `workspace_enqueue_merge` or the worktree skill); worktree_remove %s removes it."
                             reply-text
                             (abbreviate-file-name path)
                             (or branch "(detached)")
                             (substring base 0 (min 7 (length base)))
-                            state name)))
+                            state
+                            (lispm-workspace-id ws)
+                            name)))
           (t
            (lispm-workspace-remove
             ws

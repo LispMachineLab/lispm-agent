@@ -230,6 +230,14 @@ TO-CHANGE is passed to `lispm-memory-visit'."
          (caller (and (lispm-principal-p agent)
                       (symbol-name (lispm-principal-name agent))))
          (unblocked nil))
+    (when (and (lispm-agent-p agent)
+               (lispm-agent-parent agent)
+               (lispm-agent-workspace agent)
+               (not (eq (lispm-workspace-kind (lispm-agent-workspace agent)) 'shared))
+               (member state '("DONE" "CANCELLED")))
+      (signal 'lispm-task-error
+              (list (format "Isolated subagent %s cannot mark task %s %s before merge; omit state to append a note so parent session %s marks it DONE after merging"
+                            caller id state (lispm-agent-parent agent)))))
     (when (and caller
                (lispm-task-lease-active-p existing (float-time))
                (not (equal (plist-get existing :owner) caller)))

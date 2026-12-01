@@ -873,8 +873,12 @@ the names in them are names on its machine."
   "Directory of the sessions, tasks and memory of the project at ROOT.
 Created on demand, under `lispm-directory', not in the project.  A
 linked git worktree has its main worktree's."
-  (let ((dir (expand-file-name (concat "projects/" (lispm--slug (lispm-main-worktree root)) "/")
-                               lispm-directory)))
+  (let* ((main (lispm-main-worktree root))
+         (canon (if (file-remote-p main)
+                    main
+                  (file-name-as-directory (file-truename main))))
+         (dir (expand-file-name (concat "projects/" (lispm--slug canon) "/")
+                                lispm-directory)))
     (make-directory dir t)
     dir))
 

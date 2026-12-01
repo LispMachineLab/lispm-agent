@@ -393,15 +393,13 @@ the shared root."
     (let* ((exp-top (file-name-as-directory (expand-file-name top)))
            (true-top (file-name-as-directory (file-truename exp-top)))
            (exp-file (expand-file-name file exp-top))
-           (parent (file-name-directory exp-file))
-           (true-file (if (and parent (file-exists-p parent))
-                          (expand-file-name (file-name-nondirectory exp-file)
-                                            (file-truename parent))
-                        exp-file)))
+           (true-file (file-truename exp-file)))
       (cond
-       ((file-in-directory-p exp-file exp-top)
+       ((and (string-prefix-p exp-top exp-file)
+             (not (equal exp-file exp-top)))
         (file-relative-name exp-file exp-top))
-       ((file-in-directory-p true-file true-top)
+       ((and (string-prefix-p true-top true-file)
+             (not (equal true-file true-top)))
         (file-relative-name true-file true-top))))))
 
 (defun lispm-journal-record-touch (agent file)
@@ -729,16 +727,16 @@ work tree never contaminate each other's file lists."
 
 (defun lispm-journal-text-before (record file)
   "The text FILE had as RECORD's turn began, or nil if it did not exist."
-  (lispm-journal--git (plist-get record :dir) (plist-get record :top)
-                      "cat-file" "blob"
-                      (concat (plist-get record :commit) "^:"
-                              (file-relative-name file (plist-get record :top)))))
+  (when-let* ((rel (lispm-journal--rel-path file (plist-get record :top))))
+    (lispm-journal--git (plist-get record :dir) (plist-get record :top)
+                        "cat-file" "blob"
+                        (concat (plist-get record :commit) "^:" rel))))
 
 (defun lispm-journal-diff (record)
   "The diff of what RECORD's turn changed, restricted to attributed files."
   (let* ((top (plist-get record :top))
-         (rels (mapcar (lambda (entry) (file-relative-name (cdr entry) top))
-                       (lispm-journal-changes record))))
+         (rels (delq nil (mapcar (lambda (entry) (lispm-journal--rel-path (cdr entry) top))
+                                 (lispm-journal-changes record)))))
     (if (null rels)
         ""
       (or (apply #'lispm-journal--git
@@ -808,7 +806,8 @@ Signal `lispm-revert-conflict' if post-turn changes conflict."
   (let* ((dir (plist-get record :dir))
          (top (plist-get record :top))
          (commit (plist-get record :commit))
-         (rel (file-relative-name file top))
+         (rel (or (lispm-journal--rel-path file top)
+                  (file-relative-name file top)))
          (before (unless (equal status "A")
                    (lispm-journal--blob-bytes dir top (concat commit "^:" rel))))
          (after (unless (equal status "D")
