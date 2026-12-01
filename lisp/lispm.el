@@ -108,6 +108,7 @@
 (require 'lispm-blackboard)
 (require 'lispm-inbox)
 (require 'lispm-journal)
+(require 'lispm-monitor)
 (require 'lispm-runtime)
 (require 'lispm-control-plane)
 (require 'lispm-lisp)

@@ -18,6 +18,7 @@ ELS = $(addprefix lisp/, \
       lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
       lispm-inbox.el lispm-journal.el lispm-session.el lispm-turns.el lispm-conditions.el \
+      lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
       lispm-title.el lispm-episodes.el lispm-emacs.el \
@@ -65,7 +66,7 @@ test: deps
 	  -l test/lispm-mcp-lifecycle-test.el -l test/lispm-security-test.el \
 	  -l test/lispm-correctness-test.el -l test/lispm-basis-test.el -l test/lispm-unify-test.el \
 	  -l test/lispm-layers-test.el -l test/lispm-concurrency-test.el -l test/lispm-persistence-test.el -l test/lispm-office-test.el \
-	  -l test/lispm-workspace-test.el -l test/lispm-hpma-journal-test.el -l test/lispm-hpma-blackboard-test.el -l test/lispm-control-plane-test.el \
+	  -l test/lispm-workspace-test.el -l test/lispm-hpma-journal-test.el -l test/lispm-hpma-blackboard-test.el -l test/lispm-hpma-monitor-test.el -l test/lispm-control-plane-test.el \
 	  -l test/lispm-agents-actions-test.el \
 	  -l test/lispm-usability-audit-test.el \
 	  -f ert-run-tests-batch-and-exit

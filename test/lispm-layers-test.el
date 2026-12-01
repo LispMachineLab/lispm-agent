@@ -40,7 +40,8 @@
                   (lispm-task-cycle-error . lispm-task-error)
                   (lispm-task-claim-error . lispm-task-error)
                   (lispm-blackboard-error . lispm-error)
-                  (lispm-blackboard-cas-error . lispm-blackboard-error)))
+                  (lispm-blackboard-cas-error . lispm-blackboard-error)
+                  (lispm-monitor-error . lispm-error)))
     (should (memq (cdr pair) (get (car pair) 'error-conditions))))
   ;; `lispm-tool-argument-error' is caught by both `lispm-tool-error' and `lispm-error'.
   (should (eq 'caught

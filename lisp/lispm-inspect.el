@@ -262,7 +262,10 @@ LINES are strings, whose objects are presented."
                                                       (lispm-agent-loaded-tools agent) ", ")))
                  (and (lispm-agent-triggers agent)
                       (lispm-inspect--line (lispm-tr "triggers")
-                                           (mapconcat (lambda (tr) (plist-get tr :name))
+                                           (mapconcat (lambda (tr)
+                                                        (if (plist-get tr :stalled)
+                                                            (format "%s [paused]" (plist-get tr :name))
+                                                          (plist-get tr :name)))
                                                       (lispm-agent-triggers agent) ", ")))))))))
 
 (defun lispm-inspect-copy-data (data)

@@ -466,6 +466,8 @@ When non-nil and returning non-nil, AGENT's multi-step turn executes inside
       (funcall lispm-runtime-signal-function agent 'workspace-failed
                (format "Isolated workspace unavailable: %s" ws-err))
       t))
+   ((run-hook-with-args-until-success 'lispm-request-gate-functions agent)
+    t)
    ((>= (lispm-agent-steps agent) lispm-max-steps)
     (funcall lispm-runtime-signal-function agent 'step-limit
              (format "Stopped after %d model requests (`lispm-max-steps')." lispm-max-steps)))
@@ -712,8 +714,7 @@ if the response ended abnormally.  Return (STATE ACTION MESSAGE), or
   "Handle the complete response MESSAGE for AGENT."
   (when (eq (lispm-agent-state agent) 'requesting)
     (setf (lispm-agent-process agent) nil)
-    (lispm--add-usage agent (alist-get 'usage message))
-    (lispm--note-context agent (alist-get 'usage message))
+    (lispm-turns-record-usage agent (alist-get 'usage message))
     (with-demoted-errors "LispM: %S"
       (run-hook-with-args 'lispm-response-functions agent message))
     (lispm-turns-live-delete agent)
