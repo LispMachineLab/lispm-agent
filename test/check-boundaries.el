@@ -34,12 +34,11 @@
           "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"))
     (2 . ("lispm-tool-core" "lispm-tool-permissions" "lispm-tool-search"
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
-          "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-tasks"
-          "lispm-memory" "lispm-blackboard"
+          "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-memory"
           "lispm-inbox" "lispm-journal" "lispm-session" "lispm-turns"
           "lispm-conditions" "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-lisp-check" "lispm-lisp" "lispm-lisp-macros"
-          "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
+          "lispm-collab" "lispm-mcp"))
     (3 . ("lispm-title" "lispm-episodes" "lispm-emacs" "lispm-develop-core"
           "lispm-develop" "lispm-skills-core" "lispm-skills" "lispm-characters"
           "lispm-character-rag" "lispm-character-comfyui" "lispm-agents-bridge"
