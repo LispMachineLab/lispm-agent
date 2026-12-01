@@ -321,8 +321,6 @@ line of the tool's description."
       (`(,(or 'with-eval-after-load 'when 'unless) ,_ . ,body)
        (mapcan #'lispm-skills--tool-forms body)))))
 
-(defalias 'lispm-skills-tool-forms #'lispm-skills--tool-forms)
-
 (defun lispm-skills-index (skill)
   "What a search finds SKILL by, read from its file, its code not evaluated.
 A plist: :headings, the titles of its headings, and :tools, the tools

@@ -125,7 +125,6 @@
 (require 'lispm-emacs)
 (require 'lispm-develop)
 (require 'lispm-skills)
-(require 'lispm-skill-distill)
 (require 'lispm-inspect)
 (require 'lispm-agents-roster)
 (require 'lispm-agents-actions)
