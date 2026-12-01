@@ -94,17 +94,31 @@ Returns nil for a remote ROOT so TRAMP keeps the in-memory journal only."
         (when (zerop (call-process "git" nil nil nil "init" "-q" "--bare" dir))
           dir)))))
 
+(defvar lispm-journal--init-waiters (make-hash-table :test #'equal)
+  "Map from journal DIR currently initializing to pending CALLBACK list.")
+
 (defun lispm-journal--ensure-directory-async (root callback &optional workspace)
   "Ensure the journal repository for ROOT and WORKSPACE exists without blocking.
 Calls CALLBACK with the repository directory or nil on failure."
   (let ((dir (lispm-journal--directory-path root workspace)))
-    (if (file-exists-p (expand-file-name "HEAD" dir))
-        (funcall callback dir)
+    (cond
+     ((file-exists-p (expand-file-name "HEAD" dir))
+      (funcall callback dir))
+     ((gethash dir lispm-journal--init-waiters)
+      (puthash dir (append (gethash dir lispm-journal--init-waiters)
+                           (list callback))
+               lispm-journal--init-waiters))
+     (t
+      (puthash dir (list callback) lispm-journal--init-waiters)
       (make-directory dir t)
       (let ((process-environment (lispm-git-environment)))
         (lispm-exec "git" (list "init" "-q" "--bare" dir)
                     (lambda (exit _out _err)
-                      (funcall callback (and (eql exit 0) dir))))))))
+                      (let ((waiters (gethash dir lispm-journal--init-waiters))
+                            (res (and (eql exit 0) dir)))
+                        (remhash dir lispm-journal--init-waiters)
+                        (dolist (cb waiters)
+                          (funcall cb res))))))))))
 
 (defun lispm-journal--environment (dir top)
   "The environment of git commands on the journal DIR whose work tree is TOP."

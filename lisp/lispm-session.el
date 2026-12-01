@@ -476,7 +476,12 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
         (setq default-directory new-root)
         (lispm--set-keyword "root" (abbreviate-file-name new-root))
         (lispm--set-keyword "workspace" (lispm-workspace-id workspace))
-        (when (zerop (lispm-agent-turn agent))
+        (when (save-excursion
+                (save-restriction
+                  (widen)
+                  (goto-char (point-min))
+                  (not (re-search-forward
+                        (lispm-transcript-heading-regexp 'assistant) nil t))))
           (save-excursion
             (save-restriction
               (widen)

@@ -93,6 +93,7 @@ BODY can use `project', a scratch directory for agents to work in."
   (declare (indent 0))
   `(let* ((tmp (file-name-as-directory (make-temp-file "lispm-test-" t)))
           (lispm-directory (expand-file-name "home/" tmp))
+          (lispm-workspace-directory (expand-file-name "workspaces/" tmp))
           (lispm-agents-state-file (expand-file-name "agent-sessions.eld" tmp))
           (lispm-agents-opened-times nil)
           (lispm-agents--archived 'unloaded)

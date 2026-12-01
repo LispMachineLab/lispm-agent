@@ -245,6 +245,14 @@
           ;; Main checkout is completely untouched; isolated worktree has the edit.
           (should (equal (lispm-test--file main "app.el") ";; base\n"))
           (should (equal (lispm-test--file (lispm-agent-root iso) "app.el") ";; isolated edit\n"))
+          ;; System prompt root path was updated during lazy Turn-1 workspace provisioning.
+          (with-current-buffer (lispm-agent-buffer iso)
+            (save-excursion
+              (goto-char (point-min))
+              (should (search-forward
+                       (concat "- Your root directory is "
+                               (abbreviate-file-name (lispm-agent-root iso)) ".")
+                       nil t))))
           ;; Project directory still maps back to `main'.
           (should (equal (lispm-project-directory (lispm-agent-root iso))
                          (lispm-project-directory main)))
