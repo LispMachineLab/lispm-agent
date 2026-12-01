@@ -458,7 +458,14 @@ archived `sessions/*.org' using case-insensitive pattern matching (no
 vectorization).  Pass exact identifiers, keywords, or `|' alternation
 patterns rather than full sentences."
   :permission memory
-  (lispm-memory-recall lispm-current-agent query role source))
+  :async t
+  :concurrency 'parallel
+  (condition-case err
+      (lispm-memory-recall-sliced
+       lispm-current-agent query
+       (lambda (text) (funcall done text nil))
+       role source)
+    (error (funcall done (error-message-string err) t))))
 
 (lispm-deftool forget
     ((title string "Exact title of the memory to delete."))

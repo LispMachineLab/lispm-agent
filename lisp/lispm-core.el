@@ -901,9 +901,10 @@ which work in no project."
 The system's for an agent of the whole system, the character's for a
 character's own conversation (see `lispm-character-home-p'), else its
 project's."
-  (cond ((lispm-agent-system agent) (lispm-system-directory))
-        ((lispm-character-home-p agent) (lispm-character-directory (lispm-agent-character agent)))
-        (t (lispm-project-directory (lispm-agent-root agent)))))
+  (cond ((and (lispm-agent-p agent) (lispm-agent-system agent)) (lispm-system-directory))
+        ((and (lispm-agent-p agent) (lispm-character-home-p agent))
+         (lispm-character-directory (lispm-agent-character agent)))
+        (t (lispm-project-directory (lispm-principal-root agent)))))
 
 (defconst lispm-policy-actions '(deny ask auto)
   "Policy actions, from the strictest to the most permissive.")

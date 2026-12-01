@@ -1,21 +1,23 @@
-;;; lispm-hpma-recall-test.el --- Tests for grep-based multi-source recall and HPMA usability (#220)  -*- lexical-binding: t; -*-
+;;; lispm-hpma-recall-test.el --- Tests for native multi-source recall and HPMA usability (#220)  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Ryan.K
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 
-;; ERT tests verifying HPMA Phase 4 (#220) pure `rg'/`grep' recall (zero
-;; vectorization) and multi-agent integration invariants:
-;;   1. Real `rg'/`grep' execution over `episodes/*.org' and archived
-;;      `sessions/*.org' (fixed-string words, `|' regex alternation, CJK,
-;;      malformed-regex fallback, `* System' section exclusion, and active
-;;      live-session exclusion).
+;; ERT tests verifying HPMA Phase 4 (#220) pure Emacs-native multi-source
+;; `recall' (zero vectorization, zero external subprocesses) and multi-agent
+;; integration invariants:
+;;   1. Native buffer search over `episodes/*.org' and archived `sessions/*.org'
+;;      (multi-word `regexp-opt', `|' ERE alternation via `lispm-tools-emacs-regexp',
+;;      CJK, malformed-regex fallback, `* System' / `* Condition' / `:ignore:' /
+;;      `:PROPERTIES:' / `**' tool-result & thinking exclusion, and live-session
+;;      exclusion).
 ;;   2. Multi-source `recall' (`memory', `episodes', `sessions', `all') with
 ;;      zero disk writes on `memory.org'.
-;;   3. System-agent `system/sessions/' grep, subagent `write_skill' guard,
-;;      symlinked repository canonicalization, workspace name/branch/path
-;;      resolution, and isolated subagent premature `DONE' prevention.
+;;   3. System-agent `system/sessions/' recall, subagent `write_skill' guard,
+;;      symlinked repository & partitioned-git canonicalization, project-scoped
+;;      `lispm-workspace-resolve', and isolated subagent premature `DONE' guard.
 
 ;;; Code:
 
@@ -24,14 +26,14 @@
 (require 'lispm)
 (require 'lispm-test)
 
-;;;; 1. Multi-source `rg'/`grep' recall (`memory', `episodes', `sessions', `all')
+;;;; 1. Native multi-source `recall' (`memory', `episodes', `sessions', `all')
 
-(ert-deftest lispm-hpma-recall-test-multisource-grep-recall ()
-  "`recall' greps `memory', `episodes', and archived `sessions' without touching disk."
+(ert-deftest lispm-hpma-recall-test-multisource-native-recall ()
+  "`recall' searches `memory', `episodes', and archived `sessions' natively."
   (lispm-test-env
     (let* ((agent (lispm-defagent archivist :root project))
            (proj-dir (lispm-project-directory project))
-           (ep-dir (expand-file-name "episodes/" proj-dir))
+           (ep-dir (lispm-episodes-directory agent))
            (sess-dir (expand-file-name "sessions/" proj-dir))
            (archived (expand-file-name "20261001-120000-aaaa.org" sess-dir))
            (live-buf (lispm-session-buffer agent))
@@ -42,6 +44,7 @@
       (with-temp-file (expand-file-name "2026-10-15.org" ep-dir)
         (insert "#+title: Episodes of 2026-10-15\n"
                 "* 14:20 archivist\n"
+                ":PROPERTIES:\n:AGENT: archivist_prop_noise\n:END:\n"
                 "Diagnosed Redis lease renewal jitter under 50ms timeout.\n"))
       (with-temp-file (expand-file-name "2026-W41.org" ep-dir)
         (insert "#+title: Week 2026-W41\n"
@@ -54,11 +57,18 @@
                 "Frozen system boilerplate sentinel_only_in_system_prompt.\n"
                 "* Summary\n"
                 "Fixed WebSocket backpressure frame fragmentation bug.\n"
+                "* User :ignore:\n"
+                "ignored_draft_note_sentinel\n"
                 "* User\n"
                 "How did we tune keepalive?\n"
                 "* Assistant\n"
-                "Set SO_KEEPALIVE idle to 30s.\n"))
-      ;; Write a unique token into the LIVE active session file and verify it does NOT leak!
+                ",* Escaped heading: set SO_KEEPALIVE idle to 30s.\n"
+                "** Thinking: internal thought\n"
+                "#+begin_src json\n{\"thought\":\"raw_thinking_blob_sentinel\"}\n#+end_src\n"
+                "** DONE read_file  calc.py\n"
+                ":PROPERTIES:\n:TOOL_ID: call_1\n:END:\n"
+                "*** Result\n"
+                "#+begin_example\nraw_tool_result_dump_sentinel\n#+end_example\n"))
       (when (and live-file (buffer-live-p live-buf))
         (with-current-buffer live-buf
           (let ((inhibit-read-only t))
@@ -68,26 +78,32 @@
               (save-buffer)))))
       (let* ((mem-file (lispm-memory-file agent))
              (before-sha (lispm-file-sha256 mem-file)))
-        ;; 1. Explicit `episodes' grep (multi-word + CJK).
+        ;; 1. Explicit `episodes' search (multi-word + CJK + skips `:PROPERTIES:').
         (should (string-match-p
-                 "\\[Episode 2026-10-15\\]\\(?:.\\|\n\\)*Redis lease"
+                 "\\[Episode 2026-10-15\\] 14:20 archivist\nDiagnosed Redis lease"
                  (lispm-memory-recall agent "Redis renewal" nil "episodes")))
+        (should (equal (lispm-memory-recall agent "archivist_prop_noise" nil "episodes")
+                       "Nothing matches in the selected archive."))
         (should (string-match-p
-                 "\\[Episode 2026-W41\\]\\(?:.\\|\n\\)*分布式账本"
+                 "\\[Episode 2026-W41\\] Summary\n完成了分布式账本"
                  (lispm-memory-recall agent "分布式账本" nil "episodes")))
-        ;; 2. Explicit `sessions' grep finds both `* Summary' and archived dialogue,
-        ;;    while excluding `* System' boilerplate and active live session!
+        ;; 2. Explicit `sessions' search distinguishes `* Summary' vs `* Assistant',
+        ;;    unescapes `,*', and excludes `* System', `:ignore:', `** Thinking',
+        ;;    `*** Result' dumps, and active live sessions!
         (should (string-match-p
-                 "\\[Session summary 20261001-120000-aaaa\\]\\(?:.\\|\n\\)*backpressure"
+                 "\\[Session summary 20261001-120000-aaaa\\]\nFixed WebSocket backpressure"
                  (lispm-memory-recall agent "WebSocket fragmentation" nil "sessions")))
         (should (string-match-p
-                 "SO_KEEPALIVE"
+                 "\\[Session 20261001-120000-aaaa\\] Assistant\n\\* Escaped heading: set SO_KEEPALIVE"
                  (lispm-memory-recall agent "SO_KEEPALIVE" nil "sessions")))
-        (should (equal (lispm-memory-recall agent "sentinel_only_in_system_prompt" nil "sessions")
-                       "Nothing matches in the selected archive."))
-        (should (equal (lispm-memory-recall agent "dirty_live_session_secret_token" nil "sessions")
-                       "Nothing matches in the selected archive."))
-        ;; 3. Regex alternation (`foo|bar') and malformed regex (`arr[0') fallback.
+        (dolist (noise '("sentinel_only_in_system_prompt"
+                         "ignored_draft_note_sentinel"
+                         "raw_thinking_blob_sentinel"
+                         "raw_tool_result_dump_sentinel"
+                         "dirty_live_session_secret_token"))
+          (should (equal (lispm-memory-recall agent noise nil "sessions")
+                         "Nothing matches in the selected archive.")))
+        ;; 3. Regex alternation (`foo|bar') and malformed regex (`unclosed[bracket') fallback.
         (let ((rx-res (car (lispm-test--call
                             agent "recall"
                             '((query . "byte-compile|Redis|backpressure")
@@ -105,10 +121,10 @@
         ;; 5. Zero disk writes on `memory.org'.
         (should (equal (lispm-file-sha256 mem-file) before-sha))))))
 
-;;;; 2. System-agent session search, subagent skill guard, and symlink/workspace invariants
+;;;; 2. System-agent recall, subagent guards, symlink canonicalization & origin-scoped workspaces
 
 (ert-deftest lispm-hpma-recall-test-system-sessions-guards-and-symlinks ()
-  "System agent searches `system/sessions/'; subagent & symlink invariants hold."
+  "System agent recalls `system/sessions/'; symlink & multi-project workspace invariants hold."
   (lispm-test-env
     ;; 1. System agent resolves `system/sessions/' without creating a bogus project slug.
     (let* ((sys (lispm-system-agent))
@@ -121,7 +137,18 @@
                (car (lispm-test--call sys "recall"
                                       '((query . "launchd|keepalive")
                                         (source . "sessions")))))))
-    ;; 2. Subagents are denied direct `write_skill' and directed to their parent agent.
+    ;; 2. Symlinked `lispm-directory' resolves partitioned git root accurately.
+    (let* ((real-home (expand-file-name "real-home/" tmp))
+           (sym-home (expand-file-name "sym-home" tmp))
+           (proj-mem (expand-file-name "projects/demo/memory.org" real-home)))
+      (make-directory (file-name-directory proj-mem) t)
+      (with-temp-file proj-mem (insert "#+title: Demo\n"))
+      (make-symbolic-link (directory-file-name real-home) sym-home)
+      (let ((lispm-directory (file-name-as-directory sym-home))
+            (lispm-git-scope 'partitioned))
+        (should (file-equal-p (lispm-git--repo-root nil (list proj-mem))
+                              (expand-file-name "projects/demo/" sym-home)))))
+    ;; 3. Subagents are denied direct `write_skill' and directed to their parent agent.
     (lispm-defrole skill-worker :description "Worker" :tools '(write_skill))
     (let* ((lead (lispm-defagent skill-lead :role 'skill-worker :root project))
            (sub (lispm-make-agent (lispm-get-role 'skill-worker) project :name 'sub-sk)))
@@ -136,13 +163,14 @@
             (should errp)
             (should (string-search (lispm-agent-id lead) txt)))
         (lispm-forget-agent sub)))
-    ;; 3. Symlinked repo root + git-worktree resolve to identical project directory,
-    ;; `lispm-journal--rel-path' never escapes via `../../', `lispm-workspace-resolve'
-    ;; matches name/branch/path, and isolated subagents cannot prematurely close tasks.
+    ;; 4. Symlinked repo root + multi-project origin-scoped `lispm-workspace-resolve' +
+    ;;    isolated subagent premature `DONE' prevention.
     (when (executable-find "git")
       (let* ((real-repo (lispm-test--git-repo (expand-file-name "real-repo/" tmp)))
+             (other-repo (lispm-test--git-repo (expand-file-name "other-repo/" tmp)))
              (sym-repo (expand-file-name "sym-repo" tmp))
-             (created-ws nil))
+             (created-ws nil)
+             (other-ws nil))
         (make-symbolic-link (directory-file-name real-repo) sym-repo)
         (should (equal (lispm-journal--rel-path
                         (expand-file-name "README.md" real-repo)
@@ -152,18 +180,21 @@
                         (expand-file-name "sub/new.el" sym-repo)
                         real-repo)
                        "sub/new.el"))
+        ;; Create identically named worktrees `"feat-div"' in two distinct projects!
         (lispm-workspace-create
          (file-name-as-directory sym-repo)
-         (lambda (ws err)
-           (when err (error "ws err: %s" err))
-           (setq created-ws ws))
+         (lambda (ws err) (when err (error "ws err: %s" err)) (setq created-ws ws))
          :kind 'git-worktree :name "feat-div")
-        (should (lispm-test--wait (lambda () created-ws) 5))
+        (lispm-workspace-create
+         other-repo
+         (lambda (ws err) (when err (error "ws err: %s" err)) (setq other-ws ws))
+         :kind 'git-worktree :name "feat-div")
+        (should (lispm-test--wait (lambda () (and created-ws other-ws)) 5))
         (should (equal (lispm-project-directory (file-name-as-directory sym-repo))
                        (lispm-project-directory (lispm-workspace-path created-ws))))
-        (should (eq (lispm-workspace-resolve "feat-div") created-ws))
-        (should (eq (lispm-workspace-resolve (lispm-workspace-branch created-ws))
-                    created-ws))
+        ;; Origin scoping disambiguates identical short names across open projects!
+        (should (eq (lispm-workspace-resolve "feat-div" sym-repo) created-ws))
+        (should (eq (lispm-workspace-resolve "feat-div" other-repo) other-ws))
         (should (eq (lispm-workspace-resolve (lispm-workspace-path created-ws))
                     created-ws))
         (let* ((lead2 (lispm-defagent sym-lead :role 'skill-worker

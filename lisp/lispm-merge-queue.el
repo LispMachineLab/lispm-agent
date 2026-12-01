@@ -268,7 +268,9 @@ CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 (defun lispm-merge-queue--resolve-workspace (agent workspace-id)
   "Resolve WORKSPACE-ID (ID, name, branch, or path) or AGENT's workspace."
   (cond ((and workspace-id (not (string-empty-p (string-trim workspace-id))))
-         (lispm-workspace-resolve workspace-id))
+         (lispm-workspace-resolve workspace-id
+                                  (and (lispm-principal-p agent)
+                                       (lispm-principal-root agent))))
         ((and (lispm-agent-p agent) (lispm-agent-workspace agent))
          (lispm-agent-workspace agent))))
 

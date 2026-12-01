@@ -184,20 +184,38 @@ NAME records the short worktree name."
     (or (gethash id lispm-workspace--registry)
         (lispm-workspace--load-file (lispm-workspace--store-file id)))))
 
-(defun lispm-workspace-resolve (designator)
-  "Resolve DESIGNATOR (workspace struct, ID, name, branch, or path) to a workspace."
+(defun lispm-workspace--canon-origin (root)
+  "Return canonical main-worktree directory for ROOT, or nil."
+  (when (and (stringp root) (not (string-empty-p root)))
+    (let ((main (lispm-main-worktree root)))
+      (if (file-remote-p main)
+          (file-name-as-directory main)
+        (lispm-workspace--canon-dir main)))))
+
+(defun lispm-workspace-resolve (designator &optional origin)
+  "Resolve DESIGNATOR (struct, ID, name, branch, or path) to a workspace.
+When ORIGIN is non-nil, short name/branch matches must belong to ORIGIN's
+project, preferring the most recently created workspace."
   (cond
    ((lispm-workspace-p designator) designator)
    ((and (stringp designator) (not (string-empty-p (string-trim designator))))
     (let ((trimmed (string-trim designator)))
       (or (lispm-workspace-get trimmed)
+          (when (or (file-name-absolute-p trimmed)
+                    (string-prefix-p "~" trimmed))
+            (lispm-workspace-find-by-path trimmed))
           (progn
             (lispm-workspace--load-all)
-            (let (hit)
+            (let ((want-origin (lispm-workspace--canon-origin origin))
+                  best
+                  (best-ts -1.0))
               (maphash
                (lambda (_id ws)
-                 (when (and (null hit)
-                            (not (eq (lispm-workspace-kind ws) 'shared))
+                 (when (and (not (eq (lispm-workspace-kind ws) 'shared))
+                            (or (null want-origin)
+                                (equal (lispm-workspace--canon-origin
+                                        (lispm-workspace-origin ws))
+                                       want-origin))
                             (or (equal (plist-get (lispm-workspace-metadata ws) :name)
                                        trimmed)
                                 (equal (lispm-workspace-branch ws) trimmed)
@@ -205,12 +223,13 @@ NAME records the short worktree name."
                                   (equal (file-name-nondirectory
                                           (directory-file-name p))
                                          trimmed))))
-                   (setq hit ws)))
+                   (let ((ts (or (plist-get (lispm-workspace-metadata ws) :created-at)
+                                 0.0)))
+                     (when (>= ts best-ts)
+                       (setq best ws
+                             best-ts ts)))))
                lispm-workspace--registry)
-              (or hit
-                  (when (or (file-name-absolute-p trimmed)
-                            (string-prefix-p "~" trimmed))
-                    (lispm-workspace-find-by-path trimmed))))))))))
+              best)))))))
 
 (defun lispm-workspace-find-by-path (root)
   "Return the registered workspace containing ROOT, or nil."
@@ -729,15 +748,22 @@ Removes WORKSPACE if it left no changes, then passes final text to CALLBACK."
           (err (funcall callback (concat reply-text "\n\n" err)))
           (state
            (funcall callback
-                    (format "%s\n\nIts work is in the worktree %s, on the branch %s, made from %s.\n%s\
+                    (if (eq (lispm-workspace-kind ws) 'cow-clone)
+                        (format "%s\n\nIts work is in the isolated workspace %s.\n%s\
+Take it from there (workspace_id: %s; `workspace_enqueue_merge` reconciles it)."
+                                reply-text
+                                (abbreviate-file-name path)
+                                state
+                                (lispm-workspace-id ws))
+                      (format "%s\n\nIts work is in the worktree %s, on the branch %s, made from %s.\n%s\
 Take it from there (workspace_id: %s; `workspace_enqueue_merge` or the worktree skill); worktree_remove %s removes it."
-                            reply-text
-                            (abbreviate-file-name path)
-                            (or branch "(detached)")
-                            (substring base 0 (min 7 (length base)))
-                            state
-                            (lispm-workspace-id ws)
-                            name)))
+                              reply-text
+                              (abbreviate-file-name path)
+                              (or branch "(detached)")
+                              (substring base 0 (min 7 (length base)))
+                              state
+                              (lispm-workspace-id ws)
+                              name))))
           (t
            (lispm-workspace-remove
             ws

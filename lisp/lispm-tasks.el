@@ -60,9 +60,9 @@ TO-CHANGE is passed to `lispm-memory-visit'."
   (lispm-memory-visit
    (lispm-tasks-file agent)
    (format "#+title: Tasks of %s\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"
-           (if (lispm-agent-system agent)
+           (if (and (lispm-agent-p agent) (lispm-agent-system agent))
                "the system"
-             (abbreviate-file-name (lispm-agent-root agent))))
+             (abbreviate-file-name (lispm-principal-root agent))))
    to-change))
 
 (defalias 'lispm-tasks--buffer #'lispm-tasks-buffer)
