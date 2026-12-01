@@ -119,9 +119,11 @@
 (cl-defun lispm-blackboard-write (agent topic content &key (mode 'replace)
                                         expected-revision tags scope)
   "Write CONTENT under TOPIC on AGENT's blackboard in SCOPE.
-MODE is `replace' or `append'.  When EXPECTED-REVISION is an integer,
-require the current topic revision (0 when absent) to equal it, else
-signal `lispm-blackboard-cas-error'.  Return the new revision integer."
+MODE is `replace' or `append'.  Replacing an existing topic requires
+EXPECTED-REVISION to be an integer matching the current revision;
+creating a new topic (revision 0) or appending may omit EXPECTED-REVISION
+or pass an integer to enforce CAS.  Signal `lispm-blackboard-cas-error'
+on missing or mismatched revision.  Return the new revision integer."
   (let* ((resolved (lispm-blackboard--scope agent scope))
          (clean-topic (lispm-oneline (string-trim topic) 120))
          (author (symbol-name (lispm-principal-name agent)))
@@ -145,6 +147,10 @@ signal `lispm-blackboard-cas-error'.  Return the new revision integer."
                                (string-equal-ignore-case (plist-get e :title) clean-topic))
                              (lispm-memory-entries buffer)))
                   (cur-rev (if existing (max 1 (or (plist-get existing :revision) 1)) 0)))
+             (when (and existing (eq mode 'replace) (not (integerp expected-revision)))
+               (signal 'lispm-blackboard-cas-error
+                       (list (format "Replacing existing blackboard topic \"%s\" (at revision %d) requires `expected_revision'; read it first or use mode \"append\""
+                                     clean-topic cur-rev))))
              (when (and (integerp expected-revision) (/= expected-revision cur-rev))
                (signal 'lispm-blackboard-cas-error
                        (list (format "Blackboard topic \"%s\" is at revision %d, expected %d"
@@ -213,7 +219,7 @@ publish architectural decisions, interface contracts, and status updates."
      (content string "Content to publish or append.")
      (mode string "Whether to replace the topic body or append a timestamped note."
            :optional t :enum ("replace" "append"))
-     (expected_revision integer "Optional optimistic CAS revision (0 if creating new topic)."
+     (expected_revision integer "Optimistic CAS revision (required when replacing an existing topic; 0 or omit for new topics; optional in append mode)."
                         :optional t)
      (tags array "Optional topic tags." :optional t :items ((type . "string")))
      (scope string "Which blackboard to write." :optional t :enum ("project" "system")))

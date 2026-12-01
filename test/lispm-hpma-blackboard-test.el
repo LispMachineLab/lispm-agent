@@ -38,7 +38,10 @@
                                            :expected-revision 0
                                            :tags '("api" "v1"))
                    1))
-        ;; Stale expected-revision 0 or 99 signals `lispm-blackboard-cas-error'.
+        ;; Stale expected-revision 0 or 99, or omitted expected-revision in replace mode,
+        ;; signals `lispm-blackboard-cas-error'.
+        (should-error (lispm-blackboard-write a2 "API Contract" "clobber")
+                      :type 'lispm-blackboard-cas-error)
         (should-error (lispm-blackboard-write a2 "API Contract" "clobber"
                                               :expected-revision 0)
                       :type 'lispm-blackboard-cas-error)
