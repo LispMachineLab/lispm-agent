@@ -772,8 +772,27 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
     (insert-file-contents-literally file)
     (buffer-string)))
 
-(defun lispm-workspace--reconcile-cow (ws callback)
-  "Reconcile `cow-clone' workspace WS into its origin atomically via SHA-256 CAS."
+(defun lispm-workspace--apply-cow-writes (wspath dst-dir to-write deleted check-cas)
+  "Apply `cow-clone' TO-WRITE and DELETED from WSPATH onto DST-DIR.
+When CHECK-CAS is non-nil, verify each `(REL . EXPECTED)' SHA-256 on write."
+  (let ((applied nil))
+    (pcase-dolist (`(,rel . ,expected) to-write)
+      (let* ((dst (expand-file-name rel dst-dir))
+             (src (expand-file-name rel wspath))
+             (coding-system-for-write 'binary))
+        (if check-cas
+            (lispm-write-file-atomic dst (lispm-workspace--read-raw-bytes src) expected)
+          (lispm-write-file-atomic dst (lispm-workspace--read-raw-bytes src)))
+        (push rel applied)))
+    (dolist (rel deleted)
+      (let ((dst (expand-file-name rel dst-dir)))
+        (when (file-exists-p dst)
+          (delete-file dst))
+        (push rel applied)))
+    (nreverse applied)))
+
+(defun lispm-workspace--reconcile-cow (ws callback &optional verify-fn)
+  "Reconcile `cow-clone' WS into its origin via SHA-256 CAS and VERIFY-FN."
   (pcase-let* ((id (lispm-workspace-id ws))
                (origin (lispm-workspace-origin ws))
                (wspath (lispm-workspace-path ws))
@@ -783,7 +802,6 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
                (to-write nil))
     (if (and (null added) (null modified) (null deleted))
         (funcall callback (list :status 'noop :workspace id))
-      ;; Verify every target file matches the workspace baseline before mutating origin.
       (dolist (rel added)
         (let ((orig-hash (lispm-file-sha256 (expand-file-name rel origin))))
           (cond ((null orig-hash) (push (cons rel :missing) to-write))
@@ -795,57 +813,150 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
               (push rel conflicts)
             (when (member rel modified)
               (push (cons rel expected) to-write)))))
-      (if conflicts
-          (let ((sorted (sort (delete-dups conflicts) #'string<)))
-            (funcall callback
-                     (list :status 'conflict
-                           :conflicts sorted
-                           :messages (format "Origin changed concurrently on: %s"
-                                             (string-join sorted ", "))
-                           :workspace id)))
+      (cond
+       (conflicts
+        (let ((sorted (sort (delete-dups conflicts) #'string<)))
+          (funcall callback
+                   (list :status 'conflict :conflicts sorted
+                         :messages (format "Origin changed concurrently on: %s"
+                                           (string-join sorted ", "))
+                         :workspace id))))
+       (verify-fn
+        (let ((tmp-dir (make-temp-file "lispm-cow-verify-" t))
+              (ordered (nreverse to-write)))
+          (delete-directory tmp-dir t)
+          (copy-directory origin tmp-dir t nil t)
+          (lispm-workspace--apply-cow-writes wspath tmp-dir ordered deleted nil)
+          (funcall
+           verify-fn tmp-dir
+           (lambda (ok-p vinfo)
+             (when (file-exists-p tmp-dir)
+               (ignore-errors (delete-directory tmp-dir t)))
+             (if (not ok-p)
+                 (funcall callback (append (list :status 'verify-failed :workspace id) vinfo))
+               (lispm-workspace--reconcile-cow
+                ws (lambda (res)
+                     (funcall callback
+                              (if (eq (plist-get res :status) 'ok)
+                                  (append (plist-put res :verified t) vinfo)
+                                res)))))))))
+       (t
         (condition-case err
-            (let ((applied nil))
-              (pcase-dolist (`(,rel . ,expected) (nreverse to-write))
-                (let* ((dst (expand-file-name rel origin))
-                       (src (expand-file-name rel wspath))
-                       (coding-system-for-write 'binary))
-                  (lispm-write-file-atomic dst (lispm-workspace--read-raw-bytes src) expected)
-                  (push rel applied)))
-              (dolist (rel deleted)
-                (let ((dst (expand-file-name rel origin)))
-                  (when (file-exists-p dst)
-                    (delete-file dst))
-                  (push rel applied)))
-              (funcall callback (list :status 'ok :files (nreverse applied) :workspace id)))
+            (let ((applied (lispm-workspace--apply-cow-writes
+                            wspath origin (nreverse to-write) deleted t)))
+              (funcall callback (list :status 'ok :files applied :workspace id)))
           (error
            (funcall callback (list :status 'conflict
                                    :conflicts (append added modified deleted)
                                    :messages (error-message-string err)
-                                   :workspace id))))))))
+                                   :workspace id)))))))))
+
+(defun lispm-workspace--verify-git-commit (origin candidate-oid verify-fn callback)
+  "Run VERIFY-FN (if non-nil) on a temp detached checkout of CANDIDATE-OID."
+  (if (null verify-fn)
+      (funcall callback t nil nil)
+    (let ((tmp-wt (make-temp-file "lispm-mq-wt-" t)))
+      (delete-directory tmp-wt t)
+      (lispm-workspace-git-output
+       origin (list "worktree" "add" "--detach" tmp-wt candidate-oid)
+       (lambda (_out add-err)
+         (if add-err
+             (funcall callback nil nil add-err)
+           (funcall
+            verify-fn tmp-wt
+            (lambda (ok-p vinfo)
+              (lispm-workspace-git-output
+               origin (list "worktree" "remove" "--force" tmp-wt)
+               (lambda (_ro _rerr)
+                 (when (file-exists-p tmp-wt)
+                   (ignore-errors (delete-directory tmp-wt t)))
+                 (funcall callback ok-p vinfo nil)))))))))))
+
+(defun lispm-workspace--advance-origin-ref (origin resolved-ref new-oid target-oid
+                                                   msg sync-worktree callback)
+  "Advance RESOLVED-REF in ORIGIN from TARGET-OID to NEW-OID via CAS.
+When SYNC-WORKTREE is non-nil and ORIGIN has RESOLVED-REF checked out,
+update ORIGIN's index and working tree atomically via `read-tree -u -m'."
+  (if (not sync-worktree)
+      (lispm-workspace-git-output
+       origin (list "update-ref" "-m" msg resolved-ref new-oid target-oid)
+       (lambda (_uo uerr)
+         (funcall callback (if uerr :cas-mismatch :ok) uerr)))
+    (lispm-workspace-git-output
+     origin '("rev-parse" "--is-bare-repository" "--symbolic-full-name" "HEAD")
+     (lambda (info _herr)
+       (let* ((lines (split-string (or info "") "\n" t))
+              (checked-out-p (and (equal (car lines) "false")
+                                  (equal (cadr lines) resolved-ref))))
+         (if (not checked-out-p)
+             (lispm-workspace-git-output
+              origin (list "update-ref" "-m" msg resolved-ref new-oid target-oid)
+              (lambda (_uo uerr)
+                (funcall callback (if uerr :cas-mismatch :ok) uerr)))
+           (lispm-workspace-git-output
+            origin (list "rev-parse" "--verify" (concat resolved-ref "^{commit}"))
+            (lambda (cur-oid rerr)
+              (if (or rerr (not (equal cur-oid target-oid)))
+                  (funcall callback :cas-mismatch
+                           (or rerr "Target ref moved concurrently"))
+                (lispm-workspace-git-output
+                 origin (list "read-tree" "-u" "-m" target-oid new-oid)
+                 (lambda (_ro rterr)
+                   (if rterr
+                       (funcall callback :worktree-conflict rterr)
+                     (lispm-workspace-git-output
+                      origin (list "update-ref" "-m" msg resolved-ref new-oid target-oid)
+                      (lambda (_uo uerr)
+                        (if (null uerr)
+                            (funcall callback :ok nil)
+                          (lispm-workspace-git-output
+                           origin (list "read-tree" "-u" "-m" new-oid target-oid)
+                           (lambda (_rb _rberr)
+                             (funcall callback :cas-mismatch uerr))))))))))))))))))
 
 (defun lispm-workspace--cas-update-ref (origin resolved-ref new-oid target-oid
                                               msg tree-oid source-oid fast-forward
-                                              id attempts-left retry-fn callback)
-  "Atomically advance RESOLVED-REF in ORIGIN from TARGET-OID to NEW-OID."
-  (lispm-workspace-git-output
-   origin (list "update-ref" "-m" msg resolved-ref new-oid target-oid)
-   (lambda (_uout uerr)
+                                              id verify-fn sync-wt attempts-left
+                                              retry-fn callback)
+  "Verify NEW-OID (when VERIFY-FN) and advance RESOLVED-REF in ORIGIN via CAS."
+  (lispm-workspace--verify-git-commit
+   origin new-oid verify-fn
+   (lambda (ok-p vinfo verr)
      (cond
-      ((null uerr)
+      (verr
+       (funcall callback (list :status 'error :error verr :workspace id)))
+      ((not ok-p)
        (funcall callback
-                (list :status 'ok :commit new-oid :tree tree-oid
-                      :target-ref resolved-ref :old-target target-oid
-                      :source source-oid :fast-forward fast-forward
-                      :workspace id)))
-      ((> attempts-left 0)
-       (funcall retry-fn (1- attempts-left)))
+                (append (list :status 'verify-failed :commit new-oid
+                              :target-ref resolved-ref :workspace id)
+                        vinfo)))
       (t
-       (funcall callback
-                (list :status 'error :cas-failed t
-                      :error uerr :workspace id)))))))
+       (lispm-workspace--advance-origin-ref
+        origin resolved-ref new-oid target-oid msg sync-wt
+        (lambda (state uerr)
+          (pcase state
+            (:ok
+             (funcall callback
+                      (append (list :status 'ok :commit new-oid :tree tree-oid
+                                    :target-ref resolved-ref :old-target target-oid
+                                    :source source-oid :fast-forward fast-forward
+                                    :workspace id)
+                              (when verify-fn (cons :verified (cons t vinfo))))))
+            (:worktree-conflict
+             (funcall callback
+                      (list :status 'conflict :target-ref resolved-ref
+                            :target-oid target-oid :source source-oid
+                            :conflicts nil :messages uerr :workspace id)))
+            (_
+             (if (> attempts-left 0)
+                 (funcall retry-fn (1- attempts-left))
+               (funcall callback
+                        (list :status 'error :cas-failed t
+                              :error uerr :workspace id))))))))))))
 
 (defun lispm-workspace--merge-tree (origin target-oid source-oid resolved-ref
-                                           msg id attempts-left retry-fn callback)
+                                           msg id verify-fn sync-wt attempts-left
+                                           retry-fn callback)
   "Compute a lock-free 3-way merge of TARGET-OID and SOURCE-OID in ORIGIN."
   (lispm-workspace--git-raw
    origin (list "merge-tree" "--write-tree" "--name-only" "--messages"
@@ -865,7 +976,7 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
                 (funcall callback (list :status 'error :error cerr :workspace id))
               (lispm-workspace--cas-update-ref
                origin resolved-ref new-commit target-oid msg tree-oid source-oid
-               nil id attempts-left retry-fn callback))))))
+               nil id verify-fn sync-wt attempts-left retry-fn callback))))))
       ((eql mt-exit 1)
        (let ((parsed (lispm-workspace--parse-merge-tree-conflict mt-out)))
          (funcall callback
@@ -882,11 +993,12 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
                       :workspace id)))))))
 
 (defun lispm-workspace--cas-reconcile (origin source-oid resolved-ref msg id
-                                            attempts-left callback)
+                                            verify-fn sync-wt attempts-left callback)
   "Run one CAS reconciliation round for SOURCE-OID onto RESOLVED-REF in ORIGIN."
   (let ((retry (lambda (next)
                  (lispm-workspace--cas-reconcile
-                  origin source-oid resolved-ref msg id next callback))))
+                  origin source-oid resolved-ref msg id verify-fn sync-wt
+                  next callback))))
     (lispm-workspace-git-output
      origin (list "rev-parse" "--verify" (concat resolved-ref "^{commit}"))
      (lambda (target-oid ref-err)
@@ -912,10 +1024,10 @@ Return `(:tree TREE :conflicts LIST :messages STRING)'."
                  (if (eql ff-exit 0)
                      (lispm-workspace--cas-update-ref
                       origin resolved-ref source-oid target-oid msg nil source-oid
-                      t id attempts-left retry callback)
+                      t id verify-fn sync-wt attempts-left retry callback)
                    (lispm-workspace--merge-tree
                     origin target-oid source-oid resolved-ref msg id
-                    attempts-left retry callback)))))))))))))
+                    verify-fn sync-wt attempts-left retry callback)))))))))))))
 
 (defun lispm-workspace--prepare-source (wspath commit-uncommitted msg id callback)
   "Prepare WORKSPACE at WSPATH and pass `(SOURCE-OID ERR)' to CALLBACK.
@@ -951,13 +1063,31 @@ the workspace for error context."
                    (ignore id)
                    (funcall read-head)))))))))))))
 
-(cl-defun lispm-workspace-reconcile (workspace callback &key target-ref message commit-uncommitted max-retries)
+(defun lispm-workspace-resolve-target-ref (origin target-ref callback)
+  "Resolve TARGET-REF (nil or \"HEAD\" means current branch) in ORIGIN."
+  (if (and (stringp target-ref)
+           (not (string-empty-p target-ref))
+           (not (equal target-ref "HEAD")))
+      (funcall callback
+               (if (string-prefix-p "refs/" target-ref)
+                   target-ref
+                 (concat "refs/heads/" target-ref))
+               nil)
+    (lispm-workspace-git-output
+     origin '("symbolic-ref" "-q" "HEAD")
+     (lambda (head-ref herr)
+       (if herr
+           (funcall callback nil "Origin HEAD is detached; specify :target-ref")
+         (funcall callback (string-trim head-ref) nil))))))
+
+(cl-defun lispm-workspace-reconcile (workspace callback &key target-ref message
+                                               commit-uncommitted max-retries
+                                               verify-function sync-worktree)
   "Reconcile WORKSPACE into TARGET-REF without locking origin.
 Uses `git merge-tree --write-tree' and CAS `git update-ref' for
-`git-worktree', or SHA-256 CAS writes for `cow-clone'.  MESSAGE sets
-the commit message; COMMIT-UNCOMMITTED auto-commits dirty files in
-WORKSPACE; MAX-RETRIES limits CAS retries.  Calls CALLBACK with a
-result plist keyed by `:status' (`ok', `noop', `conflict', or `error')."
+`git-worktree', or SHA-256 CAS writes for `cow-clone'.  Optional
+VERIFY-FUNCTION is called with `(CANDIDATE-DIR DONE)' before advancing
+origin; SYNC-WORKTREE also updates a checked-out origin tree."
   (let* ((ws (if (lispm-workspace-p workspace) workspace (lispm-workspace-get workspace)))
          (max-retries (or max-retries 4)))
     (cond
@@ -966,7 +1096,7 @@ result plist keyed by `:status' (`ok', `noop', `conflict', or `error')."
      ((eq (lispm-workspace-kind ws) 'shared)
       (funcall callback (list :status 'noop :workspace (lispm-workspace-id ws))))
      ((eq (lispm-workspace-kind ws) 'cow-clone)
-      (lispm-workspace--reconcile-cow ws callback))
+      (lispm-workspace--reconcile-cow ws callback verify-function))
      (t
       (let* ((id (lispm-workspace-id ws))
              (origin (lispm-workspace-origin ws))
@@ -978,22 +1108,14 @@ result plist keyed by `:status' (`ok', `noop', `conflict', or `error')."
          (lambda (source-oid serr)
            (if serr
                (funcall callback (list :status 'error :error serr :workspace id))
-             (if target-ref
-                 (let ((resolved (if (string-prefix-p "refs/" target-ref)
-                                     target-ref
-                                   (concat "refs/heads/" target-ref))))
-                   (lispm-workspace--cas-reconcile
-                    origin source-oid resolved msg id max-retries callback))
-               (lispm-workspace-git-output
-                origin '("symbolic-ref" "-q" "HEAD")
-                (lambda (head-ref herr)
-                  (if herr
-                      (funcall callback
-                               (list :status 'error
-                                     :error "Origin HEAD is detached; specify :target-ref"
-                                     :workspace id))
-                    (lispm-workspace--cas-reconcile
-                     origin source-oid head-ref msg id max-retries callback)))))))))))))
+             (lispm-workspace-resolve-target-ref
+              origin target-ref
+              (lambda (resolved herr)
+                (if herr
+                    (funcall callback (list :status 'error :error herr :workspace id))
+                  (lispm-workspace--cas-reconcile
+                   origin source-oid resolved msg id verify-function
+                   sync-worktree max-retries callback))))))))))))
 
 (provide 'lispm-workspace)
 ;;; lispm-workspace.el ends here
