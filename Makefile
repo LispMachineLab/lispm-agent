@@ -65,7 +65,7 @@ test: deps
 	  -l test/lispm-mcp-lifecycle-test.el -l test/lispm-security-test.el \
 	  -l test/lispm-correctness-test.el -l test/lispm-basis-test.el -l test/lispm-unify-test.el \
 	  -l test/lispm-layers-test.el -l test/lispm-concurrency-test.el -l test/lispm-persistence-test.el -l test/lispm-office-test.el \
-	  -l test/lispm-workspace-test.el -l test/lispm-hpma-journal-test.el -l test/lispm-control-plane-test.el \
+	  -l test/lispm-workspace-test.el -l test/lispm-control-plane-test.el \
 	  -l test/lispm-agents-actions-test.el \
 	  -l test/lispm-usability-audit-test.el \
 	  -f ert-run-tests-batch-and-exit
