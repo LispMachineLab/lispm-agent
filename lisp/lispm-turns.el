@@ -257,8 +257,9 @@ is given up: the session goes on."
       (lispm-journal-ensure-workspace
        agent
        (lambda ()
-         (with-demoted-errors "LispM: taking a snapshot: %S"
-           (lispm-journal-begin agent))))
+         (unless (lispm-journal-workspace-error-p agent)
+           (with-demoted-errors "LispM: taking a snapshot: %S"
+             (lispm-journal-begin agent)))))
     (with-demoted-errors "LispM: taking a snapshot: %S"
       (lispm-journal-begin agent)))
   (lispm-turns-request agent))
@@ -460,6 +461,10 @@ When non-nil and returning non-nil, AGENT's multi-step turn executes inside
         (lispm-set-state agent 'requesting reason 'waiting)
         (unless event-p
           (run-at-time 0.2 nil #'lispm-turns-wake-waiting agent turn steps)))
+      t))
+   ((when-let* ((ws-err (lispm-journal-take-workspace-error agent)))
+      (funcall lispm-runtime-signal-function agent 'workspace-failed
+               (format "Isolated workspace unavailable: %s" ws-err))
       t))
    ((>= (lispm-agent-steps agent) lispm-max-steps)
     (funcall lispm-runtime-signal-function agent 'step-limit

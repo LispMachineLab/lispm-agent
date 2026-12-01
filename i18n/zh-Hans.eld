@@ -803,4 +803,7 @@
   ("Office legend — working: typing at desk · blocked: awaiting approval/restart · error: stopped · idle: resting | Keys: RET/i inspect · c chat · m message · y approve · x abort · a all/project · v text/scene · +/-/0 zoom" . "办公室图例 — 工作中：桌前输入 · 阻塞：等待审批/恢复 · 错误：已停止 · 空闲：休息中 | 按键：RET/i 检查 · c 对话 · m 发消息 · y 批准 · x 中止 · a 全部/项目 · v 文本/场景 · +/-/0 缩放")
   ("Office project: " . "办公室项目：")
   ("Stop active agent %s and close its session? " . "停止运行中的智能体 %s 并关闭其会话吗？ ")
-  ("is shared, isolated, git-worktree or cow-clone: not %S" . "应为 shared、isolated、git-worktree 或 cow-clone，而非 %S")))
+  ("is shared, isolated, git-worktree or cow-clone: not %S" . "应为 shared、isolated、git-worktree 或 cow-clone，而非 %S")
+  ("Workspace isolation failed" . "隔离工作区创建失败")
+  ("Retry provisioning isolated workspace" . "重试创建隔离工作区")
+  ("Continue in the shared project directory" . "在共享项目目录中继续")))

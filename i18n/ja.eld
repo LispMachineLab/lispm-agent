@@ -803,4 +803,7 @@
   ("Office legend — working: typing at desk · blocked: awaiting approval/restart · error: stopped · idle: resting | Keys: RET/i inspect · c chat · m message · y approve · x abort · a all/project · v text/scene · +/-/0 zoom" . "オフィス凡例 — 作業中: デスクで入力 · 待機: 承認/再開待ち · エラー: 停止 · 待機中: 休憩 | キー: RET/i 詳細 · c チャット · m 送信 · y 承認 · x 中断 · a 全体/プロジェクト · v テキスト/図 · +/-/0 拡大縮小")
   ("Office project: " . "オフィス対象プロジェクト: ")
   ("Stop active agent %s and close its session? " . "稼働中のエージェント %s を停止してセッションを閉じますか？ ")
-  ("is shared, isolated, git-worktree or cow-clone: not %S" . "shared、isolated、git-worktree または cow-clone を指定してください: %S")))
+  ("is shared, isolated, git-worktree or cow-clone: not %S" . "shared、isolated、git-worktree または cow-clone を指定してください: %S")
+  ("Workspace isolation failed" . "隔離ワークスペースの作成に失敗しました")
+  ("Retry provisioning isolated workspace" . "隔離ワークスペースの作成を再試行")
+  ("Continue in the shared project directory" . "共有プロジェクトディレクトリで続行")))

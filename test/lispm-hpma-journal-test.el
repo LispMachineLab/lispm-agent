@@ -292,5 +292,82 @@
         (should (equal (lispm-project-directory (lispm-agent-root ag))
                        (lispm-project-directory plain)))))))
 
+(ert-deftest lispm-hpma-journal-test-fail-closed-and-ephemeral-cleanup ()
+  "Isolation failure parks fail-closed at `workspace-failed', and clean ephemeral trees auto-clean."
+  (skip-unless (executable-find "git"))
+  (lispm-test-env
+    (let ((main (lispm-test--git-repo (file-truename project))))
+      (lispm-test--write (expand-file-name "main.txt" main) "intact\n")
+      (lispm-test--git main "add" "main.txt")
+      (lispm-test--git main "commit" "-q" "-m" "Seed main.txt")
+      ;; 1. Pre-create a conflicting directory where standing agent `blocked-iso' expects its worktree.
+      (let* ((blocker (expand-file-name "project/blocked-iso/" lispm-workspace-directory))
+             (iso (lispm-defagent blocked-iso :root main
+                    :workspace 'isolated :policy '((write . auto)))))
+        (make-directory blocker t)
+        (setq lispm-test--scripts
+              `((blocked-iso
+                 ,(lispm-test--msg "tool_use"
+                                   (lispm-test--tool "t1" "write_file"
+                                                     '((why . "iso") (path . "main.txt")
+                                                       (content . "mutated\n"))))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Done after retry.")))))
+        (lispm-tell iso "Edit main.txt safely")
+        (should (lispm-test--wait
+                 (lambda ()
+                   (and (eq (lispm-agent-state iso) 'waiting)
+                        (eq (plist-get (lispm-agent-condition iso) :type)
+                            'workspace-failed)))
+                 10))
+        ;; Fail-Closed: ZERO HTTP requests sent, policy NOT degraded to `shared', main untouched!
+        (should (= (length lispm-test--requests) 0))
+        (should (eq (lispm-agent-workspace-policy iso) 'isolated))
+        (should (equal (lispm-test--file main "main.txt") "intact\n"))
+        ;; Remove blocker and invoke `retry' restart -> provisions worktree and runs isolated!
+        (delete-directory blocker t)
+        (lispm-restart iso (plist-get (lispm-agent-condition iso) :id) 'retry nil)
+        (should (lispm-test--wait
+                 (lambda () (and (funcall (lispm-test--idle-p iso))
+                                 (not (lispm-journal-busy-p iso))))
+                 15))
+        (should (lispm-workspace-p (lispm-agent-workspace iso)))
+        (should (equal (lispm-test--file main "main.txt") "intact\n"))
+        (should (equal (lispm-test--file (lispm-agent-root iso) "main.txt") "mutated\n")))
+      ;; 2. Ephemeral `lispm-start' agents get unique workspace slugs and auto-remove when clean.
+      (lispm-defrole eph-iso "Ephemeral isolated reader/writer."
+        :policy '((read . auto) (write . auto))
+        :workspace 'isolated)
+      (let ((eph-clean (lispm-start 'eph-iso main))
+            (eph-dirty (lispm-start 'eph-iso main)))
+        (setq lispm-test--scripts
+              `((,(lispm-agent-name eph-clean)
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Read only.")))
+                (,(lispm-agent-name eph-dirty)
+                 ,(lispm-test--msg "tool_use"
+                                   (lispm-test--tool "w1" "write_file"
+                                                     '((why . "keep") (path . "draft.txt")
+                                                       (content . "unmerged\n"))))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Wrote draft.")))))
+        (lispm-tell eph-clean "inspect")
+        (lispm-tell eph-dirty "draft")
+        (should (lispm-test--wait
+                 (lambda ()
+                   (and (funcall (lispm-test--idle-p eph-clean))
+                        (funcall (lispm-test--idle-p eph-dirty))
+                        (not (lispm-journal-busy-p eph-clean))
+                        (not (lispm-journal-busy-p eph-dirty))))
+                 15))
+        (let ((clean-path (lispm-workspace-path (lispm-agent-workspace eph-clean)))
+              (dirty-path (lispm-workspace-path (lispm-agent-workspace eph-dirty))))
+          (should-not (equal clean-path dirty-path))
+          (should (file-directory-p clean-path))
+          (should (file-directory-p dirty-path))
+          ;; Closing clean ephemeral session reclaims its worktree; dirty ephemeral stays intact!
+          (lispm-retire eph-clean)
+          (lispm-retire eph-dirty)
+          (should (lispm-test--wait (lambda () (not (file-exists-p clean-path))) 10))
+          (should (file-directory-p dirty-path))
+          (should (equal (lispm-test--file dirty-path "draft.txt") "unmerged\n")))))))
+
 (provide 'lispm-hpma-journal-test)
 ;;; lispm-hpma-journal-test.el ends here

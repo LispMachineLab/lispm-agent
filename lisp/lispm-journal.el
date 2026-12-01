@@ -291,8 +291,36 @@ turn must not be taken before the end of the one before."
 (defvar lispm-journal--ws-busy (make-hash-table :test #'eq :weakness 'key)
   "Map from `lispm-agent' to callbacks waiting for isolated workspace setup.")
 
+(defvar lispm-journal--ws-errors (make-hash-table :test #'eq :weakness 'key)
+  "Map from `lispm-agent' to provisioning error string when isolation fails.")
+
+(defvar lispm-journal--auto-workspaces (make-hash-table :test #'eq :weakness 'key)
+  "Map from ephemeral `lispm-agent' to auto-provisioned `lispm-workspace'.")
+
 (defvar lispm-journal-workspace-adopt-function nil
   "Function `(AGENT WORKSPACE)' adopting a provisioned workspace on AGENT.")
+
+(defun lispm-journal-workspace-error-p (agent)
+  "Non-nil if AGENT has an unhandled isolated-workspace provisioning failure."
+  (and (gethash agent lispm-journal--ws-errors) t))
+
+(defun lispm-journal-take-workspace-error (agent)
+  "Pop and return AGENT's pending isolated-workspace provisioning error, or nil."
+  (prog1 (gethash agent lispm-journal--ws-errors)
+    (remhash agent lispm-journal--ws-errors)))
+
+(defun lispm-journal--workspace-slug (agent)
+  "Return workspace directory/branch slug for AGENT.
+Standing agents keep their stable agent name; ephemeral sessions append
+a short session-id suffix so repeated spawns never collide."
+  (let ((base (replace-regexp-in-string "[^[:alnum:]._-]" "-"
+                                        (symbol-name (lispm-agent-name agent)))))
+    (if (lispm-agent-standing agent)
+        base
+      (let* ((raw-id (replace-regexp-in-string "[^[:alnum:]]" ""
+                                               (or (lispm-agent-id agent) "")))
+             (suffix (substring raw-id (max 0 (- (length raw-id) 8)))))
+        (if (string-empty-p suffix) base (format "%s-%s" base suffix))))))
 
 (defun lispm-journal-workspace-needed-p (agent)
   "Non-nil when AGENT requires an isolated workspace that is not yet attached."
@@ -318,20 +346,23 @@ turn must not be taken before the end of the one before."
 
 (defun lispm-journal-ensure-workspace (agent &optional callback)
   "Provision and attach AGENT's declarative isolated workspace asynchronously.
-Invoke optional CALLBACK when ready or when no provisioning is required."
+Fail-closed on error: records the error in `lispm-journal--ws-errors' so
+`lispm-turns-request' parks at `workspace-failed' rather than writing to
+the shared root."
   (cond
    ((lispm-journal-workspace-busy-p agent)
     (when callback
       (puthash agent (append (gethash agent lispm-journal--ws-busy) (list callback))
                lispm-journal--ws-busy)))
    ((not (lispm-journal-workspace-needed-p agent))
+    (remhash agent lispm-journal--ws-errors)
     (when callback (funcall callback)))
    (t
     (let* ((policy (lispm-agent-workspace-policy agent))
            (kind (if (eq policy 'isolated) 'auto policy))
            (origin (lispm-main-worktree (lispm-agent-root agent)))
-           (slug (replace-regexp-in-string "[^[:alnum:]._-]" "-"
-                                           (symbol-name (lispm-agent-name agent)))))
+           (slug (lispm-journal--workspace-slug agent)))
+      (remhash agent lispm-journal--ws-errors)
       (puthash agent (if callback (list callback) (list #'ignore)) lispm-journal--ws-busy)
       (lispm-workspace-create
        origin
@@ -340,10 +371,10 @@ Invoke optional CALLBACK when ready or when no provisioning is required."
            (remhash agent lispm-journal--ws-busy)
            (cond
             (err
-             (setf (lispm-agent-workspace-policy agent) 'shared)
-             (message "LispM: isolated workspace for %s failed (%s); falling back to shared root"
-                      (lispm-agent-name agent) err))
+             (puthash agent err lispm-journal--ws-errors))
             ((and ws (memq agent (lispm-agents)))
+             (unless (lispm-agent-standing agent)
+               (puthash agent ws lispm-journal--auto-workspaces))
              (if lispm-journal-workspace-adopt-function
                  (funcall lispm-journal-workspace-adopt-function agent ws)
                (lispm-workspace-attach agent ws)
@@ -430,9 +461,23 @@ Runs asynchronously via timer if AGENT's journal is already idle."
     (run-at-time 0 nil callback)))
 
 (defun lispm-journal--cleanup-waiters (agent)
-  "Drop queued readiness callbacks when AGENT's session ends."
+  "Drop queued readiness callbacks and reclaim clean ephemeral workspaces."
   (remhash agent lispm-journal--waiters)
-  (remhash agent lispm-journal--ws-busy))
+  (remhash agent lispm-journal--ws-busy)
+  (remhash agent lispm-journal--ws-errors)
+  (when-let* ((ws (gethash agent lispm-journal--auto-workspaces)))
+    (remhash agent lispm-journal--auto-workspaces)
+    (when (and (not (lispm-agent-standing agent))
+               (lispm-workspace-p ws)
+               (lispm-workspace-path ws)
+               (file-directory-p (lispm-workspace-path ws)))
+      (lispm-workspace-state
+       ws
+       (lambda (state err)
+         (when (and (null err)
+                    (null state)
+                    (file-directory-p (lispm-workspace-path ws)))
+           (lispm-workspace-remove ws #'ignore :force t)))))))
 
 (add-hook 'lispm-session-end-functions #'lispm-journal--cleanup-waiters)
 

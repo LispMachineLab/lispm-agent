@@ -803,4 +803,7 @@
   ("Office legend — working: typing at desk · blocked: awaiting approval/restart · error: stopped · idle: resting | Keys: RET/i inspect · c chat · m message · y approve · x abort · a all/project · v text/scene · +/-/0 zoom" . "辦公室圖例 — 工作中：桌前輸入 · 阻塞：等待核准/恢復 · 錯誤：已停止 · 閒置：休息中 | 按鍵：RET/i 檢查 · c 對話 · m 傳訊 · y 核准 · x 中止 · a 全部/專案 · v 文字/場景 · +/-/0 縮放")
   ("Office project: " . "辦公室專案：")
   ("Stop active agent %s and close its session? " . "停止執行中的代理程式 %s 並關閉其工作階段嗎？ ")
-  ("is shared, isolated, git-worktree or cow-clone: not %S" . "應為 shared、isolated、git-worktree 或 cow-clone，而非 %S")))
+  ("is shared, isolated, git-worktree or cow-clone: not %S" . "應為 shared、isolated、git-worktree 或 cow-clone，而非 %S")
+  ("Workspace isolation failed" . "隔離工作區建立失敗")
+  ("Retry provisioning isolated workspace" . "重試建立隔離工作區")
+  ("Continue in the shared project directory" . "在共用專案目錄中繼續")))
