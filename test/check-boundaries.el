@@ -43,8 +43,7 @@
           "lispm-lisp-check" "lispm-lisp" "lispm-lisp-macros"
           "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
     (3 . ("lispm-title" "lispm-episodes" "lispm-emacs" "lispm-develop-core"
-          "lispm-develop" "lispm-skills-core" "lispm-skills"
-          "lispm-skill-distill" "lispm-characters"
+          "lispm-develop" "lispm-skills-core" "lispm-skills" "lispm-characters"
           "lispm-character-rag" "lispm-character-comfyui" "lispm-agents-bridge"
           "lispm-mcp-server" "lispm-ground" "lispm-presentations"
           "lispm-inspect" "lispm-agents-roster" "lispm-settings"

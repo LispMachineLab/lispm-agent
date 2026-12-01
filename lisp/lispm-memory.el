@@ -456,7 +456,14 @@ the current task."
   "Search long-term memory, rolled-up episodes, and archived session
 summaries using hybrid BM25 and optional vector ranking."
   :permission memory
-  (lispm-memory-recall lispm-current-agent query role source))
+  :async t
+  :concurrency 'parallel
+  (condition-case err
+      (lispm-memory-recall-async
+       lispm-current-agent query
+       (lambda (text) (funcall done text nil))
+       role source)
+    (error (funcall done (error-message-string err) t))))
 
 (lispm-deftool forget
     ((title string "Exact title of the memory to delete."))

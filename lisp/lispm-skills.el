@@ -82,7 +82,17 @@ That is lowercase letters, digits, - and _, at most 64 of them."
                  (string-match-p "\\`[a-z0-9][a-z0-9_-]\\{0,63\\}\\'" name)))
     (error "The name of a skill is lowercase letters, digits, - and _, at most 64: not %S" name)))
 
-(defalias 'lispm-skills-check-name #'lispm-skills--check-name)
+(defun lispm-skills--subagent-action (agent tool _input)
+  "Direct subagents to report reusable workflows to their parent agent."
+  (when (and (lispm-agent-p agent)
+             (lispm-agent-parent agent)
+             (equal (lispm-tool-name tool) "write_skill"))
+    (cons 'deny
+          (format "%s is a delegated subagent; report reusable patterns back to parent session %s to review and save as a skill."
+                  (lispm-agent-name agent)
+                  (lispm-agent-parent agent)))))
+
+(add-hook 'lispm-tool-action-functions #'lispm-skills--subagent-action)
 
 (defun lispm-skills--target (name agent)
   "The file write_skill saves the skill NAME in, for AGENT.
@@ -141,6 +151,11 @@ with eval_elisp first."
   :deferred t
   :always-ask t
   :diff #'lispm-skills--write-diff
+  (when (and (lispm-agent-p lispm-current-agent)
+             (lispm-agent-parent lispm-current-agent))
+    (error "%s is a delegated subagent; report reusable patterns back to parent session %s to review and save as a skill"
+           (lispm-agent-name lispm-current-agent)
+           (lispm-agent-parent lispm-current-agent)))
   (let* ((agent lispm-current-agent)
          (file (lispm-skills--target name agent))
          (text (lispm-skills--compose name description instructions code title))

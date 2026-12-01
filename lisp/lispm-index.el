@@ -487,6 +487,68 @@ Returns a list of float vectors, one per string in TEXTS, or nil on failure.")
                      index-file backend model query chunks))))
       (lispm-index-rank chunks bm25 emb limit))))
 
+(defun lispm-index-embedding-scores-async (index-file backend model query
+                                                      chunks callback)
+  "Compute `(CHUNK-ID . COSINE)' non-blockingly and pass alist to CALLBACK."
+  (if (not (and backend model chunks))
+      (funcall callback nil)
+    (if (not (eq lispm-embedding-function #'lispm-index-fetch-embeddings))
+        (funcall callback
+                 (lispm-index-embedding-scores index-file backend model query chunks))
+      (let* ((cache (lispm-index-read-cache index-file))
+             (missing (seq-filter
+                       (lambda (c)
+                         (not (gethash (concat model ":" (plist-get c :id)) cache)))
+                       chunks))
+             (q-vec (gethash (lispm-index-query-key backend model query)
+                             lispm-index-query-cache)))
+        (if (and (null missing) q-vec)
+            (funcall callback
+                     (lispm-index-scores-from-cache model chunks cache q-vec))
+          (let ((texts (append (mapcar (lambda (c)
+                                         (concat (plist-get c :title) "\n"
+                                                 (plist-get c :text)))
+                                       missing)
+                               (unless q-vec (list query)))))
+            (lispm-index-fetch-embeddings-async
+             backend model texts
+             (lambda (vecs)
+               (let ((resolved-q q-vec)
+                     (active cache))
+                 (when vecs
+                   (when missing
+                     (let ((merged (lispm-index-read-cache index-file))
+                           (dirty nil))
+                       (cl-loop for c in missing
+                                for v in vecs
+                                when v
+                                do (puthash (concat model ":" (plist-get c :id))
+                                            v merged)
+                                   (setq dirty t))
+                       (when dirty
+                         (lispm-index-write-cache index-file merged)
+                         (setq active merged))))
+                   (unless resolved-q
+                     (setq resolved-q (nth (length missing) vecs))
+                     (lispm-index-cache-query-vec backend model query resolved-q)))
+                 (funcall callback
+                          (and resolved-q
+                               (lispm-index-scores-from-cache
+                                model chunks active resolved-q))))))))))))
+
+(cl-defun lispm-index-search-async (query chunks callback
+                                          &key (limit 10) index-file backend model)
+  "Rank CHUNKS against QUERY non-blockingly and pass top LIMIT to CALLBACK."
+  (if (null chunks)
+      (funcall callback nil)
+    (let ((bm25 (lispm-index-bm25-scores query chunks)))
+      (if (not (and backend model))
+          (funcall callback (lispm-index-rank chunks bm25 nil limit))
+        (lispm-index-embedding-scores-async
+         index-file backend model query chunks
+         (lambda (emb)
+           (funcall callback (lispm-index-rank chunks bm25 emb limit))))))))
+
 (provide 'lispm-index)
 
 ;;; lispm-index.el ends here
