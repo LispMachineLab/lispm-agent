@@ -492,10 +492,6 @@ The condition's heading records it, so it outlives a restart of Emacs."
   "Public entry point ending AGENT's turn at CONDITION (ignoring VALUE)."
   (lispm--restart-abort agent condition value))
 
-(defun lispm-conditions-restart-use-model (agent condition value)
-  "Public entry point switching AGENT's model to VALUE at CONDITION."
-  (lispm--restart-use-model agent condition value))
-
 (defun lispm-conditions-tool-error (id name text marker &optional images)
   "The condition of the call ID, of the tool NAME, stopped at the error TEXT.
 MARKER is where the call's heading is; IMAGES are files the failure

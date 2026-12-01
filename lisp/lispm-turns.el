@@ -650,9 +650,7 @@ Each is a plist: (:kind text :text TEXT), (:kind thinking :text TEXT) or
 (defun lispm-turns-record-usage (agent usage)
   "Add response USAGE to AGENT's totals and update context size metrics."
   (lispm--add-usage agent usage)
-  (lispm--note-context agent usage)
-  (with-demoted-errors "LispM: usage hook: %S"
-    (run-hook-with-args 'lispm-usage-functions agent usage)))
+  (lispm--note-context agent usage))
 
 (defun lispm--note-context (agent usage)
   "Record the size of AGENT's session that the USAGE of a response reports.

@@ -1,4 +1,4 @@
-;;; lispm-hpma-monitor-test.el --- Tests for HPMA Phase 3 budgets, monitor, and escalate (#219)  -*- lexical-binding: t; -*-
+;;; lispm-hpma-monitor-test.el --- Tests for HPMA Phase 3 loop/stall monitor and escalate (#219)  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Ryan.K
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -6,14 +6,11 @@
 ;;; Commentary:
 
 ;; ERT tests verifying HPMA Phase 3 (#219):
-;;   1. Persistent hierarchical token ledgers (`usage.eld') surviving
-;;      restarts and tracking delegated subagent trees via `:parent'.
-;;   2. Pre-request `budget-exceeded' gating and `extend-budget' restart.
-;;   3. Pure Period-1 & Period-2 trajectory loop detection and unattended
+;;   1. Pure Period-1 & Period-2 trajectory loop detection and unattended
 ;;      `nudge' -> `abort' recovery before hitting `lispm-max-steps'.
-;;   4. Unattended `lispm-every' timer stall circuit breaker and automatic
+;;   2. Unattended `lispm-every' timer stall circuit breaker and automatic
 ;;      resumption upon fresh activity.
-;;   5. First-class `escalate' tool parking at `* WAITING Condition: Escalated',
+;;   3. First-class `escalate' tool parking at `* WAITING Condition: Escalated',
 ;;      appearing in `lispm-agenda', surviving `lispm-test--crash-all', and
 ;;      delivering the chosen `answer' back as the tool result.
 
@@ -24,8 +21,6 @@
 (require 'lispm)
 (require 'lispm-test)
 
-;;;; 1. Persistent hierarchical ledgers & subagent tree quotas
-
 (defun lispm-hpma-monitor-test--settled-p (agent)
   "Return non-nil when AGENT has drained its inbox and returned to `idle'."
   (and (> (lispm-agent-turn agent) 0)
@@ -33,80 +28,7 @@
        (null (lispm-agent-entry agent))
        (null (lispm-agent-inbox agent))))
 
-(ert-deftest lispm-hpma-monitor-test-budget-persistence-and-subagent-tree ()
-  "Token usage persists across restarts by project/role/system and helper tree."
-  (lispm-test-env
-    (lispm-defrole worker :description "Worker role for budget tests.")
-    (let* ((lispm-budget-day-function (lambda () "2026-12-01"))
-           (parent (lispm-defagent lead :role 'worker :root project))
-           (child (lispm-start (lispm-get-role 'worker) project)))
-      (lispm-set-parent child (lispm-agent-id parent))
-      (setf (lispm-agent-turn parent) 1
-            (lispm-agent-turn child) 1)
-      (lispm-turns-record-usage
-       parent '((input_tokens . 1000) (output_tokens . 500)
-                (cache_read_input_tokens . 200)))
-      (lispm-turns-record-usage
-       child '((input_tokens . 600) (output_tokens . 400)))
-      ;; Simulate Emacs restart: clear in-memory agents and query fresh agent in same project.
-      (let ((child-id (lispm-agent-id child))
-            (parent-id (lispm-agent-id parent)))
-        (lispm-test--crash-all)
-        (lispm-defrole worker :description "Worker role for budget tests.")
-        (let* ((revived (lispm-defagent lead2 :role 'worker :root project))
-               (helper2 (lispm-start (lispm-get-role 'worker) project)))
-          (setf (lispm-agent-id helper2) child-id)
-          (lispm-set-parent helper2 parent-id)
-          (let ((proj-stats (lispm-budget-usage 'project revived "2026-12-01"))
-                (role-stats (lispm-budget-usage 'role revived "2026-12-01"))
-                (sys-stats (lispm-budget-usage 'system revived "2026-12-01"))
-                (sub-stats (lispm-budget-usage 'subagent helper2 "2026-12-01")))
-            (should (= (plist-get proj-stats :tokens) 2500))
-            (should (= (plist-get proj-stats :cached) 200))
-            (should (= (plist-get role-stats :tokens) 2500))
-            (should (= (plist-get sys-stats :tokens) 2500))
-            (should (= (plist-get sub-stats :tokens) 1000)))
-          ;; Subagent ceiling blocks helper without blocking non-helper parent.
-          (let ((lispm-budget-limits '(:subagent-tokens 900 :daily-project-tokens 5000)))
-            (should (lispm-budget-exceeded-p (lispm-budget-check helper2)))
-            (should (lispm-budget-ok-p (lispm-budget-check revived)))))))))
-
-;;;; 2. Pre-request `budget-exceeded' gate & `extend-budget' restart
-
-(ert-deftest lispm-hpma-monitor-test-budget-gate-and-extend-restart ()
-  "Exceeding a daily quota parks at `budget-exceeded' before HTTP send; `extend-budget' resumes."
-  (lispm-test-env
-    (let* ((lispm-budget-day-function (lambda () "2026-12-01"))
-           (lispm-budget-limits '(:daily-project-tokens 100))
-           (agent (lispm-defagent spender :root project
-                    :tools '(read_file)
-                    :policy '((read . auto)))))
-      (with-temp-file (expand-file-name "note.txt" project)
-        (insert "hello budget\n"))
-      (setq lispm-test--scripts
-            `((spender
-               ((role . "assistant")
-                (content . ,(vector (lispm-test--tool "t1" "read_file" '((path . "note.txt")))))
-                (stop_reason . "tool_use")
-                (usage (input_tokens . 80) (output_tokens . 40)))
-               ,(lispm-test--msg "end_turn" (lispm-test--text "Finished within extended budget.")))))
-      (lispm-tell agent "Read note.txt")
-      (should (lispm-test--wait
-               (lambda ()
-                 (and (eq (lispm-agent-state agent) 'waiting)
-                      (eq (plist-get (lispm-agent-condition agent) :type)
-                          'budget-exceeded)))
-               5))
-      ;; Only 1 HTTP request was sent; the 2nd was gated BEFORE calling the API!
-      (should (= (length lispm-test--requests) 1))
-      (let ((cond-id (plist-get (lispm-agent-condition agent) :id)))
-        (lispm-restart agent cond-id 'extend-budget 500)
-        (should (lispm-test--wait (lambda () (eq (lispm-agent-state agent) 'idle)) 5))
-        (should (= (length lispm-test--requests) 2))
-        (should (equal (lispm-agent-last-reply agent)
-                       "Finished within extended budget."))))))
-
-;;;; 3. Pure loop analyzer & unattended `nudge' -> `abort' recovery
+;;;; 1. Pure loop analyzer & unattended `nudge' -> `abort' recovery
 
 (ert-deftest lispm-hpma-monitor-test-pure-loop-detector ()
   "Pure analyzer detects Period-1 and Period-2 cycles and canonicalizes key order."
@@ -282,33 +204,15 @@
             (should (string-match-p "Human guidance: Keep column and add view"
                                     (alist-get 'content tool-res)))))))))
 
-(ert-deftest lispm-hpma-monitor-test-scoped-persistent-allowance-and-multistep-escalate ()
-  "Verify per-kind persistent budget allowances, productive tool names, and step-local escalate."
+(ert-deftest lispm-hpma-monitor-test-multistep-escalate ()
+  "Verify productive tool names and step-local `escalate' delivery."
   (lispm-test-env
-    ;; 1. Extending `:daily-project-tokens' persists across restarts without inflating `:turn-tokens'.
-    (let* ((lispm-budget-day-function (lambda () "2026-12-01"))
-           (lispm-budget-limits '(:turn-tokens 200 :daily-project-tokens 100))
-           (ag (lispm-defagent q-agent :root project)))
-      (setf (lispm-agent-turn ag) 1)
-      (lispm-turns-record-usage ag '((input_tokens . 80) (output_tokens . 50)))
-      ;; 130 tokens < 200 turn limit, >= 100 daily-project limit -> `:daily-project-tokens' exceeded.
-      (should (eq (plist-get (lispm-budget-check ag) :kind) :daily-project-tokens))
-      (lispm-budget-grant-allowance ag 1000)
-      (should (lispm-budget-ok-p (lispm-budget-check ag)))
-      ;; Adding 80 more tokens in the same turn (total 210 > 200) still trips `:turn-tokens'!
-      (lispm-turns-record-usage ag '((input_tokens . 50) (output_tokens . 30)))
-      (should (eq (plist-get (lispm-budget-check ag) :kind) :turn-tokens))
-      ;; Simulate restart: daily-project allowance (1030 total ceiling) persisted in `usage.eld'!
-      (lispm-test--crash-all)
-      (let ((ag2 (lispm-defagent q-agent2 :root project))
-            (lispm-budget-limits '(:daily-project-tokens 100)))
-        (should (lispm-budget-ok-p (lispm-budget-check ag2)))))
-    ;; 2. `escalate' concurrency is exclusive (`editor') and productive tool names match registry.
+    ;; 1. `escalate' concurrency is exclusive (`editor') and productive tool names match registry.
     (should (equal (lispm-tool-concurrency-spec (lispm-get-tool "escalate") nil) '(editor)))
     (dolist (tname '("eval_elisp" "workspace_enqueue_merge"))
       (should (member tname lispm-monitor--productive-tools))
       (should (lispm-get-tool tname)))
-    ;; 3. Multi-step `escalate' followed by later `loop-detected -> escalate -> answer' preserves Step 1.
+    ;; 2. Multi-step `escalate' followed by later `loop-detected -> escalate -> answer' preserves Step 1.
     (let* ((lispm-monitor-loop-threshold 2)
            (agent (lispm-defagent multi-esc :root project
                     :tools '(escalate read_file)

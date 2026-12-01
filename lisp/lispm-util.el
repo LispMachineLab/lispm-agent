@@ -132,9 +132,6 @@ Each is called with (AGENT PHASE TOOL INPUT RESULT ERRORP), where
 PHASE is `start' before TOOL runs (RESULT and ERRORP nil) or `finish'
 once TOOL has finished.")
 
-(defvar lispm-usage-functions nil
-  "Abnormal hook run with (AGENT USAGE) when a response records token usage.")
-
 (defvar lispm-request-gate-functions nil
   "Hook run with (AGENT) before each model request; first non-nil gates it.")
 
@@ -487,7 +484,6 @@ Drops legacy \"reasoning\" blocks and canonical ephemeral thought blocks."
 (define-error 'lispm-task-claim-error "Task cannot be claimed" 'lispm-task-error)
 (define-error 'lispm-blackboard-error "LispM blackboard error" 'lispm-error)
 (define-error 'lispm-blackboard-cas-error "Blackboard revision conflict" 'lispm-blackboard-error)
-(define-error 'lispm-budget-error "LispM budget error" 'lispm-error)
 (define-error 'lispm-monitor-error "LispM monitor error" 'lispm-error)
 
 (defvar lispm-change-functions nil

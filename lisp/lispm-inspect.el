@@ -52,7 +52,6 @@
 (require 'lispm-core)
 (require 'lispm-agents)
 (require 'lispm-tools)
-(require 'lispm-budget)
 (require 'lispm-runtime)
 (require 'lispm-presentations)
 
@@ -202,9 +201,7 @@ objects: readers must not change them.  No transcript or diary is read."
      (and (not summaryp)
           (lispm-inspect--line (lispm-tr "usage")
                                (lispm-tr "%d in, %d out, %d from cache"
-                                         (nth 0 usage) (nth 1 usage) (nth 2 usage))))
-     (and (not summaryp)
-          (lispm-inspect--line (lispm-tr "budget") (lispm-budget-summary agent))))))
+                                         (nth 0 usage) (nth 1 usage) (nth 2 usage)))))))
 
 (defun lispm-inspect-sections (agent &optional viewspec)
   "What the inspector shows of AGENT: a list of (TITLE . LINES).

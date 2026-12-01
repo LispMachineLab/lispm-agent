@@ -42,8 +42,8 @@
 ;;      `(tool-name sha256(canonical-input) error-p)' tuples; stall tracking
 ;;      counts consecutive zero-effect timer turns; escalation reuses Org
 ;;      `WAITING Condition: Escalated' headings.
-;;   3. Orthogonality: Zero overlap with token accounting (`lispm-budget') or
-;;      transport (`lispm-api').
+;;   3. Orthogonality: Zero overlap with transport (`lispm-api') or memory
+;;      storage (`lispm-memory-store').
 ;;   4. Canonicity: Single condition/restart representation across chat,
 ;;      transcript, `lispm-agenda', and crash recovery.
 
@@ -59,7 +59,6 @@
 (require 'lispm-session)
 (require 'lispm-turns)
 (require 'lispm-conditions)
-(require 'lispm-budget)
 
 ;;;; Customization & hooks
 
