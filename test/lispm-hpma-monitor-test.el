@@ -283,5 +283,70 @@
             (should (string-match-p "Human guidance: Keep column and add view"
                                     (alist-get 'content tool-res)))))))))
 
+(ert-deftest lispm-hpma-monitor-test-scoped-persistent-allowance-and-multistep-escalate ()
+  "Verify per-kind persistent budget allowances, productive tool names, and step-local escalate."
+  (lispm-test-env
+    ;; 1. Extending `:daily-project-tokens' persists across restarts without inflating `:turn-tokens'.
+    (let* ((lispm-budget-day-function (lambda () "2026-12-01"))
+           (lispm-budget-limits '(:turn-tokens 200 :daily-project-tokens 100))
+           (ag (lispm-defagent q-agent :root project)))
+      (setf (lispm-agent-turn ag) 1)
+      (lispm-turns-record-usage ag '((input_tokens . 80) (output_tokens . 50)))
+      ;; 130 tokens < 200 turn limit, >= 100 daily-project limit -> `:daily-project-tokens' exceeded.
+      (should (eq (plist-get (lispm-budget-check ag) :kind) :daily-project-tokens))
+      (lispm-budget-grant-allowance ag 1000)
+      (should (lispm-budget-ok-p (lispm-budget-check ag)))
+      ;; Adding 80 more tokens in the same turn (total 210 > 200) still trips `:turn-tokens'!
+      (lispm-turns-record-usage ag '((input_tokens . 50) (output_tokens . 30)))
+      (should (eq (plist-get (lispm-budget-check ag) :kind) :turn-tokens))
+      ;; Simulate restart: daily-project allowance (1030 total ceiling) persisted in `usage.eld'!
+      (lispm-test--crash-all)
+      (let ((ag2 (lispm-defagent q-agent2 :root project))
+            (lispm-budget-limits '(:daily-project-tokens 100)))
+        (should (lispm-budget-ok-p (lispm-budget-check ag2)))))
+    ;; 2. `escalate' concurrency is exclusive (`editor') and productive tool names match registry.
+    (should (equal (lispm-tool-concurrency-spec (lispm-get-tool "escalate") nil) '(editor)))
+    (dolist (tname '("eval_elisp" "workspace_enqueue_merge"))
+      (should (member tname lispm-monitor--productive-tools))
+      (should (lispm-get-tool tname)))
+    ;; 3. Multi-step `escalate' followed by later `loop-detected -> escalate -> answer' preserves Step 1.
+    (let* ((lispm-monitor-loop-threshold 2)
+           (agent (lispm-defagent multi-esc :root project
+                    :tools '(escalate read_file)
+                    :policy '((read . auto)))))
+      (setq lispm-test--scripts
+            `((multi-esc
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "e1" "escalate"
+                                                   '((summary . "Proceed with phase A?"))))
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "r1" "read_file" '((path . "missing.txt"))))
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "r2" "read_file" '((path . "missing.txt"))))
+               ,(lispm-test--msg "end_turn"
+                                 (lispm-test--text "Completed with second guidance.")))))
+      (lispm-tell agent "Start workflow")
+      (should (lispm-test--wait (lambda () (eq (lispm-agent-state agent) 'waiting)) 5))
+      (lispm-restart agent (plist-get (lispm-agent-condition agent) :id)
+                     'answer "First guidance approved")
+      ;; Next two `read_file' steps trigger `loop-detected' (attended -> parks at `loop-detected').
+      (should (lispm-test--wait
+               (lambda ()
+                 (and (eq (lispm-agent-state agent) 'waiting)
+                      (eq (plist-get (lispm-agent-condition agent) :type) 'loop-detected)))
+               5))
+      (lispm-restart agent (plist-get (lispm-agent-condition agent) :id) 'escalate nil)
+      (should (lispm-test--wait
+               (lambda ()
+                 (eq (plist-get (lispm-agent-condition agent) :type) 'escalated))
+               5))
+      (lispm-restart agent (plist-get (lispm-agent-condition agent) :id)
+                     'answer "Second guidance: skip missing.txt")
+      (should (lispm-test--wait (lambda () (eq (lispm-agent-state agent) 'idle)) 5))
+      (let ((transcript (with-current-buffer (lispm-agent-buffer agent) (buffer-string))))
+        ;; Step 1's historical result was NOT overwritten by Step 3's answer!
+        (should (string-search "Human guidance: First guidance approved" transcript))
+        (should (string-search "Human guidance: Second guidance: skip missing.txt" transcript))))))
+
 (provide 'lispm-hpma-monitor-test)
 ;;; lispm-hpma-monitor-test.el ends here

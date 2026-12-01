@@ -94,9 +94,9 @@ Nil disables automatic stall suspension."
   "Agent -> plist `(:turn :call-id :summary :options :severity)' awaiting gate.")
 
 (defconst lispm-monitor--productive-tools
-  '("write_file" "edit_file" "edit_definition" "evaluate_elisp"
-    "remember" "forget" "task_add" "task_update" "task_claim" "task_release"
-    "blackboard_write" "merge_enqueue" "merge_process_next"
+  '("write_file" "edit_file" "edit_definition" "eval_elisp"
+    "remember" "forget" "task_add" "task_update" "task_claim"
+    "blackboard_write" "workspace_enqueue_merge" "worktree_reconcile"
     "send_message" "ask_agent" "start_agent" "return_value" "escalate")
   "Tool names whose non-error execution constitutes observable turn progress.")
 
@@ -396,6 +396,7 @@ Return the list of resumed trigger names."
 Use when facing high-risk irreversible actions, ambiguous requirements,
 or repeated blockers."
   :permission read
+  :concurrency 'editor
   (lispm-monitor-queue-escalation lispm-current-agent summary options severity))
 
 (defun lispm-monitor-read-escalation-answer (agent)
@@ -410,41 +411,54 @@ or repeated blockers."
     (string-trim raw)))
 
 (defun lispm-monitor--deliver-to-escalate-call (agent condition answer-text)
-  "Rewrite the current turn's `escalate' tool result in AGENT before CONDITION.
-Return non-nil if an `escalate' call result block was updated in place."
+  "Rewrite the latest assistant step's pending `escalate' result before CONDITION.
+Return non-nil only when the immediately preceding `* Assistant' section
+contains an unanswered `escalate' call; never mutate earlier steps."
   (let ((marker (plist-get condition :marker))
         updated)
     (when (and (markerp marker) (marker-buffer marker))
       (lispm-in-session agent
         (save-excursion
-          (let ((turn-floor
-                 (or (and (consp lispm-session-turn-start)
-                          (eql (car lispm-session-turn-start) (lispm-agent-turn agent))
-                          (markerp (cdr lispm-session-turn-start))
-                          (marker-position (cdr lispm-session-turn-start)))
-                     (save-excursion
-                       (goto-char marker)
-                       (if (re-search-backward
-                            (lispm-transcript-heading-regexp 'user 'message 'event)
-                            nil t)
-                           (match-beginning 0)
-                         (point-min))))))
-            (goto-char marker)
-            (when (re-search-backward "^:TOOL:[ \t]+escalate[ \t]*$" turn-floor t)
-              (when (re-search-backward "^\\*\\* " turn-floor t)
-                (let* ((call-beg (point))
-                       (call-end (lispm-transcript-subtree-end call-beg 2)))
-                  (when (re-search-forward "^\\*\\*\\* \\(?:Result\\|Error\\)[ \t]*$"
-                                           call-end t)
-                    (let* ((res-beg (match-beginning 0))
-                           (res-end (min call-end
-                                         (lispm-transcript-subtree-end res-beg 3)))
-                           (dir (and buffer-file-name
-                                     (file-name-directory buffer-file-name))))
-                      (delete-region res-beg res-end)
-                      (goto-char res-beg)
-                      (insert (lispm-transcript-result answer-text nil nil dir))
-                      (setq updated t))))))))))
+          (let* ((turn-floor
+                  (or (and (consp lispm-session-turn-start)
+                           (eql (car lispm-session-turn-start) (lispm-agent-turn agent))
+                           (markerp (cdr lispm-session-turn-start))
+                           (marker-position (cdr lispm-session-turn-start)))
+                      (save-excursion
+                        (goto-char marker)
+                        (if (re-search-backward
+                             (lispm-transcript-heading-regexp 'user 'message 'event)
+                             nil t)
+                            (match-beginning 0)
+                          (point-min)))))
+                 (step-floor
+                  (save-excursion
+                    (goto-char marker)
+                    (when (re-search-backward
+                           (lispm-transcript-heading-regexp 'assistant)
+                           turn-floor t)
+                      (match-beginning 0)))))
+            (when step-floor
+              (goto-char marker)
+              (when (re-search-backward "^:TOOL:[ \t]+escalate[ \t]*$" step-floor t)
+                (when (re-search-backward "^\\*\\* " step-floor t)
+                  (let* ((call-beg (point))
+                         (call-end (lispm-transcript-subtree-end call-beg 2)))
+                    (when (re-search-forward "^\\*\\*\\* \\(?:Result\\|Error\\)[ \t]*$"
+                                             call-end t)
+                      (let* ((res-beg (match-beginning 0))
+                             (res-end (min call-end
+                                           (lispm-transcript-subtree-end res-beg 3)))
+                             (cur-text (buffer-substring-no-properties res-beg res-end))
+                             (dir (and buffer-file-name
+                                       (file-name-directory buffer-file-name))))
+                        (when (string-search
+                               "Escalation recorded; waiting for human guidance."
+                               cur-text)
+                          (delete-region res-beg res-end)
+                          (goto-char res-beg)
+                          (insert (lispm-transcript-result answer-text nil nil dir))
+                          (setq updated t))))))))))))
     updated))
 
 (defun lispm-monitor-restart-answer (agent condition value)
