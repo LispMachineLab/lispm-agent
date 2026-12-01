@@ -68,7 +68,40 @@
           (should (string-search "# Shared blackboard" prompt))
           (should (string-search "API Contract [rev 2" prompt))
           (should (string-search "Build Status [rev 1" prompt)))
-        (should (= (length events) 3))))))
+        (should (= (length events) 3))
+        ;; Subagents are append-only on project blackboard; parent consolidates via replace!
+        (let ((sub (lispm-make-agent (lispm-get-role 'impl) project :name 'sub-impl)))
+          (setf (lispm-agent-parent sub) (lispm-agent-id a1)
+                (lispm-agent-policy sub) '((memory . auto)))
+          (unwind-protect
+              (progn
+                (should-error (lispm-blackboard-write sub "API Contract" "hijack"
+                                                      :mode 'replace :expected-revision 2)
+                              :type 'lispm-blackboard-error)
+                (should-error (lispm-blackboard-write sub "Global" "hijack"
+                                                      :mode 'append :scope 'system)
+                              :type 'lispm-blackboard-error)
+                (pcase-let ((`(,txt . ,errp)
+                             (lispm-test--call sub "blackboard_write"
+                                               '((topic . "API Contract")
+                                                 (content . "hijack")
+                                                 (mode . "replace")
+                                                 (expected_revision . 2)))))
+                  (should errp)
+                  (should (string-search "append" txt)))
+                ;; Subagent append succeeds; parent consolidates into rev 4!
+                (pcase-let ((`(,txt . ,errp)
+                             (lispm-test--call sub "blackboard_write"
+                                               '((topic . "API Contract")
+                                                 (content . "Proposed /v1/items?limit=50")))))
+                  (should-not errp)
+                  (should (string-search "revision 3" txt)))
+                (should (= (lispm-blackboard-write
+                            a1 "API Contract"
+                            "GET /v1/items?cursor=&limit=50 -> 200"
+                            :mode 'replace :expected-revision 3)
+                           4)))
+            (lispm-forget-agent sub)))))))
 
 (ert-deftest lispm-hpma-blackboard-test-leased-task-dag ()
   "Task DAG enforces cycle-freedom, exclusive leases, expiry reclaim, and auto-unblocking."

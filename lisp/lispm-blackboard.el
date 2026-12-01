@@ -125,17 +125,26 @@ creating a new topic (revision 0) or appending may omit EXPECTED-REVISION
 or pass an integer to enforce CAS.  Signal `lispm-blackboard-cas-error'
 on missing or mismatched revision.  Return the new revision integer."
   (let* ((resolved (lispm-blackboard--scope agent scope))
+         (subagent-p (and (lispm-agent-p agent) (lispm-agent-parent agent)))
          (clean-topic (lispm-oneline (string-trim topic) 120))
          (author (symbol-name (lispm-principal-name agent)))
          (stamp (lispm-memory-stamp))
+         (_ (progn
+              (when (string-empty-p clean-topic)
+                (signal 'lispm-blackboard-error '("Blackboard topic must not be empty")))
+              (unless (memq mode '(replace append))
+                (signal 'lispm-blackboard-error
+                        (list (format "Invalid blackboard mode: %S" mode))))
+              (when (and subagent-p (eq resolved 'system))
+                (signal 'lispm-blackboard-error
+                        '("Subagents may not write to the system blackboard")))
+              (when (and subagent-p (not (eq mode 'append)))
+                (signal 'lispm-blackboard-error
+                        '("Subagents may only append (`mode: \"append\"`) to the blackboard; parent agent consolidates topics")))))
          (buffer (lispm-blackboard-buffer agent resolved t))
          (file (buffer-file-name buffer))
          (expected-hash (or (lispm-file-sha256 file) :missing))
          (new-rev 1))
-    (when (string-empty-p clean-topic)
-      (signal 'lispm-blackboard-error '("Blackboard topic must not be empty")))
-    (unless (memq mode '(replace append))
-      (signal 'lispm-blackboard-error (list (format "Invalid blackboard mode: %S" mode))))
     (lispm-memory-commit-buffer
      buffer
      (lambda ()
@@ -158,11 +167,13 @@ on missing or mismatched revision.  Return the new revision integer."
              (setq new-rev (1+ cur-rev))
              (let* ((created (or (and existing (plist-get existing :created)) stamp))
                     (merged-tags (or tags (and existing (plist-get existing :tags))))
-                    (body (if (and existing (eq mode 'append)
-                                   (not (string-empty-p (plist-get existing :body))))
-                              (concat (plist-get existing :body) "\n\n"
-                                      (format "[%s %s]\n%s" stamp author (string-trim content)))
-                            (string-trim content)))
+                    (stamped (format "[%s %s]\n%s" stamp author (string-trim content)))
+                    (body (cond
+                           ((and existing (eq mode 'append)
+                                 (not (string-empty-p (plist-get existing :body))))
+                            (concat (plist-get existing :body) "\n\n" stamped))
+                           ((eq mode 'append) stamped)
+                           (t (string-trim content))))
                     (entry-text
                      (lispm-memory-entry-text
                       clean-topic merged-tags
@@ -214,10 +225,25 @@ publish architectural decisions, interface contracts, and status updates."
   (lispm-blackboard-read lispm-current-agent topic
                          (if (equal scope "system") 'system 'project)))
 
+(defun lispm-blackboard--subagent-action (agent tool input)
+  "Restrict subagents to `append' on the project blackboard."
+  (when (and (lispm-agent-p agent)
+             (lispm-agent-parent agent)
+             (equal (lispm-tool-name tool) "blackboard_write"))
+    (let ((mode (alist-get 'mode input))
+          (scope (alist-get 'scope input)))
+      (cond
+       ((equal scope "system")
+        (cons 'deny "Subagents may not write to the system blackboard."))
+       ((equal mode "replace")
+        (cons 'deny "Subagents may only append (`mode: \"append\"`); parent agent consolidates blackboard topics."))))))
+
+(add-hook 'lispm-tool-action-functions #'lispm-blackboard--subagent-action)
+
 (lispm-deftool blackboard_write
     ((topic string "Short topic title (one line).")
      (content string "Content to publish or append.")
-     (mode string "Whether to replace the topic body or append a timestamped note."
+     (mode string "Whether to replace the topic body (parent agent only) or append a timestamped note."
            :optional t :enum ("replace" "append"))
      (expected_revision integer "Optimistic CAS revision (required when replacing an existing topic; 0 or omit for new topics; optional in append mode)."
                         :optional t)
@@ -225,12 +251,18 @@ publish architectural decisions, interface contracts, and status updates."
      (scope string "Which blackboard to write." :optional t :enum ("project" "system")))
   "Publish or update a topic on the shared blackboard with atomic CAS protection."
   :permission memory
-  (let ((rev (lispm-blackboard-write
-              lispm-current-agent topic content
-              :mode (if (equal mode "append") 'append 'replace)
-              :expected-revision expected_revision
-              :tags (append tags nil)
-              :scope (if (equal scope "system") 'system 'project))))
+  (let* ((subagent-p (and (lispm-agent-p lispm-current-agent)
+                          (lispm-agent-parent lispm-current-agent)))
+         (resolved-mode (cond ((equal mode "append") 'append)
+                              ((equal mode "replace") 'replace)
+                              (subagent-p 'append)
+                              (t 'replace)))
+         (rev (lispm-blackboard-write
+               lispm-current-agent topic content
+               :mode resolved-mode
+               :expected-revision expected_revision
+               :tags (append tags nil)
+               :scope (if (equal scope "system") 'system 'project))))
     (format "Updated blackboard topic \"%s\" (revision %d)."
             (lispm-oneline (string-trim topic) 120) rev)))
 
