@@ -37,8 +37,7 @@
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-tasks"
           "lispm-memory" "lispm-blackboard"
           "lispm-inbox" "lispm-journal" "lispm-session" "lispm-turns"
-          "lispm-conditions" "lispm-budget" "lispm-monitor"
-          "lispm-approval" "lispm-runtime" "lispm-control-plane"
+          "lispm-conditions" "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-lisp-check" "lispm-lisp" "lispm-lisp-macros"
           "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
     (3 . ("lispm-title" "lispm-episodes" "lispm-emacs" "lispm-develop-core"
