@@ -164,14 +164,17 @@
         (let (r1 rbad r2)
           (lispm-merge-queue-enqueue ws-good-1 (lambda (r) (setq r1 r))
                                      :verify-command "sh ./check.sh"
-                                     :commit-uncommitted t)
+                                     :commit-uncommitted t
+                                     :sync-worktree t)
           (lispm-merge-queue-enqueue ws-bad (lambda (r) (setq rbad r))
                                      :verify-command "sh ./check.sh"
-                                     :commit-uncommitted t)
+                                     :commit-uncommitted t
+                                     :sync-worktree t)
           (lispm-merge-queue-enqueue ws-good-2 (lambda (r) (setq r2 r))
                                      :verify-command "sh ./check.sh"
                                      :commit-uncommitted t
-                                     :cleanup-on-merge t)
+                                     :cleanup-on-merge t
+                                     :sync-worktree t)
           (should (lispm-test--wait (lambda () (and r1 rbad r2)) 20))
           ;; ws-good-1 landed and verified!
           (should (eq (plist-get r1 :status) 'ok))
@@ -183,22 +186,89 @@
           (should (plist-get r2 :verified))
           (should (plist-get r2 :cleaned))
           (should-not (file-exists-p (lispm-workspace-path ws-good-2)))
-          ;; Verify HEAD commit tree on main contains BOTH good-1 and good-2, and NO broken.txt!
+          ;; Verify HEAD commit tree AND checked-out working tree/index on main match cleanly!
           (should (equal (string-trim (lispm-test--git main "show" "HEAD:a.txt")) "good-1"))
           (should (equal (string-trim (lispm-test--git main "show" "HEAD:b.txt")) "good-2"))
+          (should (equal (lispm-test--file main "a.txt") "good-1\n"))
+          (should (equal (lispm-test--file main "b.txt") "good-2\n"))
+          (should (equal (string-trim (lispm-test--git main "status" "--porcelain")) ""))
           (should-not (member "broken.txt"
                               (split-string (lispm-test--git main "ls-tree" "--name-only" "HEAD")
                                             "\n" t))))
-        ;; Verify mandatory timeout kills hanging verify_command cleanly.
+        ;; Queue key normalization maps nil, "HEAD", branch name, and full ref identically.
+        (let ((branch-ref (lispm-merge-queue--git-head-ref main)))
+          (should (string-prefix-p "refs/heads/" branch-ref))
+          (let ((short (string-remove-prefix "refs/heads/" branch-ref)))
+            (should (equal (lispm-merge-queue--key ws-bad nil)
+                           (lispm-merge-queue--key ws-bad "HEAD")))
+            (should (equal (lispm-merge-queue--key ws-bad nil)
+                           (lispm-merge-queue--key ws-bad short)))
+            (should (equal (lispm-merge-queue--key ws-bad nil)
+                           (lispm-merge-queue--key ws-bad branch-ref)))))
+        ;; Verify mandatory timeout kills hanging verify_command AND grandchild processes.
         (lispm-test--write (expand-file-name "broken.txt" (lispm-workspace-path ws-bad)) "still-here\n")
-        (let ((rtmo (funcall await
-                             (lambda (cb)
-                               (lispm-merge-queue-enqueue ws-bad cb
-                                                          :verify-command "sleep 10"
-                                                          :verify-timeout 0.4
-                                                          :commit-uncommitted t)))))
+        (let* ((pid-file (expand-file-name "grandchild.pid" tmp))
+               (rtmo (funcall await
+                              (lambda (cb)
+                                (lispm-merge-queue-enqueue
+                                 ws-bad cb
+                                 :verify-command (format "sleep 30 & echo $! > %s; wait"
+                                                         (shell-quote-argument pid-file))
+                                 :verify-timeout 0.4
+                                 :commit-uncommitted t)))))
           (should (eq (plist-get rtmo :status) 'verify-failed))
-          (should (plist-get rtmo :timed-out)))))))
+          (should (plist-get rtmo :timed-out))
+          (when (file-readable-p pid-file)
+            (let ((gpid (string-to-number (string-trim (lispm-test--disk pid-file)))))
+              (when (> gpid 0)
+                (should (lispm-test--wait
+                         (lambda () (not (eql 0 (signal-process gpid 0))))
+                         2))))))))))
+
+(ert-deftest lispm-hpma-blackboard-test-security-cow-and-lease-ownership ()
+  "Verify `verify_command' shell-policy gating, CoW merged-tree verify, and lease ownership."
+  (lispm-test-env
+    ;; 1. `workspace_enqueue_merge' classifies `verify_command' as `shell' and bare merge as `write'.
+    (let ((tool (lispm-get-tool "workspace_enqueue_merge")))
+      (lispm-defrole write-only-merger "May write, may not run shell."
+        :policy '((write . auto) (shell . deny)))
+      (let ((ag (lispm-start 'write-only-merger project)))
+        (should (eq (lispm-tool-action ag tool '((why . "merge only"))) 'auto))
+        (should (eq (lispm-tool-action ag tool '((why . "run cmd") (verify_command . "id")))
+                    'deny))))
+    ;; 2. `cow-clone' runs `verify_command' on the merged candidate tree (origin + clone).
+    (let* ((plain (file-name-as-directory (expand-file-name "cow-orig/" tmp)))
+           (await (lambda (fn)
+                    (let ((done :pending))
+                      (funcall fn (lambda (res &optional err)
+                                    (when err (error "%s" err))
+                                    (setq done res)))
+                      (should (lispm-test--wait (lambda () (not (eq done :pending))) 15))
+                      done))))
+      (make-directory plain t)
+      (lispm-test--write (expand-file-name "part1.txt" plain) "one\n")
+      (let ((ws (funcall await (lambda (cb) (lispm-workspace-create plain cb :kind 'cow-clone :name "cw")))))
+        ;; Concurrent addition in origin + new file in clone: verify sees BOTH in merged tree!
+        (lispm-test--write (expand-file-name "from-origin.txt" plain) "orig\n")
+        (lispm-test--write (expand-file-name "from-clone.txt" (lispm-workspace-path ws)) "clone\n")
+        (let ((res (funcall await
+                            (lambda (cb)
+                              (lispm-merge-queue-enqueue
+                               ws cb
+                               :verify-command "test -f from-origin.txt && test -f from-clone.txt")))))
+          (should (eq (plist-get res :status) 'ok))
+          (should (plist-get res :verified))
+          (should (equal (lispm-test--file plain "from-clone.txt") "clone\n")))))
+    ;; 3. Lease ownership blocks `lispm-tasks-update' from non-owners and releases on session end.
+    (let ((a (lispm-defagent lease-a :role 'assistant :root project))
+          (b (lispm-defagent lease-b :role 'assistant :root project)))
+      (let ((tid (lispm-tasks-add a "Owned task")))
+        (should (lispm-tasks-claim a tid 600))
+        (should-error (lispm-tasks-update b tid "DONE" "hijack")
+                      :type 'lispm-task-claim-error)
+        ;; Session end releases unfinished NEXT lease so `b' can claim immediately.
+        (lispm-tasks-release-owned a)
+        (should (equal (plist-get (lispm-tasks-claim b tid 600) :owner) "lease-b"))))))
 
 (provide 'lispm-hpma-blackboard-test)
 ;;; lispm-hpma-blackboard-test.el ends here

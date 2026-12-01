@@ -212,9 +212,17 @@ TO-CHANGE is passed to `lispm-memory-visit'."
                                         entries)))
          (deps-supplied (not (eq depends-on :unspecified)))
          (norm-deps (and deps-supplied (lispm-tasks--normalize-deps depends-on)))
+         (existing (or (gethash id before-map)
+                       (error "No task with ID %s" id)))
+         (caller (and (lispm-principal-p agent)
+                      (symbol-name (lispm-principal-name agent))))
          (unblocked nil))
-    (unless (gethash id before-map)
-      (error "No task with ID %s" id))
+    (when (and caller
+               (lispm-task-lease-active-p existing (float-time))
+               (not (equal (plist-get existing :owner) caller)))
+      (signal 'lispm-task-claim-error
+              (list (format "Task %s is actively leased by %s"
+                            id (plist-get existing :owner)))))
     (when deps-supplied
       (lispm-tasks-cycle-p entries id norm-deps))
     (lispm-memory-commit-buffer
@@ -347,6 +355,40 @@ Return claimed task plist, or nil when ID is nil and no task is ready."
         (lispm-tasks-renew-owned agent)))))
 
 (add-hook 'lispm-tool-call-functions #'lispm-tasks--on-tool-call)
+
+(defun lispm-tasks-release-owned (agent)
+  "Release unfinished `NEXT' leases held by AGENT when its session ends."
+  (when (and (lispm-principal-p agent) (file-exists-p (lispm-tasks-file agent)))
+    (let* ((owner (symbol-name (lispm-principal-name agent)))
+           (buffer (lispm-tasks-buffer agent t))
+           (file (buffer-file-name buffer))
+           (expected (or (lispm-file-sha256 file) :missing))
+           (entries (lispm-memory-entries buffer))
+           (by-id (lispm-tasks--index entries))
+           (owned (seq-filter (lambda (e)
+                                (and (equal (plist-get e :todo) "NEXT")
+                                     (equal (plist-get e :owner) owner)))
+                              entries)))
+      (remhash owner lispm-tasks--last-renew)
+      (when owned
+        (condition-case nil
+            (lispm-memory-commit-buffer
+             buffer
+             (lambda ()
+               (save-excursion
+                 (save-restriction
+                   (widen)
+                   (dolist (e (reverse owned))
+                     (goto-char (plist-get e :beg))
+                     (org-entry-delete nil "OWNER")
+                     (org-entry-delete nil "LEASE_UNTIL")
+                     (lispm-tasks--set-heading-state
+                      (plist-get e :beg)
+                      (if (lispm-task-deps-satisfied-p e by-id) "TODO" "BLOCKED"))))))
+             expected)
+          (error nil))))))
+
+(add-hook 'lispm-session-end-functions #'lispm-tasks-release-owned)
 
 (defun lispm-tasks-list (agent &optional include-done)
   "Return AGENT's tasks formatted as text; include closed if INCLUDE-DONE."
