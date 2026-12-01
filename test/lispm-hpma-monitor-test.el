@@ -214,11 +214,27 @@
 (ert-deftest lispm-hpma-monitor-test-multistep-escalate ()
   "Verify productive tool names and step-local `escalate' delivery."
   (lispm-test-env
-    ;; 1. `escalate' concurrency is exclusive (`editor') and productive tool names match registry.
+    ;; 1. `escalate' concurrency is exclusive (`editor'), productive tools exist,
+    ;; and subagents are routed back to their parent agent instead of parking on human.
     (should (equal (lispm-tool-concurrency-spec (lispm-get-tool "escalate") nil) '(editor)))
     (dolist (tname '("eval_elisp" "workspace_enqueue_merge"))
       (should (member tname lispm-monitor--productive-tools))
       (should (lispm-get-tool tname)))
+    (lispm-defrole helper-role :description "Helper role" :tools '(escalate))
+    (let* ((lead (lispm-defagent lead-sup :role 'helper-role :root project))
+           (sub (lispm-make-agent (lispm-get-role 'helper-role) project :name 'sub-esc)))
+      (setf (lispm-agent-parent sub) (lispm-agent-id lead)
+            (lispm-agent-policy sub) '((read . auto)))
+      (unwind-protect
+          (progn
+            (should-error (lispm-monitor-queue-escalation sub "Ambiguous spec")
+                          :type 'lispm-monitor-error)
+            (pcase-let ((`(,txt . ,errp)
+                         (lispm-test--call sub "escalate"
+                                           '((summary . "Ambiguous spec")))))
+              (should errp)
+              (should (string-search (lispm-agent-id lead) txt))))
+        (lispm-forget-agent sub)))
     ;; 2. Multi-step `escalate' followed by later `loop-detected -> escalate -> answer' preserves Step 1.
     (let* ((lispm-monitor-loop-threshold 2)
            (agent (lispm-defagent multi-esc :root project

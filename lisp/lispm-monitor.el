@@ -357,6 +357,10 @@ Return the list of resumed trigger names."
 
 (defun lispm-monitor-queue-escalation (agent summary &optional options severity)
   "Queue an `escalated' condition for AGENT with SUMMARY, OPTIONS, SEVERITY."
+  (when (and (lispm-agent-p agent) (lispm-agent-parent agent))
+    (signal 'lispm-monitor-error
+            (list (format "Subagents may not escalate directly to the human; report the blocker and options back to parent session %s."
+                          (lispm-agent-parent agent)))))
   (let* ((opts (seq-remove #'string-blank-p
                            (mapcar (lambda (x) (string-trim (format "%s" x)))
                                    (append options nil))))
@@ -369,6 +373,18 @@ Return the list of resumed trigger names."
                    :severity sev)
              lispm-monitor--pending-escalations)
     "Escalation recorded; waiting for human guidance."))
+
+(defun lispm-monitor--subagent-action (agent tool _input)
+  "Direct subagents to report blockers to their parent instead of `escalate'."
+  (when (and (lispm-agent-p agent)
+             (lispm-agent-parent agent)
+             (equal (lispm-tool-name tool) "escalate"))
+    (cons 'deny
+          (format "%s is a delegated subagent; report the ambiguity and options back to parent session %s instead of calling `escalate`."
+                  (lispm-agent-name agent)
+                  (lispm-agent-parent agent)))))
+
+(add-hook 'lispm-tool-action-functions #'lispm-monitor--subagent-action)
 
 (lispm-deftool escalate
     ((summary string "Concise summary of the decision, risk, or ambiguity.")
@@ -460,8 +476,12 @@ contains an unanswered `escalate' call; never mutate earlier steps."
   (lispm-conditions-tell-for-user
    agent
    (format "Loop monitor (%s) Do not repeat the same tool call and arguments. \
-Re-examine your assumptions, try a distinct approach, or call `escalate` if blocked."
-           (plist-get condition :message))))
+Re-examine your assumptions, try a distinct approach, or %s if blocked."
+           (plist-get condition :message)
+           (if (lispm-agent-parent agent)
+               (format "report the blocker back to parent session %s"
+                       (lispm-agent-parent agent))
+             "call `escalate`"))))
 
 (defun lispm-monitor-restart-escalate (agent condition _value)
   "Park AGENT at an `escalated' condition from `loop-detected' CONDITION."
