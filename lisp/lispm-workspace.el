@@ -732,7 +732,7 @@ not being merged (force deletes it)." (abbreviate-file-name path) branch)
 (defun lispm-workspace-finalize-reply (workspace _agent-name reply-text callback)
   "Format post-reply worktree status for WORKSPACE appended to REPLY-TEXT.
 Removes WORKSPACE if it left no changes, then passes final text to CALLBACK."
-  (let* ((ws (if (lispm-workspace-p workspace) workspace (lispm-workspace-get workspace)))
+  (let* ((ws (lispm-workspace-resolve workspace))
          (path (and ws (lispm-workspace-path ws)))
          (branch (and ws (lispm-workspace-branch ws)))
          (base (and ws (or (lispm-workspace-base-ref ws) "HEAD")))
@@ -1148,7 +1148,7 @@ Uses `git merge-tree --write-tree' and CAS `git update-ref' for
 `git-worktree', or SHA-256 CAS writes for `cow-clone'.  Optional
 VERIFY-FUNCTION is called with `(CANDIDATE-DIR DONE)' before advancing
 origin; SYNC-WORKTREE also updates a checked-out origin tree."
-  (let* ((ws (if (lispm-workspace-p workspace) workspace (lispm-workspace-get workspace)))
+  (let* ((ws (lispm-workspace-resolve workspace))
          (max-retries (or max-retries 4)))
     (cond
      ((null ws)

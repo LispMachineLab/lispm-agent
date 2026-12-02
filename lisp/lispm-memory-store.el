@@ -423,18 +423,55 @@ A character's conversations, wherever they are, have the character's."
       (seq-filter #'file-readable-p
                   (sort (directory-files dir t "\\`[0-9].*\\.org\\'") #'string>)))))
 
+(defun lispm-memory--live-session-set ()
+  "Return a hash-table set of `file-truename' paths of all active agent sessions."
+  (let ((live (make-hash-table :test #'equal)))
+    (dolist (ag (lispm-agents))
+      (when-let* ((buf (lispm-agent-buffer ag))
+                  ((buffer-live-p buf))
+                  (file (buffer-file-name buf)))
+        (puthash (file-truename file) t live)))
+    live))
+
+(defun lispm-memory--system-session-file-p (file)
+  "Non-nil when session FILE carries `#+lispm_system: t' in its header."
+  (with-temp-buffer
+    (when (condition-case nil
+              (progn (insert-file-contents file nil 0 1024) t)
+            (file-error nil))
+      (equal (cdr (assoc "system" (lispm-transcript-keywords))) "t"))))
+
 (defun lispm-memory--session-files (agent)
   "Return readable archived `sessions/*.org' files for AGENT, newest first.
-Excludes AGENT's live active session file so in-progress turns never leak."
-  (let ((dir (expand-file-name "sessions/" (lispm-home-directory agent)))
-        (live (and (lispm-agent-p agent)
-                   (buffer-live-p (lispm-agent-buffer agent))
-                   (buffer-file-name (lispm-agent-buffer agent)))))
-    (when (file-directory-p dir)
-      (seq-filter (lambda (file)
-                    (and (file-readable-p file)
-                         (not (and live (file-equal-p file live)))))
-                  (sort (directory-files dir t "\\.org\\'") #'string>)))))
+Excludes all active live sessions across `(lispm-agents)' so in-progress
+turns of AGENT or its concurrent siblings never leak."
+  (let* ((home-sess (expand-file-name "sessions/" (lispm-home-directory agent)))
+         (sys-p (and (lispm-agent-p agent) (lispm-agent-system agent)))
+         (live (lispm-memory--live-session-set))
+         (seen (make-hash-table :test #'equal))
+         files)
+    (when (file-directory-p home-sess)
+      (dolist (file (directory-files home-sess t "\\.org\\'"))
+        (when (file-readable-p file)
+          (let ((true (file-truename file)))
+            (when (and (not (gethash true live))
+                       (not (gethash true seen)))
+              (puthash true t seen)
+              (push file files))))))
+    (when sys-p
+      (dolist (file (file-expand-wildcards
+                     (expand-file-name "projects/*/sessions/*.org" lispm-directory)
+                     t))
+        (when (file-readable-p file)
+          (let ((true (file-truename file)))
+            (when (and (not (gethash true live))
+                       (not (gethash true seen))
+                       (lispm-memory--system-session-file-p file))
+              (puthash true t seen)
+              (push file files))))))
+    (sort files (lambda (a b)
+                  (string> (file-name-nondirectory a)
+                           (file-name-nondirectory b))))))
 
 (defun lispm-memory--query-regex-p (query)
   "Non-nil when QUERY uses ERE metacharacters rather than plain words."
@@ -492,10 +529,40 @@ Excludes AGENT's live active session file so in-progress turns never leak."
     (format "## [Session %s] %s" base title))
    (t (format "## [Session %s]" base))))
 
+(defun lispm-memory--prose-spans (body-beg next-top session-p kind)
+  "Return `(BEG . END)' prose spans inside `[BODY-BEG, NEXT-TOP)'.
+In session `* Assistant' sections, collects both any lead text and all
+`** Reply' subsections while skipping `** Thinking' and tool calls."
+  (if (not session-p)
+      (and (< body-beg next-top) (list (cons body-beg next-top)))
+    (let ((first-l2 (save-excursion
+                      (goto-char body-beg)
+                      (if (re-search-forward "^\\*\\*+ " next-top t)
+                          (match-beginning 0)
+                        next-top)))
+          spans)
+      (when (< body-beg first-l2)
+        (push (cons body-beg first-l2) spans))
+      (when (eq kind 'assistant)
+        (save-excursion
+          (goto-char first-l2)
+          (while (re-search-forward "^\\*\\* +Reply[ \t]*$" next-top t)
+            (forward-line 1)
+            (lispm-memory--skip-drawer next-top)
+            (let ((rbeg (point))
+                  (rend (if (re-search-forward "^\\*\\*+ " next-top t)
+                            (match-beginning 0)
+                          next-top)))
+              (when (< rbeg rend)
+                (push (cons rbeg rend) spans))
+              (goto-char rend)))))
+      (nreverse spans))))
+
 (defun lispm-memory--scan-buffer (file order-idx regexp terms session-p max-hunks)
   "Search prose sections of archive FILE buffer for REGEXP; return hunk plists.
-In session transcripts, skips `* System', `* Condition', `:ignore:' sections,
-`:PROPERTIES:' drawers, and `**' tool-call / thinking blocks."
+In session transcripts, searches `* Summary', `* User', and `** Reply'
+prose while skipping `* System', `* Condition', `:ignore:' sections,
+`:PROPERTIES:' drawers, `** Thinking', and `**'/`***' tool blocks."
   (save-excursion
     (save-restriction
       (widen)
@@ -520,16 +587,13 @@ In session transcripts, skips `* System', `* Condition', `:ignore:' sections,
             (forward-line 1)
             (unless ignored
               (lispm-memory--skip-drawer next-top)
-              (let ((body-beg (point))
-                    (body-end (if session-p
-                                  (save-excursion
-                                    (if (re-search-forward "^\\*\\*+ " next-top t)
-                                        (match-beginning 0)
-                                      next-top))
-                                next-top)))
+              (pcase-dolist (`(,span-beg . ,span-end)
+                             (lispm-memory--prose-spans
+                              (point) next-top session-p kind))
+                (goto-char span-beg)
                 (while (and (< (length hunks) max-hunks)
-                            (< (point) body-end)
-                            (re-search-forward regexp body-end t))
+                            (< (point) span-end)
+                            (re-search-forward regexp span-end t))
                   (let ((m-beg (match-beginning 0))
                         (m-end (match-end 0)))
                     (if (= m-beg m-end)
@@ -537,11 +601,11 @@ In session transcripts, skips `* System', `* Condition', `:ignore:' sections,
                       (let* ((win-beg (save-excursion
                                         (goto-char m-beg)
                                         (forward-line -2)
-                                        (max body-beg (point))))
+                                        (max span-beg (point))))
                              (win-end (save-excursion
                                         (goto-char m-end)
                                         (forward-line 3)
-                                        (min body-end (point))))
+                                        (min span-end (point))))
                              (body (lispm-memory--truncate-lines
                                     (buffer-substring-no-properties win-beg win-end)))
                              (low (downcase body))

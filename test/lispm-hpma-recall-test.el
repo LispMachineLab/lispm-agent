@@ -62,20 +62,28 @@
                 "* User\n"
                 "How did we tune keepalive?\n"
                 "* Assistant\n"
-                ",* Escaped heading: set SO_KEEPALIVE idle to 30s.\n"
                 "** Thinking: internal thought\n"
                 "#+begin_src json\n{\"thought\":\"raw_thinking_blob_sentinel\"}\n#+end_src\n"
+                "** Reply\n"
+                ",* Escaped heading: set SO_KEEPALIVE idle to 30s.\n"
                 "** DONE read_file  calc.py\n"
                 ":PROPERTIES:\n:TOOL_ID: call_1\n:END:\n"
                 "*** Result\n"
-                "#+begin_example\nraw_tool_result_dump_sentinel\n#+end_example\n"))
-      (when (and live-file (buffer-live-p live-buf))
-        (with-current-buffer live-buf
-          (let ((inhibit-read-only t))
-            (goto-char (point-max))
-            (insert "\n* User\ndirty_live_session_secret_token\n")
-            (let ((inhibit-message t) (lispm-inhibit-triggers t))
-              (save-buffer)))))
+                "#+begin_example\nraw_tool_result_dump_sentinel\n#+end_example\n"
+                "** Reply\n"
+                "Also enabled TCP_NODELAY_SECOND_REPLY_TOKEN after verifying.\n"))
+      ;; Active session of BOTH `agent' AND a concurrent sibling agent must be excluded!
+      (let* ((sibling (lispm-defagent sibling-worker :root project))
+             (sib-buf (lispm-session-buffer sibling)))
+        (dolist (pair (list (cons live-buf "dirty_live_session_secret_token")
+                            (cons sib-buf "dirty_sibling_live_session_token")))
+          (when (and (buffer-live-p (car pair)) (buffer-file-name (car pair)))
+            (with-current-buffer (car pair)
+              (let ((inhibit-read-only t))
+                (goto-char (point-max))
+                (insert "\n* User\n" (cdr pair) "\n")
+                (let ((inhibit-message t) (lispm-inhibit-triggers t))
+                  (save-buffer)))))))
       (let* ((mem-file (lispm-memory-file agent))
              (before-sha (lispm-file-sha256 mem-file)))
         ;; 1. Explicit `episodes' search (multi-word + CJK + skips `:PROPERTIES:').
@@ -87,20 +95,24 @@
         (should (string-match-p
                  "\\[Episode 2026-W41\\] Summary\n完成了分布式账本"
                  (lispm-memory-recall agent "分布式账本" nil "episodes")))
-        ;; 2. Explicit `sessions' search distinguishes `* Summary' vs `* Assistant',
-        ;;    unescapes `,*', and excludes `* System', `:ignore:', `** Thinking',
-        ;;    `*** Result' dumps, and active live sessions!
+        ;; 2. Explicit `sessions' search finds `* Summary' and BOTH `** Reply' blocks
+        ;;    (even after `** Thinking' and `** DONE read_file'), while excluding
+        ;;    `* System', `:ignore:', `** Thinking', `*** Result', and ALL live sessions!
         (should (string-match-p
                  "\\[Session summary 20261001-120000-aaaa\\]\nFixed WebSocket backpressure"
                  (lispm-memory-recall agent "WebSocket fragmentation" nil "sessions")))
         (should (string-match-p
                  "\\[Session 20261001-120000-aaaa\\] Assistant\n\\* Escaped heading: set SO_KEEPALIVE"
                  (lispm-memory-recall agent "SO_KEEPALIVE" nil "sessions")))
+        (should (string-match-p
+                 "TCP_NODELAY_SECOND_REPLY_TOKEN"
+                 (lispm-memory-recall agent "TCP_NODELAY_SECOND_REPLY_TOKEN" nil "sessions")))
         (dolist (noise '("sentinel_only_in_system_prompt"
                          "ignored_draft_note_sentinel"
                          "raw_thinking_blob_sentinel"
                          "raw_tool_result_dump_sentinel"
-                         "dirty_live_session_secret_token"))
+                         "dirty_live_session_secret_token"
+                         "dirty_sibling_live_session_token"))
           (should (equal (lispm-memory-recall agent noise nil "sessions")
                          "Nothing matches in the selected archive.")))
         ;; 3. Regex alternation (`foo|bar') and malformed regex (`unclosed[bracket') fallback.
@@ -126,9 +138,18 @@
 (ert-deftest lispm-hpma-recall-test-system-sessions-guards-and-symlinks ()
   "System agent recalls `system/sessions/'; symlink & multi-project workspace invariants hold."
   (lispm-test-env
-    ;; 1. System agent resolves `system/sessions/' without creating a bogus project slug.
+    ;; 1. System agent recalls both `system/sessions/' and retired `#+lispm_system: t' sessions.
     (let* ((sys (lispm-system-agent))
-           (sys-sess (expand-file-name "sessions/" (lispm-system-directory))))
+           (sys-sess (expand-file-name "sessions/" (lispm-system-directory)))
+           (prior-sys (lispm-make-agent 'assistant project :system t))
+           (prior-buf (lispm-session-buffer prior-sys)))
+      (with-current-buffer prior-buf
+        (let ((inhibit-read-only t))
+          (goto-char (point-max))
+          (insert "\n* Assistant\n** Reply\nConfigured PF_ANCHOR_FIREWALL_RULE on host.\n")
+          (let ((inhibit-message t) (lispm-inhibit-triggers t))
+            (save-buffer))))
+      (lispm-retire prior-sys)
       (make-directory sys-sess t)
       (with-temp-file (expand-file-name "20261105-090000-sys1.org" sys-sess)
         (insert "* Summary\nConfigured launchd plist keepalive daemon.\n"))
@@ -136,6 +157,11 @@
                "launchd plist"
                (car (lispm-test--call sys "recall"
                                       '((query . "launchd|keepalive")
+                                        (source . "sessions"))))))
+      (should (string-match-p
+               "PF_ANCHOR_FIREWALL_RULE"
+               (car (lispm-test--call sys "recall"
+                                      '((query . "PF_ANCHOR_FIREWALL_RULE")
                                         (source . "sessions")))))))
     ;; 2. Symlinked `lispm-directory' resolves partitioned git root accurately.
     (let* ((real-home (expand-file-name "real-home/" tmp))
