@@ -123,8 +123,10 @@ Nil disables automatic stall suspension."
 
 (defun lispm-monitor-input-hash (input)
   "Return deterministic SHA-256 hex digest of tool INPUT."
-  (secure-hash 'sha256
-               (lispm-json-encode (lispm-monitor-canonicalize-input input))))
+  (let ((print-length nil)
+        (print-level nil))
+    (secure-hash 'sha256
+                 (prin1-to-string (lispm-monitor-canonicalize-input input)))))
 
 (defun lispm-monitor-loop-verdict-p (verdict)
   "Return non-nil when VERDICT is a detected loop descriptor plist."
@@ -392,10 +394,13 @@ Return the list of resumed trigger names."
               :optional t :items ((type . "string")))
      (severity string "Urgency level (default \"medium\")."
                :optional t :enum ("low" "medium" "high")))
-  "Pause the current turn and ask the human for guidance or a decision.
-Use when facing high-risk irreversible actions, ambiguous requirements,
-or repeated blockers."
+  "Pause an unattended or autonomous turn and park it in `lispm-agenda' for
+human guidance.  Use in background, timer, or autonomous runs when facing
+high-risk irreversible actions or ambiguous requirements; in normal
+interactive chat, ask the user directly in your reply instead."
   :permission read
+  :deferred t
+  :keywords '("human guidance" "unattended blocker" "pause turn")
   :concurrency 'editor
   (lispm-monitor-queue-escalation lispm-current-agent summary options severity))
 
@@ -481,7 +486,7 @@ Re-examine your assumptions, try a distinct approach, or %s if blocked."
            (if (lispm-agent-parent agent)
                (format "report the blocker back to parent session %s"
                        (lispm-agent-parent agent))
-             "call `escalate`"))))
+             "call `escalate` (which `search_tools` finds)"))))
 
 (defun lispm-monitor-restart-escalate (agent condition _value)
   "Park AGENT at an `escalated' condition from `loop-detected' CONDITION."

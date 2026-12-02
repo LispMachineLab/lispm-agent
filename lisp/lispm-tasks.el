@@ -60,9 +60,9 @@ TO-CHANGE is passed to `lispm-memory-visit'."
   (lispm-memory-visit
    (lispm-tasks-file agent)
    (format "#+title: Tasks of %s\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"
-           (if (lispm-agent-system agent)
+           (if (and (lispm-agent-p agent) (lispm-agent-system agent))
                "the system"
-             (abbreviate-file-name (lispm-agent-root agent))))
+             (abbreviate-file-name (lispm-principal-root agent))))
    to-change))
 
 (defalias 'lispm-tasks--buffer #'lispm-tasks-buffer)
@@ -209,8 +209,6 @@ TO-CHANGE is passed to `lispm-memory-visit'."
           (org-entry-delete nil "LEASE_UNTIL")
           (lispm-tasks--set-heading-state (plist-get cand :beg) "BLOCKED")))))))
 
-(defalias 'lispm-tasks--promote-unblocked #'lispm-tasks--sync-blocked)
-
 (cl-defun lispm-tasks-update (agent id &optional state note (depends-on :unspecified))
   "Set task ID of AGENT to STATE, append NOTE, and/or update DEPENDS-ON."
   (when (and state (not (member state lispm-tasks--states)))
@@ -230,6 +228,14 @@ TO-CHANGE is passed to `lispm-memory-visit'."
          (caller (and (lispm-principal-p agent)
                       (symbol-name (lispm-principal-name agent))))
          (unblocked nil))
+    (when (and (lispm-agent-p agent)
+               (lispm-agent-parent agent)
+               (lispm-agent-workspace agent)
+               (not (eq (lispm-workspace-kind (lispm-agent-workspace agent)) 'shared))
+               (member state '("DONE" "CANCELLED")))
+      (signal 'lispm-task-error
+              (list (format "Isolated subagent %s cannot mark task %s %s before merge; omit state to append a note so parent session %s marks it DONE after merging"
+                            caller id state (lispm-agent-parent agent)))))
     (when (and caller
                (lispm-task-lease-active-p existing (float-time))
                (not (equal (plist-get existing :owner) caller)))
@@ -260,7 +266,7 @@ TO-CHANGE is passed to `lispm-memory-visit'."
                (org-entry-delete nil "LEASE_UNTIL"))
              (when state
                (lispm-tasks--set-heading-state (plist-get task :beg) state)))
-           (lispm-tasks--promote-unblocked buffer)
+           (lispm-tasks--sync-blocked buffer)
            (let* ((final-entries (lispm-memory-entries buffer))
                   (final-map (lispm-tasks--index final-entries)))
              (setq unblocked

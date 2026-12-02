@@ -184,6 +184,53 @@ NAME records the short worktree name."
     (or (gethash id lispm-workspace--registry)
         (lispm-workspace--load-file (lispm-workspace--store-file id)))))
 
+(defun lispm-workspace--canon-origin (root)
+  "Return canonical main-worktree directory for ROOT, or nil."
+  (when (and (stringp root) (not (string-empty-p root)))
+    (let ((main (lispm-main-worktree root)))
+      (if (file-remote-p main)
+          (file-name-as-directory main)
+        (lispm-workspace--canon-dir main)))))
+
+(defun lispm-workspace-resolve (designator &optional origin)
+  "Resolve DESIGNATOR (struct, ID, name, branch, or path) to a workspace.
+When ORIGIN is non-nil, short name/branch matches must belong to ORIGIN's
+project, preferring the most recently created workspace."
+  (cond
+   ((lispm-workspace-p designator) designator)
+   ((and (stringp designator) (not (string-empty-p (string-trim designator))))
+    (let ((trimmed (string-trim designator)))
+      (or (lispm-workspace-get trimmed)
+          (when (or (file-name-absolute-p trimmed)
+                    (string-prefix-p "~" trimmed))
+            (lispm-workspace-find-by-path trimmed))
+          (progn
+            (lispm-workspace--load-all)
+            (let ((want-origin (lispm-workspace--canon-origin origin))
+                  best
+                  (best-ts -1.0))
+              (maphash
+               (lambda (_id ws)
+                 (when (and (not (eq (lispm-workspace-kind ws) 'shared))
+                            (or (null want-origin)
+                                (equal (lispm-workspace--canon-origin
+                                        (lispm-workspace-origin ws))
+                                       want-origin))
+                            (or (equal (plist-get (lispm-workspace-metadata ws) :name)
+                                       trimmed)
+                                (equal (lispm-workspace-branch ws) trimmed)
+                                (when-let* ((p (lispm-workspace-path ws)))
+                                  (equal (file-name-nondirectory
+                                          (directory-file-name p))
+                                         trimmed))))
+                   (let ((ts (or (plist-get (lispm-workspace-metadata ws) :created-at)
+                                 0.0)))
+                     (when (>= ts best-ts)
+                       (setq best ws
+                             best-ts ts)))))
+               lispm-workspace--registry)
+              best)))))))
+
 (defun lispm-workspace-find-by-path (root)
   "Return the registered workspace containing ROOT, or nil."
   (when (and (stringp root) (not (file-remote-p root)))
@@ -339,26 +386,30 @@ Calls CALLBACK with `(REPO ERR)'."
     (sort alist (lambda (a b) (string< (car a) (car b))))))
 
 (defun lispm-workspace--copy-cow (origin target callback)
-  "Copy ORIGIN contents into TARGET asynchronously using CoW when available.
+  "Copy ORIGIN contents into TARGET using kernel CoW (`cp') or `copy-directory'.
 Calls CALLBACK with nil on success, or an error string."
   (let* ((src (concat (directory-file-name (expand-file-name origin)) "/."))
          (dst (directory-file-name (expand-file-name target)))
-         (primary (if (eq system-type 'darwin)
-                      (list "-cRp" src dst)
-                    (list "-a" "--reflink=auto" src dst)))
-         (fallback (list "-Rp" src dst)))
+         (cow-args (if (eq system-type 'darwin)
+                       (list "-cRp" src dst)
+                     (list "-a" "--reflink=auto" src dst)))
+         (native-fallback
+          (lambda ()
+            (condition-case err
+                (progn
+                  (copy-directory (file-name-as-directory (expand-file-name origin))
+                                  (file-name-as-directory dst)
+                                  t t t)
+                  (funcall callback nil))
+              (file-error (funcall callback (error-message-string err)))))))
     (make-directory target t)
-    (lispm-exec "cp" primary
-                (lambda (exit _out err)
-                  (if (eql exit 0)
-                      (funcall callback nil)
-                    (lispm-exec "cp" fallback
-                                (lambda (exit2 _out2 err2)
-                                  (if (eql exit2 0)
-                                      (funcall callback nil)
-                                    (funcall callback
-                                             (let ((msg (string-trim (if (string-empty-p err2) err err2))))
-                                               (if (string-empty-p msg) "Failed to copy workspace" msg)))))))))))
+    (if (executable-find "cp")
+        (lispm-exec "cp" cow-args
+                    (lambda (exit _out _err)
+                      (if (eql exit 0)
+                          (funcall callback nil)
+                        (funcall native-fallback))))
+      (funcall native-fallback))))
 
 ;;;; Workspace Creation
 
@@ -681,7 +732,7 @@ not being merged (force deletes it)." (abbreviate-file-name path) branch)
 (defun lispm-workspace-finalize-reply (workspace _agent-name reply-text callback)
   "Format post-reply worktree status for WORKSPACE appended to REPLY-TEXT.
 Removes WORKSPACE if it left no changes, then passes final text to CALLBACK."
-  (let* ((ws (if (lispm-workspace-p workspace) workspace (lispm-workspace-get workspace)))
+  (let* ((ws (lispm-workspace-resolve workspace))
          (path (and ws (lispm-workspace-path ws)))
          (branch (and ws (lispm-workspace-branch ws)))
          (base (and ws (or (lispm-workspace-base-ref ws) "HEAD")))
@@ -697,13 +748,22 @@ Removes WORKSPACE if it left no changes, then passes final text to CALLBACK."
           (err (funcall callback (concat reply-text "\n\n" err)))
           (state
            (funcall callback
-                    (format "%s\n\nIts work is in the worktree %s, on the branch %s, made from %s.\n%s\
-Take it from there (the worktree skill says how); worktree_remove %s removes it."
-                            reply-text
-                            (abbreviate-file-name path)
-                            (or branch "(detached)")
-                            (substring base 0 (min 7 (length base)))
-                            state name)))
+                    (if (eq (lispm-workspace-kind ws) 'cow-clone)
+                        (format "%s\n\nIts work is in the isolated workspace %s.\n%s\
+Take it from there (workspace_id: %s; `workspace_enqueue_merge`, which `search_tools` finds, reconciles it)."
+                                reply-text
+                                (abbreviate-file-name path)
+                                state
+                                (lispm-workspace-id ws))
+                      (format "%s\n\nIts work is in the worktree %s, on the branch %s, made from %s.\n%s\
+Take it from there (workspace_id: %s; `workspace_enqueue_merge` or the worktree skill, which `search_tools` finds, reconciles it); worktree_remove %s removes it."
+                              reply-text
+                              (abbreviate-file-name path)
+                              (or branch "(detached)")
+                              (substring base 0 (min 7 (length base)))
+                              state
+                              (lispm-workspace-id ws)
+                              name))))
           (t
            (lispm-workspace-remove
             ws
@@ -1088,7 +1148,7 @@ Uses `git merge-tree --write-tree' and CAS `git update-ref' for
 `git-worktree', or SHA-256 CAS writes for `cow-clone'.  Optional
 VERIFY-FUNCTION is called with `(CANDIDATE-DIR DONE)' before advancing
 origin; SYNC-WORKTREE also updates a checked-out origin tree."
-  (let* ((ws (if (lispm-workspace-p workspace) workspace (lispm-workspace-get workspace)))
+  (let* ((ws (lispm-workspace-resolve workspace))
          (max-retries (or max-retries 4)))
     (cond
      ((null ws)

@@ -202,13 +202,12 @@ Invoke CALLBACK with `(EXIT OUTPUT TIMED-OUT-P SANDBOX-ERR)'."
 
 (cl-defun lispm-merge-queue-enqueue (workspace callback &key target-ref verify-command
                                                verify-timeout message commit-uncommitted
-                                               cleanup-on-merge max-retries sync-worktree)
+                                               cleanup-on-merge max-retries
+                                               (sync-worktree t))
   "Enqueue WORKSPACE for serialized verified merge reconciliation.
 CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 `conflict', `verify-failed', or `error')."
-  (let ((ws (if (lispm-workspace-p workspace)
-                workspace
-              (lispm-workspace-get workspace))))
+  (let ((ws (lispm-workspace-resolve workspace)))
     (if (null ws)
         (funcall callback (list :status 'error :error "Workspace not found"))
       (let* ((key (lispm-merge-queue--key ws target-ref))
@@ -267,9 +266,11 @@ CALLBACK receives a result plist keyed by `:status' (`ok', `noop',
 ;;;; Tool
 
 (defun lispm-merge-queue--resolve-workspace (agent workspace-id)
-  "Resolve WORKSPACE-ID or AGENT's attached workspace."
-  (cond ((and workspace-id (not (string-empty-p workspace-id)))
-         (lispm-workspace-get workspace-id))
+  "Resolve WORKSPACE-ID (ID, name, branch, or path) or AGENT's workspace."
+  (cond ((and workspace-id (not (string-empty-p (string-trim workspace-id))))
+         (lispm-workspace-resolve workspace-id
+                                  (and (lispm-principal-p agent)
+                                       (lispm-principal-root agent))))
         ((and (lispm-agent-p agent) (lispm-agent-workspace agent))
          (lispm-agent-workspace agent))))
 
@@ -299,25 +300,27 @@ Subagents must return their workspace ID to their parent agent for review."
      (commit_uncommitted boolean "Auto-commit dirty files in the workspace first."
                          :optional t)
      (cleanup boolean "Remove the workspace after a clean merge." :optional t)
-     (sync_worktree boolean "Also update origin's checked-out working tree when clean."
+     (sync_worktree boolean "Update origin's checked-out working tree too (default true; pass false for ref-only)."
                     :optional t))
   "Enqueue an isolated workspace into the serialized merge queue, optionally
 gating target-ref advancement on a passing verification command."
   :permission shell
+  :deferred t
+  :keywords '("merge queue" "reconcile worktree" "isolated workspace" "verify merge")
   :class (lambda (_ws _target verify_command &rest _)
            (unless (and (stringp verify_command) (not (string-blank-p verify_command)))
              'write))
   :targets (lambda (&optional workspace_id &rest _)
-             (if-let* ((ws (lispm-merge-queue--resolve-workspace
-                            lispm-current-agent workspace_id))
-                       (origin (lispm-workspace-origin ws)))
-                 (list origin)
-               t))
-  :deferred t
+             (when-let* ((ws (lispm-merge-queue--resolve-workspace
+                              lispm-current-agent workspace_id))
+                         (origin (lispm-workspace-origin ws)))
+               (list origin)))
   :async t
   :concurrency 'parallel
   (let* ((agent lispm-current-agent)
-         (ws (lispm-merge-queue--resolve-workspace agent workspace_id)))
+         (ws (lispm-merge-queue--resolve-workspace agent workspace_id))
+         (raw-sync (assq 'sync_worktree (plist-get lispm-current-call :input)))
+         (sync-p (if raw-sync sync_worktree t)))
     (if (null ws)
         (funcall done "No workspace specified or attached to this agent." t)
       (lispm-merge-queue-enqueue
@@ -331,7 +334,7 @@ gating target-ref advancement on a passing verification command."
        :verify-timeout verify_timeout
        :commit-uncommitted commit_uncommitted
        :cleanup-on-merge cleanup
-       :sync-worktree sync_worktree))))
+       :sync-worktree sync-p))))
 
 (provide 'lispm-merge-queue)
 ;;; lispm-merge-queue.el ends here

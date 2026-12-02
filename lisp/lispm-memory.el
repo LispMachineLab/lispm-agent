@@ -449,12 +449,23 @@ the current task."
                          (pcase scope ("role" 'role) ("self" 'self) (_ 'project))))
 
 (lispm-deftool recall
-    ((query string "Words to look for; entries containing all of them are returned. An empty string lists all titles.")
-     (role string "Also read the role memory of another role instead of yours." :optional t))
-  "Search long-term memory: this project's (or the system's), then your role's.
-A character's own memory is searched first."
+    ((query string "Keywords or regex pattern (e.g. \"safe_div|unittest\"); an empty string lists titles.")
+     (role string "Also read the role memory of another role instead of yours." :optional t)
+     (source string "Corpus to search: memory, episodes, sessions, or all."
+             :optional t :enum ("memory" "episodes" "sessions" "all")))
+  "Search long-term memory (`memory.org'), rolled-up `episodes/*.org', and
+archived `sessions/*.org' using case-insensitive pattern matching (no
+vectorization).  Pass exact identifiers, keywords, or `|' alternation
+patterns rather than full sentences."
   :permission memory
-  (lispm-memory-recall lispm-current-agent query role))
+  :async t
+  :concurrency 'parallel
+  (condition-case err
+      (lispm-memory-recall-sliced
+       lispm-current-agent query
+       (lambda (text) (funcall done text nil))
+       role source)
+    (error (funcall done (error-message-string err) t))))
 
 (lispm-deftool forget
     ((title string "Exact title of the memory to delete."))
@@ -492,6 +503,8 @@ finished in this turn.  Returns the task ID."
   "Atomically claim a ready unleased task with a time-bounded lease so sibling
 agents do not duplicate work."
   :permission memory
+  :deferred t
+  :keywords '("claim task" "task lease" "worker queue")
   (if-let* ((claimed (lispm-tasks-claim lispm-current-agent id ttl)))
       (format "Claimed %s: %s (owner: %s)"
               (plist-get claimed :id)

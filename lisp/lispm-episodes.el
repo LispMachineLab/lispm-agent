@@ -71,13 +71,6 @@ open; names, paths, values. Leave out what was transient. Reply with the summary
 (defvar lispm-episodes--failed (make-hash-table :test #'equal)
   "Episode directories a rollup failed in, to the time to try again after.")
 
-(defun lispm-episodes-directory (agent)
-  "Directory of AGENT's episodes: those of its project, or of the system.
-A character's conversations, wherever they are, have the character's."
-  (expand-file-name "episodes/" (if (lispm-agent-character agent)
-                                    (lispm-character-directory (lispm-agent-character agent))
-                                  (lispm-home-directory agent))))
-
 ;;;; Periods
 
 (defun lispm-episodes--kind (file)

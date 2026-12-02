@@ -671,10 +671,13 @@ its session transcript so every live agent appears once."
 (with-eval-after-load 'hyperbole
   (require 'lispm-hyperbole))
 
-;; Agents LispM did not start reach this Emacs over MCP, once the user's
-;; init has had its say (lispm-mcp-server.el).
+;; LispM's standing system agent and external MCP server start once the
+;; user's init has had its say.
 (if after-init-time
-    (lispm-mcp-server-maybe-start)
+    (progn
+      (lispm-system-agent-maybe-start)
+      (lispm-mcp-server-maybe-start))
+  (add-hook 'after-init-hook #'lispm-system-agent-maybe-start)
   (add-hook 'after-init-hook #'lispm-mcp-server-maybe-start))
 
 (setq lispm-show-agent-function #'lispm-show

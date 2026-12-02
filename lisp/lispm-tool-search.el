@@ -222,7 +222,8 @@ tools are found."
 (defun lispm-tools-load (agent names)
   "Offer AGENT the deferred tools NAMES from its next request on."
   (let ((new (seq-filter (lambda (name)
-                           (and (not (member name (lispm-principal-loaded-tools agent)))
+                           (and (not (lispm-tools-explicit-p agent name))
+                                (not (member name (lispm-principal-loaded-tools agent)))
                                 (when-let* ((tool (lispm-get-tool name)))
                                   (lispm-tool-deferred tool))))
                          (seq-uniq names))))

@@ -407,16 +407,28 @@ A tool for some agents only (its :for) is never another's."
                                   patterns)
                         (and (equal name "search_tools") (member "skill" patterns)))))))))
 
+(defun lispm-tools-explicit-p (agent name)
+  "Non-nil if AGENT's tool list names NAME explicitly (not via `t' or `*')."
+  (let ((spec (lispm-principal-tools agent)))
+    (and (listp spec)
+         (seq-some (lambda (item)
+                     (let ((s (format "%s" item)))
+                       (and (not (string-suffix-p "*" s))
+                            (equal s name))))
+                   spec))))
+
 (defun lispm-agent-tools* (agent)
   "Tools AGENT may call, sorted by name (a stable request prefix).
 Those its role gives it (see `lispm-tools-allowed-p').  Deferred tools
-are left out until search_tools has loaded them for AGENT;
-search_tools itself is there when there is anything to find."
+are left out unless AGENT's role names them explicitly or search_tools
+has loaded them for AGENT; search_tools itself is there when there is
+anything to find."
   (let* ((searchable (lispm-tools-searchable-p))
          tools)
     (maphash (lambda (name tool)
                (when (and (lispm-tools-allowed-p agent name)
                           (or (not (lispm-tool-deferred tool))
+                              (lispm-tools-explicit-p agent name)
                               (member name (lispm-principal-loaded-tools agent)))
                           (or searchable (not (equal name "search_tools"))))
                  (push tool tools)))

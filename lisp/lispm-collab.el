@@ -633,7 +633,12 @@ new message; a `call' route settles a pending tool call."
                  (when retire-p
                    (run-at-time 0 nil #'lispm-collab--retire agent)))))
           (if-let* ((inbox-p)
-                    (ws (and ws-id (lispm-workspace-get ws-id))))
+                    (ws (or (and ws-id (lispm-workspace-resolve
+                                        ws-id (lispm-agent-root agent)))
+                            (and retire-p
+                                 (when-let* ((attached (lispm-agent-workspace agent)))
+                                   (and (not (eq (lispm-workspace-kind attached) 'shared))
+                                        attached))))))
               (let ((run (lambda ()
                            (lispm-workspace-finalize-reply
                             ws (lispm-agent-name agent) (lispm-collab--replied agent reply) deliver))))

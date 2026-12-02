@@ -2191,7 +2191,9 @@ a role is kept to; one without the skill tool is shown no skills."
                       "remember" "recall" "task_add" "task_update" "task_list" "ask_agent"
                       "send_message" "return_value" "run_lisp" "search_tools" "skill"))
         (should (member name names)))
-      (dolist (name '("write_skill" "read_info" "inspect_agent" "forget" "list_agents" "start_agent"))
+      (dolist (name '("write_skill" "read_info" "inspect_agent" "forget" "list_agents" "start_agent"
+                      "blackboard_read" "blackboard_write" "task_claim"
+                      "workspace_enqueue_merge" "escalate"))
         (should-not (member name names))
         (should (lispm-tool-deferred (lispm-get-tool name)))))))
 

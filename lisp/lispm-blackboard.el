@@ -203,7 +203,7 @@ on missing or mismatched revision.  Return the new revision integer."
   "System prompt section summarizing active shared blackboard topics for AGENT."
   (when-let* ((entries (lispm-blackboard-entries agent)))
     (concat "# Shared blackboard\n"
-            "Shared findings, contracts and status across agents (`blackboard_read` / `blackboard_write`):\n"
+            "Shared findings, contracts and status across agents (`blackboard_read` / `blackboard_write`, which `search_tools` finds):\n"
             (mapconcat (lambda (e)
                          (format "- %s [rev %d, by %s]"
                                  (plist-get e :title)
@@ -222,6 +222,8 @@ on missing or mismatched revision.  Return the new revision integer."
   "Read the shared blackboard used by agents in this project (or system) to
 publish architectural decisions, interface contracts, and status updates."
   :permission memory
+  :deferred t
+  :keywords '("shared blackboard" "multi-agent contract" "coordination")
   (lispm-blackboard-read lispm-current-agent topic
                          (if (equal scope "system") 'system 'project)))
 
@@ -251,6 +253,8 @@ publish architectural decisions, interface contracts, and status updates."
      (scope string "Which blackboard to write." :optional t :enum ("project" "system")))
   "Publish or update a topic on the shared blackboard with atomic CAS protection."
   :permission memory
+  :deferred t
+  :keywords '("shared blackboard" "multi-agent contract" "coordination")
   (let* ((subagent-p (and (lispm-agent-p lispm-current-agent)
                           (lispm-agent-parent lispm-current-agent)))
          (resolved-mode (cond ((equal mode "append") 'append)

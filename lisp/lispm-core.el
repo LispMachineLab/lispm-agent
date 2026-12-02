@@ -586,6 +586,14 @@ PROPS are as for `lispm-register-agent'.
   :type 'directory
   :group 'lispm)
 
+(defcustom lispm-system-agent-autostart t
+  "Declare LispM's standing system agent (`lispm-system-agent') as Emacs starts.
+When non-nil in an interactive Emacs, LispM registers `lispm' on startup
+so it is immediately visible in `list_agents' and restores any recorded
+system session or queued inbox work."
+  :type 'boolean
+  :group 'lispm)
+
 (defvaralias 'lispm-bar--instructions 'lispm-system-agent-instructions)
 
 (defconst lispm-system-agent-instructions
@@ -598,11 +606,12 @@ PROPS are as for `lispm-register-agent'.
 
 (defun lispm-system-agent ()
   "LispM itself: the standing agent of the whole system.
-It is declared when first needed.  It works in `lispm-system-agent-root',
-the home directory, with the role `system', and keeps one conversation
-going across Emacs sessions, which the bar and the chat both show.  It
-is not one of a project's agents: its memory, tasks and episodes are
-the system's (see `lispm-system-directory')."
+Declared as Emacs starts when `lispm-system-agent-autostart' is non-nil
+\(or when first reached).  It works in `lispm-system-agent-root', the
+home directory, with the role `system', and keeps one conversation going
+across Emacs sessions, which the bar and the chat both show.  It is not
+one of a project's agents: its memory, tasks and episodes are the
+system's (see `lispm-system-directory')."
   (let ((agent (lispm-get-agent lispm-system-agent-name t)))
     (if (and agent (lispm-agent-standing agent))
         agent
@@ -873,8 +882,12 @@ the names in them are names on its machine."
   "Directory of the sessions, tasks and memory of the project at ROOT.
 Created on demand, under `lispm-directory', not in the project.  A
 linked git worktree has its main worktree's."
-  (let ((dir (expand-file-name (concat "projects/" (lispm--slug (lispm-main-worktree root)) "/")
-                               lispm-directory)))
+  (let* ((main (lispm-main-worktree root))
+         (canon (if (file-remote-p main)
+                    main
+                  (file-name-as-directory (file-truename main))))
+         (dir (expand-file-name (concat "projects/" (lispm--slug canon) "/")
+                                lispm-directory)))
     (make-directory dir t)
     dir))
 
@@ -897,9 +910,10 @@ which work in no project."
 The system's for an agent of the whole system, the character's for a
 character's own conversation (see `lispm-character-home-p'), else its
 project's."
-  (cond ((lispm-agent-system agent) (lispm-system-directory))
-        ((lispm-character-home-p agent) (lispm-character-directory (lispm-agent-character agent)))
-        (t (lispm-project-directory (lispm-agent-root agent)))))
+  (cond ((and (lispm-agent-p agent) (lispm-agent-system agent)) (lispm-system-directory))
+        ((and (lispm-agent-p agent) (lispm-character-home-p agent))
+         (lispm-character-directory (lispm-agent-character agent)))
+        (t (lispm-project-directory (lispm-principal-root agent)))))
 
 (defconst lispm-policy-actions '(deny ask auto)
   "Policy actions, from the strictest to the most permissive.")
