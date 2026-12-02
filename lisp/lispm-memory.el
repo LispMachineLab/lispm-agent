@@ -503,6 +503,8 @@ finished in this turn.  Returns the task ID."
   "Atomically claim a ready unleased task with a time-bounded lease so sibling
 agents do not duplicate work."
   :permission memory
+  :deferred t
+  :keywords '("claim task" "task lease" "worker queue")
   (if-let* ((claimed (lispm-tasks-claim lispm-current-agent id ttl)))
       (format "Claimed %s: %s (owner: %s)"
               (plist-get claimed :id)

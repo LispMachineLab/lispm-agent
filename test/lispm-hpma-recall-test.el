@@ -237,7 +237,37 @@
                 (should-error (lispm-tasks-update sub2 tid "DONE" "Premature close")
                               :type 'lispm-task-error)
                 (lispm-tasks-update sub2 tid nil "Ready for parent review"))
-            (lispm-forget-agent sub2)))))))
+            (lispm-forget-agent sub2)))))
+    ;; 5. Multi-agent/unattended tools stay deferred for default single-agent sessions,
+    ;;    are discoverable via `search_tools', and offer immediately when explicitly named in `:tools'.
+    (let* ((daily (lispm-defagent daily-user :root project))
+           (daily-names (mapcar #'lispm-tool-name (lispm-agent-tools* daily)))
+           (collab-tools '("blackboard_read" "blackboard_write" "task_claim"
+                           "workspace_enqueue_merge" "escalate")))
+      (dolist (tname collab-tools)
+        (should-not (member tname daily-names)))
+      (dolist (pair '(("shared blackboard" . "blackboard_write")
+                      ("claim task lease" . "task_claim")
+                      ("merge queue reconcile" . "workspace_enqueue_merge")
+                      ("unattended blocker" . "escalate")))
+        (let ((found (mapcar #'lispm-tool-name
+                             (car (lispm-tools-discover daily (car pair) 5)))))
+          (should (member (cdr pair) found))))
+      (lispm-test--call daily "search_tools"
+                        '((query . "select:blackboard_read,workspace_enqueue_merge")))
+      (let ((after-names (mapcar #'lispm-tool-name (lispm-agent-tools* daily))))
+        (should (member "blackboard_read" after-names))
+        (should (member "workspace_enqueue_merge" after-names))
+        (should-not (member "task_claim" after-names)))
+      ;; Explicit role `:tools' offers named deferred tools upfront, while wildcards stay deferred!
+      (lispm-defrole coord-explicit :description "Coordinator"
+        :tools '(read_file workspace_enqueue_merge task_claim "blackboard_*"))
+      (let* ((coord (lispm-defagent coord-ag :role 'coord-explicit :root project))
+             (cnames (mapcar #'lispm-tool-name (lispm-agent-tools* coord))))
+        (should (member "workspace_enqueue_merge" cnames))
+        (should (member "task_claim" cnames))
+        (should-not (member "blackboard_read" cnames))
+        (should (lispm-tools-allowed-p coord "blackboard_read"))))))
 
 (provide 'lispm-hpma-recall-test)
 ;;; lispm-hpma-recall-test.el ends here

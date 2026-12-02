@@ -750,13 +750,13 @@ Removes WORKSPACE if it left no changes, then passes final text to CALLBACK."
            (funcall callback
                     (if (eq (lispm-workspace-kind ws) 'cow-clone)
                         (format "%s\n\nIts work is in the isolated workspace %s.\n%s\
-Take it from there (workspace_id: %s; `workspace_enqueue_merge` reconciles it)."
+Take it from there (workspace_id: %s; `workspace_enqueue_merge`, which `search_tools` finds, reconciles it)."
                                 reply-text
                                 (abbreviate-file-name path)
                                 state
                                 (lispm-workspace-id ws))
                       (format "%s\n\nIts work is in the worktree %s, on the branch %s, made from %s.\n%s\
-Take it from there (workspace_id: %s; `workspace_enqueue_merge` or the worktree skill); worktree_remove %s removes it."
+Take it from there (workspace_id: %s; `workspace_enqueue_merge` or the worktree skill, which `search_tools` finds, reconciles it); worktree_remove %s removes it."
                               reply-text
                               (abbreviate-file-name path)
                               (or branch "(detached)")

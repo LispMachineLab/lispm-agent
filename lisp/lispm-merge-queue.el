@@ -305,6 +305,8 @@ Subagents must return their workspace ID to their parent agent for review."
   "Enqueue an isolated workspace into the serialized merge queue, optionally
 gating target-ref advancement on a passing verification command."
   :permission shell
+  :deferred t
+  :keywords '("merge queue" "reconcile worktree" "isolated workspace" "verify merge")
   :class (lambda (_ws _target verify_command &rest _)
            (unless (and (stringp verify_command) (not (string-blank-p verify_command)))
              'write))
