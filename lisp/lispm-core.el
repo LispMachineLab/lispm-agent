@@ -586,6 +586,14 @@ PROPS are as for `lispm-register-agent'.
   :type 'directory
   :group 'lispm)
 
+(defcustom lispm-system-agent-autostart t
+  "Declare LispM's standing system agent (`lispm-system-agent') as Emacs starts.
+When non-nil in an interactive Emacs, LispM registers `lispm' on startup
+so it is immediately visible in `list_agents' and restores any recorded
+system session or queued inbox work."
+  :type 'boolean
+  :group 'lispm)
+
 (defvaralias 'lispm-bar--instructions 'lispm-system-agent-instructions)
 
 (defconst lispm-system-agent-instructions
@@ -598,11 +606,12 @@ PROPS are as for `lispm-register-agent'.
 
 (defun lispm-system-agent ()
   "LispM itself: the standing agent of the whole system.
-It is declared when first needed.  It works in `lispm-system-agent-root',
-the home directory, with the role `system', and keeps one conversation
-going across Emacs sessions, which the bar and the chat both show.  It
-is not one of a project's agents: its memory, tasks and episodes are
-the system's (see `lispm-system-directory')."
+Declared as Emacs starts when `lispm-system-agent-autostart' is non-nil
+\(or when first reached).  It works in `lispm-system-agent-root', the
+home directory, with the role `system', and keeps one conversation going
+across Emacs sessions, which the bar and the chat both show.  It is not
+one of a project's agents: its memory, tasks and episodes are the
+system's (see `lispm-system-directory')."
   (let ((agent (lispm-get-agent lispm-system-agent-name t)))
     (if (and agent (lispm-agent-standing agent))
         agent

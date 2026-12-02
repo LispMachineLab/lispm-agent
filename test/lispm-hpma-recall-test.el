@@ -269,5 +269,101 @@
         (should-not (member "blackboard_read" cnames))
         (should (lispm-tools-allowed-p coord "blackboard_read"))))))
 
+;;;; 3. Resident system agent startup, session/inbox restoration, and `list_agents'
+
+(ert-deftest lispm-hpma-recall-test-resident-system-agent-startup ()
+  "`lispm-system-agent' starts resident, appears in `list_agents', and restores session/inbox."
+  (lispm-test-env
+    (let* ((sys-root (file-name-as-directory (expand-file-name "sys-home/" tmp)))
+           (lispm-system-agent-root sys-root)
+           (lispm-save-sessions t))
+      (make-directory sys-root t)
+      ;; 0. `lispm-system-agent-autostart nil' suppresses automatic startup.
+      (let ((noninteractive nil)
+            (lispm-system-agent-autostart nil))
+        (lispm-system-agent-maybe-start)
+        (should-not (lispm-agents)))
+      ;; 1. Fresh interactive startup declares `lispm' without creating an empty `.org' on disk,
+      ;;    and project agents immediately see and reach `lispm' in `list_agents' and `# Other agents'.
+      (let ((noninteractive nil))
+        (lispm-system-agent-maybe-start))
+      (let ((sys (lispm-get-agent 'lispm t)))
+        (should sys)
+        (should (lispm-system-agent-p sys))
+        (should-not (buffer-live-p (lispm-agent-buffer sys)))
+        (should-not (lispm-session-files-in "projects/*/sessions/*.org"))
+        (let* ((proj-ag (lispm-start nil project))
+               (prompt (lispm-system-prompt proj-ag))
+               (listed (car (lispm-test--call proj-ag "list_agents" nil))))
+          (should (string-search "- lispm (system," prompt))
+          (should (string-search "- lispm (system," listed)))
+        ;; 2. Run a turn on `lispm' that loads a deferred tool, save session, and crash Emacs.
+        (lispm-session-buffer sys)
+        (setf (lispm-agent-policy sys) '((read . auto)))
+        (setq lispm-test--scripts
+              `((lispm ,(lispm-test--msg
+                         "tool_use"
+                         (lispm-test--tool "st-1" "search_tools"
+                                           '((query . "select:list_agents"))))
+                       ,(lispm-test--msg "end_turn"
+                                         (lispm-test--text "System agent online.")))))
+        (lispm-tell sys "Status check")
+        (should (lispm-test--wait (lispm-test--idle-p sys) 5))
+        (lispm-save-session sys)
+        (let ((saved-id (lispm-agent-id sys)))
+          (lispm-test--crash-all)
+          (should-not (lispm-agents))
+          ;; Restart restores exact `:id', live session buffer, and loaded deferred tools!
+          (let ((noninteractive nil))
+            (lispm-system-agent-maybe-start))
+          (let ((revived (lispm-get-agent 'lispm t)))
+            (should revived)
+            (should (equal (lispm-agent-id revived) saved-id))
+            (should (buffer-live-p (lispm-agent-buffer revived)))
+            (should (member "list_agents" (lispm-agent-loaded-tools revived)))
+            ;; 3. Enqueue a pending inbox message, crash, and verify startup drains it!
+            (lispm-inbox-enqueue sys-root saved-id 'lispm
+                                 (list :id "i-boot-1" :from "peer-worker"
+                                       :text "Sync finished"))
+            (lispm-test--crash-all)
+            (setq lispm-test--scripts
+                  `((lispm ,(lispm-test--msg "end_turn"
+                                             (lispm-test--text "Acknowledged sync.")))))
+            (lispm-system-agent-start)
+            (let ((woken (lispm-system-agent)))
+              (should (lispm-test--wait
+                       (lambda ()
+                         (and (eq (lispm-agent-state woken) 'idle)
+                              (equal (lispm-agent-last-reply woken)
+                                     "Acknowledged sync.")))
+                       5))
+              ;; 4. Park `lispm' at `* WAITING Condition: Escalated', crash, and verify
+              ;;    startup immediately restores `waiting' state and `lispm-agenda'!
+              (lispm-tools-load woken '("escalate"))
+              (setf (lispm-agent-policy woken) '((read . auto)))
+              (setq lispm-test--scripts
+                    `((lispm ,(lispm-test--msg
+                               "tool_use"
+                               (lispm-test--tool
+                                "esc-sys" "escalate"
+                                '((summary . "Approve global upgrade?")))))))
+              (lispm-tell woken "Run global upgrade" :from "cron")
+              (should (lispm-test--wait
+                       (lambda () (eq (lispm-agent-state woken) 'waiting))
+                       5))
+              (lispm-save-session woken)
+              (lispm-test--crash-all)
+              (lispm-system-agent-start)
+              (let ((parked (lispm-system-agent)))
+                (should (eq (lispm-agent-state parked) 'waiting))
+                (should (eq (plist-get (lispm-agent-condition parked) :type)
+                            'escalated))
+                (save-window-excursion
+                  (lispm-agenda)
+                  (with-current-buffer "*Org Agenda*"
+                    (should (string-search "Condition: Escalated" (buffer-string))))
+                  (when (get-buffer "*Org Agenda*")
+                    (kill-buffer "*Org Agenda*")))))))))))
+
 (provide 'lispm-hpma-recall-test)
 ;;; lispm-hpma-recall-test.el ends here

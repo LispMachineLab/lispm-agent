@@ -677,7 +677,8 @@ the continuation keeps the title the conversation is listed under."
          (buffer (find-file-noselect file)))
     (with-current-buffer buffer
       (setq lispm-session-agent agent)
-      (lispm-session-mode 1)
+      (unless lispm-session-mode
+        (lispm-session-mode 1))
       (goto-char (point-min))
       (when (re-search-forward (lispm-transcript-heading-regexp 'system) nil t)
         (lispm-transcript-fold (match-beginning 0)))
@@ -699,6 +700,7 @@ A character's are those of its conversation in AGENT's root, whatever
 the agent was called then."
   (let ((name (symbol-name (lispm-agent-name agent)))
         (character (lispm-agent-character agent))
+        (system-p (and (lispm-agent-system agent) t))
         (root (lispm-agent-root agent)))
     (car (sort (seq-filter
                 (lambda (file)
@@ -708,7 +710,9 @@ the agent was called then."
                              (equal (file-name-as-directory
                                      (expand-file-name (or (cdr (assoc "root" keywords)) "~")))
                                     root))
-                      (equal (cdr (assoc "agent" keywords)) name))))
+                      (and (equal (cdr (assoc "agent" keywords)) name)
+                           (eq (equal (cdr (assoc "system" keywords)) "t")
+                               system-p)))))
                 (lispm-session-files-in
                  (expand-file-name "*.org" (lispm--sessions-directory (lispm-agent-root agent)))))
                (lambda (a b) (time-less-p (file-attribute-modification-time (file-attributes b))
@@ -835,6 +839,23 @@ declared, as Emacs starts."
                    (lispm-session-buffer agent)))))
 
 (add-hook 'lispm-agent-declared-functions #'lispm--take-up)
+
+(defun lispm-system-agent-start ()
+  "Declare LispM's standing system agent and restore its prior session or inbox.
+Returns the standing system agent (`lispm-system-agent')."
+  (let ((agent (lispm-system-agent)))
+    (when (and (not (buffer-live-p (lispm-agent-buffer agent)))
+               (or (lispm--latest-session-file agent)
+                   (lispm-inbox-pending agent)))
+      (with-demoted-errors "LispM: restoring system agent: %S"
+        (let ((lispm--inhibit-session-opening (not (lispm-inbox-pending agent))))
+          (lispm-session-buffer agent))))
+    agent))
+
+(defun lispm-system-agent-maybe-start ()
+  "Start and restore `lispm-system-agent' when `lispm-system-agent-autostart'."
+  (when (and lispm-system-agent-autostart (not noninteractive))
+    (lispm-system-agent-start)))
 
 (defun lispm--save-sessions ()
   "Save the session of every live agent, as Emacs exits.
