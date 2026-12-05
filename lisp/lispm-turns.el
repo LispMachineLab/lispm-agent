@@ -100,7 +100,13 @@ supplying a stable input id need this history lookup."
                          (received))))))
                (lispm-session-files (lispm-agent-id agent))))))))
 
-(cl-defun lispm-tell (agent text &key from event callback reply-to request-id id answer-to)
+(defun lispm-request-source (agent)
+  "Return the host-defined source symbol of AGENT's current request, or nil.
+The source belongs to the input, including while queued or resumed from disk.
+Nil means the sender did not identify a source."
+  (plist-get (lispm-agent-entry (lispm-get-agent agent)) :source))
+
+(cl-defun lispm-tell (agent text &key from event callback reply-to request-id id answer-to source)
   "Give AGENT the input TEXT; it starts working as soon as it is idle.
 FROM names the agent sending it; EVENT describes the hook or timer
 that produced it (pending events with the same description are
@@ -115,7 +121,10 @@ the inbox; it is separate from the routing information in REPLY-TO.
 ID, when supplied, is a stable inbox entry id: repeated delivery is
 ignored, including after the input was handled or the session was
 continued.  Such inputs keep a receipt and do not coalesce by EVENT.
-ANSWER-TO identifies the background request this input answers."
+ANSWER-TO identifies the background request this input answers.
+SOURCE is a host-defined symbol identifying the input's origin, or nil.
+Coalesced events retain the latest text and SOURCE together."
+  (cl-check-type source symbol)
   (let* ((agent (lispm-get-agent agent))
          (same nil)
          entry)
@@ -126,9 +135,9 @@ ANSWER-TO identifies the background request this input answers."
     (setq same (and (not id) event (seq-find (lambda (e) (equal (plist-get e :event) event))
                                     (lispm-agent-inbox agent))))
     (if same
-        (setq entry (plist-put same :text text))
+        (setq entry (plist-put (plist-put same :text text) :source source))
       (setq entry (list :id (or id (lispm-inbox-new-id)) :receipt (and id t)
-                        :text text :from from :event event
+                        :text text :from from :event event :source source
                         :callback callback :reply-to reply-to :request-id request-id :answer-to answer-to
                         :queued (format-time-string "[%Y-%m-%d %a %H:%M]")))
       (setf (lispm-agent-inbox agent)
@@ -165,7 +174,7 @@ dependencies; unrelated user inputs and requests keep their own turns."
                           (lispm-agent-suspended agent)))))
     (when parent
       (setq entry (copy-sequence entry))
-      (dolist (key '(:reply-to :callback))
+      (dolist (key '(:reply-to :callback :source))
         (setq entry (plist-put entry key (plist-get parent key))))
       (when (plist-member parent :value)
         (setq entry (plist-put entry :value (plist-get parent :value))))
