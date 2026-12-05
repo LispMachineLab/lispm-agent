@@ -210,6 +210,12 @@ variable or the secret store, is set there."
 (defvar lispm-bar-ready t
   "Whether LispM had a model to ask when the bar last looked.")
 
+(defvar lispm-bar-entrypoint nil
+  "Symbol naming the UI surface submitting the next `lispm-bar-ask'.
+The input retains this source while queued, independently of later asks.
+For example, `bar' names the LispM bar field; other hosts supply their own
+symbols.  Nil defaults to `bar'.")
+
 (defvar lispm-bar-waiting nil
   "What the user asked while no model worked, to ask once one does.
 \(TEXT . REQUEST): what they typed, and what LispM is to be asked.")
@@ -220,7 +226,9 @@ A setup of models calls it once it is done.  The bar shows the reply
 when it opens next."
   (when-let* ((waiting lispm-bar-waiting))
     (setq lispm-bar-waiting nil)
-    (lispm-bar-ask (cdr waiting) (car waiting))
+    ;; Only the Bar's input field queues requests pending model setup.
+    (let ((lispm-bar-entrypoint 'bar))
+      (lispm-bar-ask (cdr waiting) (car waiting)))
     (unless lispm-bar-open
       (message "%s" (lispm-tr "LispM is answering “%s”: %s shows the reply"
                               (lispm-oneline (car waiting) 40)
@@ -239,11 +247,6 @@ when it opens next."
   "What was last asked from the bar: (TEXT . ENTRY-ID), or nil.
 TEXT is what the user typed; ENTRY-ID the id of the input it is in
 the system agent's inbox, then of its turn.")
-
-(defvar lispm-bar-entrypoint nil
-  "Symbol naming the UI surface that called `lispm-bar-ask' most recently.
-For example, `bar' when asked from the LispM bar field, or
-`genera-listener' when asked from `Dynamic Lisp Listener 1'.")
 
 (defvar lispm-bar-reply nil
   "The reply of the turn that answered what was last asked, once it ended.")
@@ -274,6 +277,7 @@ TEXT is what the user typed, if REQUEST says more; the bar shows it."
           lispm-bar-reply nil
           lispm-bar-evaluated nil)
     (lispm-tell agent request
+                :source (or lispm-bar-entrypoint 'bar)
                 :callback (lambda (reply &rest _)
                             (when (eq lispm-bar-asked asked)
                               (setq lispm-bar-reply reply)
