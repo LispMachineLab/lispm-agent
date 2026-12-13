@@ -1079,6 +1079,20 @@ This is `lispm-auth-page-window-draw-function'."
                                   (error-message-string err)) :warning)
          nil)))))
 
+(defun lispm-desktop-auth-will-prompt-p (&optional apps)
+  "Return non-nil when `lispm-desktop-auth-setup' will prompt interactively.
+APPS defaults to `lispm-desktop-auth-apps'.  A prompt is needed only in an
+interactive, non-hidden session when at least one application requires a
+password and the store is still locked."
+  (let ((target-apps (lispm-desktop-auth--apps apps)))
+    (and (not noninteractive)
+         (not (lispm-desktop-auth-started-hidden-p))
+         target-apps
+         (fboundp 'lispm-auth-app-requires-password-p)
+         (seq-some #'lispm-auth-app-requires-password-p target-apps)
+         (or (not (fboundp 'lispm-auth-locked-p))
+             (lispm-auth-locked-p)))))
+
 (defun lispm-desktop-auth-setup (&optional apps)
   "Open LispM's secrets at the start, asking for their password once.
 APPS, applications, default to `lispm-desktop-auth-apps'.  The store is

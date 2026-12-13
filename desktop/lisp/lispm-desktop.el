@@ -265,6 +265,19 @@ boxes.  A download that fails, as offline, is only reported."
              (not (lispm-desktop-sidebar-current-view)))
     (lispm-desktop-sidebar-select lispm-desktop-startup-view)))
 
+(defun lispm-desktop--reveal-for-auth ()
+  "Show the initial frame for an interactive password prompt without `*scratch*'.
+Replace `*scratch*' in the selected window with `lispm-desktop-empty-buffer'
+before revealing the frame so neither the pre-prompt draw nor restoring the
+window configuration after unlock exposes `*scratch*'."
+  (let ((window (selected-window)))
+    (when (and (window-live-p window)
+               (equal (buffer-name (window-buffer window)) "*scratch*")
+               (fboundp 'lispm-desktop-empty-buffer))
+      (set-window-buffer window (lispm-desktop-empty-buffer))))
+  (when (fboundp 'lispm-desktop-early-reveal-frame)
+    (lispm-desktop-early-reveal-frame)))
+
 (defun lispm-desktop--setup-desktop (first)
   "Set Emacs up as the desktop; FIRST is non-nil at the first start."
   (lispm-desktop-assistant-progress 0 4 "Preparing common packages")
@@ -336,8 +349,8 @@ boxes.  A download that fails, as offline, is only reported."
     (lispm-desktop--remove-package-assistant-advice)
     (if prepared
         (unless (lispm-desktop-auth-started-hidden-p)
-          (when (fboundp 'lispm-desktop-early-reveal-frame)
-            (lispm-desktop-early-reveal-frame))
+          (when (lispm-desktop-auth-will-prompt-p)
+            (lispm-desktop--reveal-for-auth))
           (lispm-desktop-auth-setup))
       (when (lispm-desktop-auth-started-hidden-p)
         (lispm-desktop-auth-ensure))))

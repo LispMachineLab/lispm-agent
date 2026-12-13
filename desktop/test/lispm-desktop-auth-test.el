@@ -1123,5 +1123,58 @@ an Auth prompt is active, and run once unlocked."
         (when (timerp lispm-desktop-update--timer)
           (cancel-timer lispm-desktop-update--timer))))))
 
+(ert-deftest lispm-desktop-auth-test-will-prompt-p-gates-early-reveal ()
+  "Return non-nil only when Auth will prompt interactively on a visible frame."
+  (let ((lispm-desktop-auth-apps '(desktop)))
+    (cl-letf (((symbol-function 'lispm-desktop-auth-started-hidden-p) (lambda () nil))
+              ((symbol-function 'lispm-auth-app-requires-password-p) (lambda (_app) t))
+              ((symbol-function 'lispm-auth-locked-p) (lambda () t)))
+      ;; Batch mode never prompts interactively.
+      (let ((noninteractive t))
+        (should-not (lispm-desktop-auth-will-prompt-p)))
+      ;; Interactive, non-hidden, password required, and locked -> prompts.
+      (let ((noninteractive nil))
+        (should (lispm-desktop-auth-will-prompt-p))))
+    ;; Unlocked store -> no prompt.
+    (cl-letf (((symbol-function 'lispm-desktop-auth-started-hidden-p) (lambda () nil))
+              ((symbol-function 'lispm-auth-app-requires-password-p) (lambda (_app) t))
+              ((symbol-function 'lispm-auth-locked-p) (lambda () nil)))
+      (let ((noninteractive nil))
+        (should-not (lispm-desktop-auth-will-prompt-p))))
+    ;; App does not require a password -> no prompt.
+    (cl-letf (((symbol-function 'lispm-desktop-auth-started-hidden-p) (lambda () nil))
+              ((symbol-function 'lispm-auth-app-requires-password-p) (lambda (_app) nil))
+              ((symbol-function 'lispm-auth-locked-p) (lambda () t)))
+      (let ((noninteractive nil))
+        (should-not (lispm-desktop-auth-will-prompt-p))))
+    ;; Started hidden -> no prompt on the desktop frame.
+    (cl-letf (((symbol-function 'lispm-desktop-auth-started-hidden-p) (lambda () t))
+              ((symbol-function 'lispm-auth-app-requires-password-p) (lambda (_app) t))
+              ((symbol-function 'lispm-auth-locked-p) (lambda () t)))
+      (let ((noninteractive nil))
+        (should-not (lispm-desktop-auth-will-prompt-p))))))
+
+(ert-deftest lispm-desktop-auth-test-reveal-for-auth-replaces-scratch-before-reveal ()
+  "Replace `*scratch*' with the desktop background before revealing for Auth."
+  (cl-letf (((symbol-function 'lispm-desktop-deps--requirements) #'ignore)
+            ((symbol-function 'lispm-desktop-deps-ensure) #'ignore)
+            ((symbol-function 'lispm-desktop-deps-ensure-auth) #'ignore))
+    (require 'lispm-desktop))
+  (let ((scratch (get-buffer-create "*scratch*"))
+        (bg (generate-new-buffer " *Desktop Background Test*"))
+        (buffer-at-reveal nil))
+    (unwind-protect
+        (save-window-excursion
+          (set-window-buffer (selected-window) scratch)
+          (cl-letf (((symbol-function 'lispm-desktop-empty-buffer) (lambda () bg))
+                    ((symbol-function 'lispm-desktop-early-reveal-frame)
+                     (lambda ()
+                       (setq buffer-at-reveal (window-buffer (selected-window))))))
+            (lispm-desktop--reveal-for-auth)
+            (should (eq buffer-at-reveal bg))
+            (should (eq (window-buffer (selected-window)) bg))))
+      (when (buffer-live-p bg)
+        (kill-buffer bg)))))
+
 (provide 'lispm-desktop-auth-test)
 ;;; lispm-desktop-auth-test.el ends here
