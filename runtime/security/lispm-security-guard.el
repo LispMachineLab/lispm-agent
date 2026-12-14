@@ -55,12 +55,14 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
 (require 'lispm-security)
 (require 'lispm-security-pins)
 
 (defvar auto-mode-case-fold)
+(declare-function file-trusted-content-p "files" (file-name))
 (declare-function lispm-agent-buffer "lispm-core" (agent))
 (declare-function lispm-get-tool "lispm-tools" (name))
 (declare-function lispm-tool-name "lispm-tools" (tool))
@@ -100,6 +102,13 @@ variable is bound)."
 GNU Emacs 31.1 and early builds of 32 run functions from compound
 `auto-mode-alist' entries in `.dir-locals.el' before checking whether
 `.dir-locals.el' may name them."
+  :group 'lispm-security
+  :type 'boolean)
+
+(defcustom lispm-security-mend-vhdl-mode t
+  "Non-nil to mend CVE-2026-149590 in this Emacs when the guard loads.
+GNU Emacs 22.1 through 31.1 unconditionally run `load-file' on VHDL
+project (`*.prj') and cache files from `vhdl-mode' without prompting."
   :group 'lispm-security
   :type 'boolean)
 
@@ -354,6 +363,65 @@ KEEP-MODE-IF-SAME and DIR-LOCAL follow `set-auto-mode--apply-alist'."
 (when lispm-security-mend-dir-locals
   (lispm-security-mend-dir-locals))
 
+;;;; Mending CVE-2026-149590 in Emacs before 31.2
+
+(defun lispm-security-vhdl-mode-vulnerable-p ()
+  "Return non-nil when `vhdl-mode' lacks the CVE-2026-149590 guard."
+  (not (or (and (featurep 'vhdl-mode)
+                (fboundp 'vhdl--prompt-and-load))
+           (and (not (featurep 'vhdl-mode))
+                (fboundp 'file-trusted-content-p))
+           (and (advice-member-p #'lispm-security-guard--vhdl-around
+                                 'vhdl-import-project)
+                (advice-member-p #'lispm-security-guard--vhdl-around
+                                 'vhdl-load-cache)))))
+
+(defun lispm-security-guard--file-trusted-p (file-name)
+  "Return non-nil if FILE-NAME is trusted content in this Emacs.
+Uses `file-trusted-content-p' when Emacs provides it; otherwise evaluates
+`trusted-content-p' against FILE-NAME's truename without visiting it."
+  (cond
+   ((fboundp 'file-trusted-content-p)
+    (file-trusted-content-p file-name))
+   ((fboundp 'trusted-content-p)
+    (if-let* ((buf (find-buffer-visiting file-name)))
+        (with-current-buffer buf (trusted-content-p))
+      (with-temp-buffer
+        (setq-local buffer-file-truename (file-truename file-name))
+        (trusted-content-p))))
+   (t nil)))
+
+(defun lispm-security-guard--vhdl-load-file (orig-load-file file-name)
+  "Load FILE-NAME via ORIG-LOAD-FILE only if trusted or confirmed."
+  (if (or (lispm-security-guard--file-trusted-p file-name)
+          (and (not noninteractive)
+               (yes-or-no-p
+                (substitute-quotes
+                 (format "Loading `%s' can run arbitrary Lisp; continue? "
+                         file-name)))))
+      (funcall orig-load-file file-name)
+    (user-error "Aborted")))
+
+(defun lispm-security-guard--vhdl-around (orig &rest args)
+  "Guard `load-file' calls inside ORIG with ARGS against CVE-2026-149590."
+  (let ((orig-load-file (symbol-function 'load-file)))
+    (cl-letf (((symbol-function 'load-file)
+               (lambda (file-name)
+                 (lispm-security-guard--vhdl-load-file
+                  orig-load-file file-name))))
+      (apply orig args))))
+
+(defun lispm-security-mend-vhdl-mode ()
+  "Mend CVE-2026-149590 in an unpatched Emacs before 31.2."
+  (when (lispm-security-vhdl-mode-vulnerable-p)
+    (advice-add 'vhdl-import-project :around
+                #'lispm-security-guard--vhdl-around)
+    (advice-add 'vhdl-load-cache :around
+                #'lispm-security-guard--vhdl-around)))
+
+(when lispm-security-mend-vhdl-mode
+  (lispm-security-mend-vhdl-mode))
+
 ;;;; In a scan
 
 (defun lispm-security-guard-check (_items)
@@ -384,6 +452,15 @@ have not trusted, and those that changed since you did, to ask or be refused.")
 `auto-mode-alist' entry of `.dir-locals.el' as soon as a file under that directory is visited, \
 before checking whether `.dir-locals.el' may name it.  Call `lispm-security-mend-dir-locals', \
 turn `lispm-security-mend-dir-locals' on, or update Emacs to 31.2 or later.")
+            findings))
+    (when (lispm-security-vhdl-mode-vulnerable-p)
+      (push (lispm-security-finding
+             'cve-2026-149590 'high "security"
+             "This Emacs runs code from VHDL project files without asking (CVE-2026-149590)"
+             :detail "GNU Emacs 22.1 through 31.1 unconditionally run `load-file' on VHDL \
+project (`*.prj') and cache files whenever `vhdl-mode' loads, even when opening a non-VHDL \
+file with `-*- mode: vhdl -*-'.  Call `lispm-security-mend-vhdl-mode', turn \
+`lispm-security-mend-vhdl-mode' on, or update Emacs to 31.2 or later.")
             findings))
     (nreverse findings)))
 
