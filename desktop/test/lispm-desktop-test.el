@@ -22121,6 +22121,52 @@ a cleanup prompt."
           (when (buffer-live-p agent-buf)
             (kill-buffer agent-buf)))))))
 
+(ert-deftest lispm-desktop-flymake-echo-shows-full-diagnostic-at-point ()
+  "Clicking or echoing on a Flymake diagnostic shows its full explanation."
+  (require 'flymake)
+  (with-temp-buffer
+    (insert "alpha beta gamma")
+    (let ((diag (flymake-make-diagnostic
+                 (current-buffer) 1 6 :error
+                 "Line 1: undefined symbol\nLine 2: check spelling"))
+          (echoed nil)
+          (log-max 'unset))
+      (flymake--highlight-line diag)
+      (setq-local flymake-mode t)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (setq log-max message-log-max
+                         echoed (apply #'format fmt args)))))
+        (goto-char 3)
+        (lispm-desktop-flymake-echo-at-point)
+        (should (stringp echoed))
+        (should (string-search "Line 1: undefined symbol" echoed))
+        (should (string-search "Line 2: check spelling" echoed))
+        (should (null log-max))
+        ;; Outside diagnostic range: stays quiet.
+        (setq echoed nil)
+        (goto-char 12)
+        (lispm-desktop-flymake-echo-at-point)
+        (should (null echoed))
+        ;; Disabled flymake-mode: stays quiet even on the range.
+        (setq-local flymake-mode nil)
+        (goto-char 3)
+        (lispm-desktop-flymake-echo-at-point)
+        (should (null echoed))))))
+
+(ert-deftest lispm-desktop-flymake-prioritize-eldoc-places-flymake-first ()
+  "Flymake Eldoc source runs ahead of mode-default Eldoc functions."
+  (require 'flymake)
+  (require 'eldoc)
+  (with-temp-buffer
+    (setq-local flymake-mode t)
+    (setq-local eldoc-documentation-functions nil)
+    (add-hook 'eldoc-documentation-functions #'ignore 0 t)
+    (add-hook 'eldoc-documentation-functions #'flymake-eldoc-function 0 t)
+    (lispm-desktop-flymake-prioritize-eldoc)
+    (let ((fns (seq-filter #'symbolp eldoc-documentation-functions)))
+      (should (eq (car fns) 'flymake-eldoc-function)))))
+
 (provide 'lispm-desktop-test)
 ;;; lispm-desktop-test.el ends here
 

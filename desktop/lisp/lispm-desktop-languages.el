@@ -57,7 +57,10 @@
 
   (use-package eldoc
     :ensure nil
-    :init (global-eldoc-mode 1))
+    :init
+    (setq eldoc-echo-area-use-multiline-p t
+          eldoc-documentation-strategy #'eldoc-documentation-compose-eagerly)
+    (global-eldoc-mode 1))
 
   ;; Spelling needs a checker program; without one, Flyspell would report
   ;; an error in every text buffer.

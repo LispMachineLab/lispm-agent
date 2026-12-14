@@ -46,6 +46,48 @@
 (defvar yas-use-menu)
 
 (declare-function lispm-desktop-tab-bar-tab-name "lispm-desktop-interface" (tab _i))
+(declare-function flymake-diagnostics "flymake" (&optional beg end))
+(declare-function flymake-diagnostic-text "flymake" (diag))
+(declare-function flymake-eldoc-function "flymake" (report-doc &rest _))
+(defvar eldoc-documentation-functions)
+
+(defun lispm-desktop-flymake-active-p ()
+  "Return non-nil when Flymake diagnostics should echo at point."
+  (and (bound-and-true-p flymake-mode)
+       (not (minibufferp))
+       (not (region-active-p))))
+
+(defun lispm-desktop-flymake-diagnostics-text (&optional pos)
+  "Return formatted Flymake diagnostic text at POS, or nil when none exist.
+POS defaults to point."
+  (let ((target (or pos (point)))
+        (rendered nil))
+    (save-excursion
+      (goto-char target)
+      (when (fboundp 'flymake-eldoc-function)
+        (flymake-eldoc-function
+         (lambda (doc &rest plist)
+           (setq rendered (or doc (plist-get plist :echo))))))
+      (if (and (stringp rendered) (not (string-empty-p rendered)))
+          rendered
+        (when (fboundp 'flymake-diagnostics)
+          (when-let* ((diags (flymake-diagnostics target)))
+            (mapconcat #'flymake-diagnostic-text diags "\n")))))))
+
+(defun lispm-desktop-flymake-echo-at-point (&rest _)
+  "Display Flymake diagnostics at point in the echo area when active."
+  (interactive)
+  (when (lispm-desktop-flymake-active-p)
+    (when-let* ((text (lispm-desktop-flymake-diagnostics-text)))
+      (let ((message-log-max nil))
+        (message "%s" text)))))
+
+(defun lispm-desktop-flymake-prioritize-eldoc ()
+  "Place `flymake-eldoc-function' ahead of other Eldoc sources in this buffer."
+  (when (and (bound-and-true-p flymake-mode)
+             (fboundp 'flymake-eldoc-function))
+    (remove-hook 'eldoc-documentation-functions #'flymake-eldoc-function t)
+    (add-hook 'eldoc-documentation-functions #'flymake-eldoc-function -10 t)))
 
 (defun lispm-desktop-packages--refresh-missing ()
   "Refresh archive contents once and prefetch missing session packages in parallel."
@@ -192,7 +234,8 @@
 
   (use-package flymake
     :ensure nil
-    :hook (prog-mode . flymake-mode)
+    :hook ((prog-mode . flymake-mode)
+           (flymake-mode . lispm-desktop-flymake-prioritize-eldoc))
     :init
     ;; Emacs runs no checker that executes a file's code unless the file is
     ;; trusted.  Only the configuration's own Lisp is: lispm-desktop, the init
@@ -204,7 +247,8 @@
                   (delq nil (list user-init-file early-init-file lispm-desktop-user-file))
                   trusted-content))
     (setq flymake-no-changes-timeout nil
-          flymake-show-diagnostics-at-end-of-line t))
+          flymake-show-diagnostics-at-end-of-line t)
+    (advice-add 'mouse-set-point :after #'lispm-desktop-flymake-echo-at-point))
 
   (use-package project
     :ensure nil)
