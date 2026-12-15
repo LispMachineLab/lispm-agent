@@ -635,5 +635,226 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
                           (insert (lispm-ui-form--at :control))
                           (lispm-ui-form--repeater-row key items idx item ro)))))))
 
+;;;; Scrollable searchable multi-select list (`scroll-list')
+
+(defvar-local lispm-ui-form--scroll-list-state nil
+  "Alist mapping `scroll-list' field keys to per-field UI state plists.")
+
+(defun lispm-ui-form--scroll-list-normalize (raw _props)
+  "Normalize RAW into a deduplicated list of non-empty strings."
+  (let ((items (cond
+                ((listp raw) raw)
+                ((stringp raw) (split-string raw "\n" t))
+                (t nil))))
+    (delete-dups
+     (seq-filter (lambda (s) (and (stringp s) (not (string-empty-p s))))
+                 (mapcar (lambda (item)
+                           (if (stringp item) (string-trim item) (format "%s" item)))
+                         items)))))
+
+(defun lispm-ui-form--scroll-list-filter (candidates query)
+  "Return items in CANDIDATES matching all whitespace tokens of QUERY."
+  (let ((tokens (split-string (downcase (string-trim (or query ""))) nil t)))
+    (if (null tokens)
+        candidates
+      (seq-filter (lambda (item)
+                    (let ((hay (downcase item)))
+                      (seq-every-p (lambda (tok) (string-search tok hay)) tokens)))
+                  candidates))))
+
+(defun lispm-ui-form--scroll-list-window (items offset max-rows)
+  "Return `(CLAMPED-OFFSET TOTAL SLICE)' for ITEMS at OFFSET with MAX-ROWS."
+  (let* ((total (length items))
+         (limit (max 1 (or max-rows 10)))
+         (max-off (max 0 (- total limit)))
+         (clamped (max 0 (min (or offset 0) max-off)))
+         (slice (seq-take (nthcdr clamped items) limit)))
+    (list clamped total slice)))
+
+(defun lispm-ui-form--scroll-list-state-for (key)
+  "Return the state plist for `scroll-list' field KEY."
+  (or (alist-get key lispm-ui-form--scroll-list-state)
+      (let ((st (list :query "" :offset 0)))
+        (setf (alist-get key lispm-ui-form--scroll-list-state) st)
+        st)))
+
+(defun lispm-ui-form--scroll-list-put (key prop value)
+  "Store PROP as VALUE in the state plist for `scroll-list' field KEY."
+  (let ((st (plist-put (lispm-ui-form--scroll-list-state-for key) prop value)))
+    (setf (alist-get key lispm-ui-form--scroll-list-state) st)
+    st))
+
+(defun lispm-ui-form--scroll-list-release-markers (key)
+  "Detach existing `:beg' and `:end' markers for `scroll-list' field KEY."
+  (let ((st (alist-get key lispm-ui-form--scroll-list-state)))
+    (dolist (prop '(:beg :end))
+      (let ((m (plist-get st prop)))
+        (when (markerp m)
+          (set-marker m nil))))))
+
+(defun lispm-ui-form--scroll-list-candidates (key props)
+  "Return the candidate string list for `scroll-list' KEY using PROPS."
+  (let* ((st (lispm-ui-form--scroll-list-state-for key))
+         (raw (if (plist-member st :candidates)
+                  (plist-get st :candidates)
+                (let ((cands (plist-get props :candidates)))
+                  (if (functionp cands) (funcall cands) cands)))))
+    (lispm-ui-form--scroll-list-normalize raw props)))
+
+(defun lispm-ui-form--scroll-list-scroll (key delta)
+  "Scroll `scroll-list' field KEY by DELTA rows and refresh in place."
+  (let ((st (lispm-ui-form--scroll-list-state-for key)))
+    (lispm-ui-form--scroll-list-put key :offset (+ (or (plist-get st :offset) 0) delta))
+    (lispm-ui-form--scroll-list-render-rows key)))
+
+(defun lispm-ui-form--scroll-list-toggle (key item)
+  "Toggle ITEM in the selected values of `scroll-list' field KEY."
+  (let* ((current (lispm-ui-form-value key))
+         (next (if (member item current)
+                   (remove item current)
+                 (append current (list item)))))
+    (lispm-ui-form--changed key next nil)
+    (lispm-ui-form--scroll-list-render-rows key)))
+
+(defun lispm-ui-form--scroll-list-row-map (key item ro)
+  "Return keymap for read-only row ITEM of `scroll-list' KEY (RO disables edits)."
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "<wheel-up>")
+                (lambda () (interactive) (lispm-ui-form--scroll-list-scroll key -3)))
+    (define-key map (kbd "<wheel-down>")
+                (lambda () (interactive) (lispm-ui-form--scroll-list-scroll key 3)))
+    (define-key map (kbd "<mouse-1>") #'ignore)
+    (define-key map (kbd "<drag-mouse-1>") #'ignore)
+    (if ro
+        (define-key map (kbd "<down-mouse-1>") #'ignore)
+      (let ((toggle (lambda ()
+                      (interactive)
+                      (lispm-ui-form--scroll-list-toggle key item))))
+        (define-key map (kbd "<down-mouse-1>") toggle)
+        (define-key map (kbd "RET") toggle)
+        (define-key map (kbd "SPC") toggle)))
+    map))
+
+(defun lispm-ui-form--scroll-list-render-rows (key)
+  "Re-render the visible rows of `scroll-list' field KEY in place."
+  (let* ((st (lispm-ui-form--scroll-list-state-for key))
+         (beg (plist-get st :beg))
+         (end (plist-get st :end))
+         (row-fn (plist-get st :row-fn))
+         (props (plist-get st :props)))
+    (when (and (markerp beg) (markerp end)
+               (eq (marker-buffer beg) (current-buffer))
+               (eq (marker-buffer end) (current-buffer))
+               (functionp row-fn))
+      (let* ((ro (or (plist-get props :disabled) (plist-get props :read-only)))
+             (max-rows (or (plist-get props :max-rows) 10))
+             (all (lispm-ui-form--scroll-list-candidates key props))
+             (filtered (lispm-ui-form--scroll-list-filter all (plist-get st :query)))
+             (selected (lispm-ui-form-value key))
+             (win (lispm-ui-form--scroll-list-window filtered (plist-get st :offset) max-rows))
+             (offset (nth 0 win))
+             (total (nth 1 win))
+             (slice (nth 2 win))
+             (inhibit-read-only t)
+             (inhibit-modification-hooks t))
+        (lispm-ui-form--scroll-list-put key :offset offset)
+        (save-excursion
+          (delete-region beg end)
+          (goto-char beg)
+          (if (null slice)
+              (funcall row-fn
+                       (lambda ()
+                         (insert (lispm-ui-form--at :control)
+                                 (propertize (or (plist-get props :empty-text)
+                                                 (if (null all) "(empty)" "(no matches)"))
+                                             'face 'lispm-ui-muted
+                                             'read-only t
+                                             'cursor-intangible t))))
+            (dolist (item slice)
+              (let* ((checked (and (member item selected) t))
+                     (prefix (if checked "[x] " "[ ] "))
+                     (row-map (lispm-ui-form--scroll-list-row-map key item ro)))
+                (funcall row-fn
+                         (lambda ()
+                           (insert (lispm-ui-form--at :control)
+                                   (propertize
+                                    (concat prefix item)
+                                    'face (if checked 'bold 'default)
+                                    'mouse-face (unless ro 'highlight)
+                                    'keymap row-map
+                                    'read-only t
+                                    'cursor-intangible t)))))))
+          (when (or (> total 0) (> (length selected) 0))
+            (funcall
+             row-fn
+             (lambda ()
+               (insert (lispm-ui-form--at :control)
+                       (propertize
+                        (if (> total 0)
+                            (format "%d-%d / %d (%d selected)"
+                                    (1+ offset) (+ offset (length slice))
+                                    total (length selected))
+                          (format "0 / %d (%d selected)"
+                                  (length all) (length selected)))
+                        'face 'lispm-ui-muted
+                        'read-only t))
+               (when (> total max-rows)
+                 (insert "  ")
+                 (when (> offset 0)
+                   (lispm-ui-insert-button
+                    "▲" (lambda () (lispm-ui-form--scroll-list-scroll key (- max-rows)))
+                    :variant 'ghost))
+                 (when (< (+ offset (length slice)) total)
+                   (insert " ")
+                   (lispm-ui-insert-button
+                    "▼" (lambda () (lispm-ui-form--scroll-list-scroll key max-rows))
+                    :variant 'ghost))))))
+          (set-marker end (point)))))))
+
+;;;###autoload
+(defun lispm-ui-form-set-candidates (key candidates)
+  "Update CANDIDATES for `scroll-list' field KEY in the current form buffer."
+  (when (derived-mode-p 'lispm-ui-form-mode)
+    (lispm-ui-form--scroll-list-put
+     key :candidates (lispm-ui-form--scroll-list-normalize candidates nil))
+    (lispm-ui-form--scroll-list-put key :offset 0)
+    (let ((beg (plist-get (lispm-ui-form--scroll-list-state-for key) :beg)))
+      (if (and (markerp beg) (eq (marker-buffer beg) (current-buffer)))
+          (lispm-ui-form--scroll-list-render-rows key)
+        (lispm-ui-form-redraw)))))
+
+(lispm-ui-form-define-type 'scroll-list
+  :normalize #'lispm-ui-form--scroll-list-normalize
+  :render
+  (lambda (key _field props value label-fn row-fn)
+    (when (and (fboundp 'cursor-intangible-mode)
+               (not (bound-and-true-p cursor-intangible-mode)))
+      (cursor-intangible-mode 1))
+    (let* ((st (lispm-ui-form--scroll-list-state-for key))
+           (ro (or (plist-get props :disabled) (plist-get props :read-only)))
+           (query (or (plist-get st :query) "")))
+      (lispm-ui-form--scroll-list-release-markers key)
+      (lispm-ui-form--scroll-list-put key :row-fn row-fn)
+      (lispm-ui-form--scroll-list-put key :props props)
+      (lispm-ui-form--simple-field
+       key label-fn row-fn value
+       (lambda ()
+         (let ((h (lispm-ui-insert-input
+                   :value query
+                   :placeholder (or (plist-get props :placeholder) "Filter…")
+                   :disabled ro
+                   :on-change (lambda (text)
+                                (lispm-ui-form--scroll-list-put key :query (or text ""))
+                                (lispm-ui-form--scroll-list-put key :offset 0)
+                                (lispm-ui-form--scroll-list-render-rows key)))))
+           (push h lispm-ui-form--ext-handles))))
+      (let ((beg (point-marker))
+            (end (point-marker)))
+        (set-marker-insertion-type beg nil)
+        (set-marker-insertion-type end t)
+        (lispm-ui-form--scroll-list-put key :beg beg)
+        (lispm-ui-form--scroll-list-put key :end end)
+        (lispm-ui-form--scroll-list-render-rows key)))))
+
 (provide 'lispm-ui-form-ext)
 ;;; lispm-ui-form-ext.el ends here

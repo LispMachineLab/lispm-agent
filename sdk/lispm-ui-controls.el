@@ -785,8 +785,8 @@ control, COMMAND is called with no arguments in POSITION's window."
                   (force-mode-line-update))))
         (when (window-live-p window)
           (let ((lispm-ui-in-gui-action t))
-            (with-selected-window window
-              (funcall command))))))))
+            (select-window window)
+            (funcall command)))))))
 
 (defun lispm-ui--press-at (position)
   "Draw the push button at POSITION pushed in, until it is let go.
@@ -836,8 +836,8 @@ Space do, or as a press of the mouse does; other buttons are pushed as
          (win (posn-window position))
          (pt (posn-point position)))
     (when (and (window-live-p win) (integerp pt))
-      (with-selected-window win
-        (lispm-ui-push pt)))))
+      (select-window win)
+      (lispm-ui-push pt))))
 
 (defvar-keymap lispm-ui-control-button-map
   :doc "Keymap of interactive buffer controls (radio buttons and check boxes)."

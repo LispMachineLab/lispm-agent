@@ -233,10 +233,73 @@ It takes no focus and hooks run for new frames do not see it."
                                     (window-end window t)
                                     (point-min) (point-max)))))))
 
+(defconst lispm-desktop-platinum-scroll-ui-modes
+  '(lispm-ui-form-mode
+    lispm-desktop-settings-mode
+    lispm-finder-mode
+    lispm-desktop-finder-mode
+    lispm-desktop-store-mode
+    lispm-desktop-app-ui-mode
+    lispm-security-mode
+    lispm-security-finding-mode)
+  "Major modes whose windows clamp downward scroll to keep the last line at bottom.")
+
+(defvar lispm-desktop-platinum-scroll--clamping nil
+  "Non-nil while `lispm-desktop-platinum-scroll--clamp-window' is adjusting start.")
+
+(defun lispm-desktop-platinum-scroll-ui-window-p (window)
+  "Return non-nil when WINDOW displays a LispM UI buffer that clamps bottom scroll."
+  (when (window-live-p window)
+    (with-current-buffer (window-buffer window)
+      (or (apply #'derived-mode-p lispm-desktop-platinum-scroll-ui-modes)
+          (and (frame-parameter (window-frame window) 'lispm-desktop-window)
+               (not (eq (frame-parameter (window-frame window) 'lispm-desktop-app) 'editor))
+               (derived-mode-p 'special-mode))))))
+
+(defun lispm-desktop-platinum-scroll--max-start (window)
+  "Return the greatest `window-start' in WINDOW keeping the last line at bottom.
+Measures visual pixel height via `window-text-pixel-size' without changing
+`selected-window', so buffers with `line-spacing' or tall SVG controls still
+scroll all the way to their final line."
+  (with-current-buffer (window-buffer window)
+    (save-excursion
+      (let* ((end (point-max))
+             (body-h (max 1 (window-body-height window t)))
+             (best nil))
+        (goto-char end)
+        (when (and (> (point) (point-min)) (bolp))
+          (forward-char -1))
+        (beginning-of-line)
+        (setq best (point))
+        (let ((done nil))
+          (while (and (not done) (> (point) (point-min)))
+            (let ((prev (save-excursion
+                          (forward-line -1)
+                          (point))))
+              (if (= prev (point))
+                  (setq done t)
+                (let ((h (cdr (window-text-pixel-size window prev end t nil (1+ body-h)))))
+                  (if (<= h body-h)
+                      (progn
+                        (goto-char prev)
+                        (setq best prev))
+                    (setq done t)))))))
+        best))))
+
+(defun lispm-desktop-platinum-scroll--clamp-window (window)
+  "Clamp WINDOW's start so UI buffers never scroll past the last line."
+  (when (and (not lispm-desktop-platinum-scroll--clamping)
+             (lispm-desktop-platinum-scroll-ui-window-p window))
+    (let ((lispm-desktop-platinum-scroll--clamping t)
+          (max-start (lispm-desktop-platinum-scroll--max-start window)))
+      (when (> (window-start window) max-start)
+        (set-window-start window max-start t)))))
+
 (defun lispm-desktop-platinum--scroll-step-fn (window down-p unit)
   "Return a zero-arg function scrolling WINDOW in direction DOWN-P by UNIT."
   (let ((mode (buffer-local-value 'major-mode (window-buffer window)))
-        (lines (if (eq unit 'wheel) 3 1)))
+        (lines (if (eq unit 'wheel) 3 1))
+        (ui-p (lispm-desktop-platinum-scroll-ui-window-p window)))
     (cond ((provided-mode-derived-p mode 'doc-view-mode)
            (cond ((and down-p (eq unit 'page)) #'doc-view-next-page)
                  ((eq unit 'page) #'doc-view-previous-page)
@@ -247,6 +310,12 @@ It takes no focus and hooks run for new frames do not see it."
                  ((eq unit 'page) #'image-scroll-down)
                  (down-p (lambda () (image-next-line lines)))
                  (t (lambda () (image-previous-line lines)))))
+          ((and down-p ui-p)
+           (lambda ()
+             (let ((max-start (lispm-desktop-platinum-scroll--max-start window)))
+               (when (< (window-start window) max-start)
+                 (if (eq unit 'page) (scroll-up) (scroll-up lines))
+                 (lispm-desktop-platinum-scroll--clamp-window window)))))
           ((and down-p (eq unit 'page)) #'scroll-up)
           ((eq unit 'page) #'scroll-down)
           (down-p (lambda () (scroll-up lines)))
@@ -269,6 +338,14 @@ It takes no focus and hooks run for new frames do not see it."
                      (win-h (max 1 (- (nth 3 inside) (nth 1 inside))))
                      ((> img-h win-h)))
            (set-window-vscroll window (round (* fraction (- img-h win-h))) t)))
+        ((lispm-desktop-platinum-scroll-ui-window-p window)
+         (let* ((max-start (lispm-desktop-platinum-scroll--max-start window))
+                (span (max 0 (- max-start (point-min))))
+                (position (+ (point-min) (round (* fraction span))))
+                (target (min max-start
+                             (save-excursion (goto-char position)
+                                             (line-beginning-position)))))
+           (set-window-start window target t)))
         (t
          (let* ((shown (- (window-end nil t) (window-start)))
                 (span (max 0 (- (point-max) (point-min) shown)))
@@ -463,10 +540,15 @@ drags the window's text along."
        (lispm-desktop-platinum--scroll-step-fn
         window (not (eq (event-basic-type event) 'wheel-up)) 'wheel)))))
 
+(defun lispm-desktop-platinum--scroll-on-window-scroll (window _start)
+  "Clamp UI window scroll bounds and schedule a scroll-bar refresh for WINDOW."
+  (lispm-desktop-platinum-scroll--clamp-window window)
+  (lispm-desktop-platinum--scroll-schedule))
+
 (defun lispm-desktop-platinum-scroll-enable ()
   "Keep the scroll bars in step with windows, scrolling and selection."
   (add-hook 'post-command-hook #'lispm-desktop-platinum--scroll-schedule)
-  (add-hook 'window-scroll-functions #'lispm-desktop-platinum--scroll-schedule)
+  (add-hook 'window-scroll-functions #'lispm-desktop-platinum--scroll-on-window-scroll)
   (add-hook 'window-size-change-functions #'lispm-desktop-platinum--scroll-schedule-resize)
   (add-hook 'window-selection-change-functions #'lispm-desktop-platinum--scroll-schedule)
   (add-hook 'window-buffer-change-functions #'lispm-desktop-platinum--scroll-schedule)

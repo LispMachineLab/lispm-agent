@@ -38,6 +38,7 @@
 (require 'lispm-settings)
 (require 'lispm-ui-ask)
 (require 'lispm-ui-form)
+(require 'lispm-ui-form-ext)
 
 (defconst lispm-backend-presets
   `((custom :label ,(lispm-tr-noop "Custom"))
@@ -85,14 +86,17 @@
               ((not (eq preset 'custom))))
     (let ((default-source (if (lispm-secret-available-p) 'secret 'typed))
           (limit (plist-get props :max-tokens)))
-      (lispm-ui-form-set
-       'name (if (assq preset lispm-backends) "" (symbol-name preset))
-       'api (or (plist-get props :api) 'openai)
-       'url (or (plist-get props :url) "")
-       'model (or (plist-get props :model) "")
-       'models (string-join (plist-get props :models) "\n")
-       'max-tokens (if (integerp limit) (number-to-string limit) "")
-       'key-source (or (plist-get props :key-source) default-source)))))
+      (let ((preset-models (copy-sequence (plist-get props :models))))
+        (lispm-ui-form-set
+         'name (if (assq preset lispm-backends) "" (symbol-name preset))
+         'api (or (plist-get props :api) 'openai)
+         'url (or (plist-get props :url) "")
+         'model (or (plist-get props :model) "")
+         'models preset-models
+         'max-tokens (if (integerp limit) (number-to-string limit) "")
+         'key-source (or (plist-get props :key-source) default-source))
+        (lispm-ui-form-set-candidates
+         'models (delete-dups (delq nil (cons (plist-get props :model) preset-models))))))))
 
 (defun lispm-backend-form--key-source (backend)
   "How BACKEND's key comes, as its form's key-source."
@@ -119,13 +123,17 @@
       (push (cons 'secret (lispm-tr "Stored encrypted")) choices))
     choices))
 
-(defun lispm-backend-form--models (text model)
-  "The models TEXT names, one on a line; MODEL, already the backend's own,
-left out.  A list, or nil."
-  (delete-dups
-   (delete model
-           (seq-filter (lambda (name) (not (string-empty-p name)))
-                       (mapcar #'string-trim (split-string (or text "") "\n"))))))
+(defun lispm-backend-form--models (raw model)
+  "The models RAW names (a list of strings or newline-separated text).
+MODEL, already the backend's own, is left out.  A list, or nil."
+  (let ((items (cond
+                ((listp raw) raw)
+                ((stringp raw) (split-string raw "\n"))
+                (t nil))))
+    (delete-dups
+     (delete model
+             (seq-filter (lambda (name) (not (string-empty-p name)))
+                         (mapcar #'string-trim items))))))
 
 (defun lispm-backend-form--with-key (backend name source key variable)
   "BACKEND with its key, as NAME's form has it from SOURCE, KEY and VARIABLE.
@@ -334,9 +342,15 @@ Signal an error when the source needs something that is missing."
               (primary (if (string-empty-p cur) (car models) cur))
               (msg (lispm-tr-n "Fetched %d model." "Fetched %d models." (length models))))
          (if (assq 'models lispm-ui-form--fields)
-             (lispm-ui-form-set 'model primary
-                                'models (string-join (remove primary models) "\n")
-                                'probe-status msg)
+             (let* ((selected (lispm-ui-form-value 'models))
+                    (next-selected (if (and (null selected) (<= (length models) 10))
+                                       (remove primary models)
+                                     selected))
+                    (candidates (delete-dups (append next-selected models))))
+               (lispm-ui-form-set 'model primary
+                                  'models next-selected
+                                  'probe-status msg)
+               (lispm-ui-form-set-candidates 'models candidates))
            (lispm-ui-form-set 'model (if (or (string-empty-p cur) (not (member cur models)))
                                          (car models)
                                        cur)
@@ -386,9 +400,15 @@ says, once it is valid."
              (model :type text :label ,(lispm-tr "Model") :required t
                     :value ,(or (plist-get backend :model) "")
                     :help ,(lispm-tr "The model agents use when they name none."))
-             (models :type text-area :lines 3 :label ,(lispm-tr "Other models")
-                     :value ,(string-join (plist-get backend :models) "\n")
-                     :help ,(lispm-tr "Optional extra models offered in `/model', one per line."))
+             (models :type scroll-list :max-rows 10
+                     :label ,(lispm-tr "Other models")
+                     :candidates ,(delete-dups
+                                   (delq nil (cons (plist-get backend :model)
+                                                   (copy-sequence (plist-get backend :models)))))
+                     :value ,(copy-sequence (plist-get backend :models))
+                     :placeholder ,(lispm-tr "Filter models…")
+                     :empty-text ,(lispm-tr "No models listed yet; click Fetch Models.")
+                     :help ,(lispm-tr "Check models to offer in `/model'; filter or scroll when many."))
              (max-tokens :type text :label ,(lispm-tr "Max tokens")
                          :value ,(if (integerp limit) (number-to-string limit) "")
                          :validate ,#'lispm-backend-form--validate-max-tokens

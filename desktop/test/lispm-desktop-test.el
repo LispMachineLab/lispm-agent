@@ -22167,6 +22167,27 @@ a cleanup prompt."
     (let ((fns (seq-filter #'symbolp eldoc-documentation-functions)))
       (should (eq (car fns) 'flymake-eldoc-function)))))
 
+(ert-deftest lispm-desktop-platinum-scroll-ui-clamps-bottom-only ()
+  "UI windows clamp downward scroll to keep the last line at bottom; editors do not."
+  (require 'lispm-desktop-platinum-scroll)
+  (require 'lispm-ui-form)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (save-window-excursion
+      (set-window-buffer (selected-window) (current-buffer))
+      (should-not (lispm-desktop-platinum-scroll-ui-window-p (selected-window)))))
+  (let ((buf (lispm-ui-form "Scroll Test" '((name :type text :label "Name")))))
+    (unwind-protect
+        (save-window-excursion
+          (set-window-buffer (selected-window) buf)
+          (should (lispm-desktop-platinum-scroll-ui-window-p (selected-window)))
+          (let ((max-start (lispm-desktop-platinum-scroll--max-start (selected-window))))
+            (should (<= max-start (with-current-buffer buf (point-max))))
+            (set-window-start (selected-window) (with-current-buffer buf (point-max)) t)
+            (lispm-desktop-platinum-scroll--clamp-window (selected-window))
+            (should (<= (window-start (selected-window)) max-start))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'lispm-desktop-test)
 ;;; lispm-desktop-test.el ends here
 

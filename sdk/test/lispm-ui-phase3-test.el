@@ -297,5 +297,77 @@
       (when (and app (buffer-live-p (lispm-kit-app-instance-buffer app)))
         (kill-buffer (lispm-kit-app-instance-buffer app))))))
 
+(ert-deftest lispm-ui-phase3-scroll-list-filter-window-and-toggle ()
+  "`scroll-list' filters tokens, caps visible rows, and toggles multi-select."
+  (let* ((many (cl-loop for i from 1 to 520 collect (format "model-%03d" i)))
+         (filtered (lispm-ui-form--scroll-list-filter many "model 042"))
+         (win (lispm-ui-form--scroll-list-window many 9999 10)))
+    (should (equal filtered '("model-042")))
+    ;; Clamped offset keeps last row at bottom of 10-row viewport.
+    (should (= (nth 0 win) 510))
+    (should (= (nth 1 win) 520))
+    (should (= (length (nth 2 win)) 10))
+    (should (equal (car (last (nth 2 win))) "model-520")))
+  (let ((buf (lispm-ui-form
+              "Models"
+              `((models :type scroll-list :label "Models" :max-rows 10
+                        :candidates ("alpha" "beta" "gamma")
+                        :value ("alpha"))))))
+    (unwind-protect
+        (with-current-buffer buf
+          (should (equal (lispm-ui-form-value 'models) '("alpha")))
+          (lispm-ui-form--scroll-list-toggle 'models "beta")
+          (should (equal (lispm-ui-form-value 'models) '("alpha" "beta")))
+          (lispm-ui-form--scroll-list-toggle 'models "alpha")
+          (should (equal (lispm-ui-form-value 'models) '("beta")))
+          (let ((big (cl-loop for i from 1 to 512 collect (format "m-%03d" i))))
+            (lispm-ui-form-set-candidates 'models big)
+            (should (string-match-p "1-10 / 512" (buffer-string)))
+            (should-not (string-match-p "m-025" (buffer-string)))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest lispm-ui-phase3-mouse-push-keeps-new-window-focus ()
+  "Clicking a push button that selects another window preserves the new focus."
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((w1 (selected-window))
+           (w2 (split-window-right))
+           (b1 (generate-new-buffer " *push-test-1*"))
+           (b2 (generate-new-buffer " *push-test-2*")))
+      (unwind-protect
+          (progn
+            (set-window-buffer w1 b1)
+            (set-window-buffer w2 b2)
+            (with-current-buffer b1
+              (insert-text-button "Open"
+                                  'action (lambda (_btn) (select-window w2))))
+            (select-window w1)
+            (let ((fake-event `(down-mouse-1 (,w1 1 (0 . 0) 0))))
+              (lispm-ui--mouse-push fake-event))
+            (should (eq (selected-window) w2)))
+        (when (buffer-live-p b1) (kill-buffer b1))
+        (when (buffer-live-p b2) (kill-buffer b2))))))
+
+(ert-deftest lispm-ui-phase3-choice-popup-clamps-long-label-beside-buttons ()
+  "Selecting a long choice label clamps the popup text so inline buttons do not wrap."
+  (let* ((long-label (concat "project/" (make-string 120 ?x)))
+         (buf (lispm-ui-form
+               "New LispM session"
+               `((:project :type choice :label "Project"
+                           :value "short"
+                           :choices (("short" . "short")
+                                     ("long" . ,long-label))
+                           :buttons (("Choose…" . ,#'ignore)))))))
+    (unwind-protect
+        (with-current-buffer buf
+          (lispm-ui-form-set :project "long")
+          (let* ((widget (cdr (assq :project lispm-ui-form--widgets)))
+                 (tag (widget-get widget :tag))
+                 (help (widget-get widget :help-echo)))
+            (should (string-suffix-p "… ▾" tag))
+            (should (< (length tag) (length long-label)))
+            (should (equal help long-label))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'lispm-ui-phase3-test)
 ;;; lispm-ui-phase3-test.el ends here

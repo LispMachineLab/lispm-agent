@@ -159,6 +159,8 @@
 (defvar lispm-security-guard)
 (defvar lispm-security-toxic-flows)
 (declare-function lispm-security-guard-active-p "lispm-security-guard" ())
+(declare-function lispm-desktop-lispm-security "lispm-desktop-lispm" ())
+(declare-function lispm-security "lispm-security" ())
 (declare-function lispm-model-status "lispm-settings" ())
 (declare-function lispm-model-choices "lispm-settings" ())
 (declare-function lispm-set-model "lispm-settings" (backend model &optional save))
@@ -923,14 +925,43 @@ offer the backends of `lispm-backends'."
                                        (lispm-backend-form name))))))
                   lispm-backends)))))
 
-(defun lispm-desktop-settings--remove-backend ()
-  "Remove the backend agents that name no model use, once you agree."
+(defun lispm-desktop-settings--remove-backend (&optional target)
+  "Remove TARGET backend (or the active backend) once you agree."
   (interactive)
-  (let ((name (lispm-backend-name)))
+  (let ((name (or target (lispm-backend-name))))
     (unless name
       (user-error "%s" (lispm-desktop-tr "There is no backend")))
     (when (yes-or-no-p (lispm-desktop-tr "Remove the backend %s, and its key?" name))
       (lispm-backend-remove name t))))
+
+(defun lispm-desktop-settings--backends-list (active)
+  "Insert a list of all configured `lispm-backends', highlighting ACTIVE."
+  (when (> (length lispm-backends) 1)
+    (insert "\n")
+    (pcase-dolist (`(,name . ,props) lispm-backends)
+      (let* ((current-p (eq name active))
+             (model (plist-get props :model))
+             (url (or (plist-get props :url) "")))
+        (insert (lispm-desktop-settings--indent))
+        (lispm-desktop-settings--radio-button
+         (symbol-name name) current-p
+         (lambda () (lispm-set-model name model t))
+         (lispm-desktop-tr "Choose %s" (symbol-name name)))
+        (unless (string-empty-p url)
+          (insert (propertize (concat "  " url) 'face 'shadow)))
+        (when (fboundp 'lispm-backend-form)
+          (insert "  ")
+          (lispm-desktop-settings--button
+           (lispm-desktop-tr "Change…")
+           (lambda () (lispm-desktop-settings--show-backend-form (lispm-backend-form name)))
+           (lispm-desktop-tr "Change the backend agents that name no model use")))
+        (when (fboundp 'lispm-backend-remove)
+          (insert " ")
+          (lispm-desktop-settings--button
+           (lispm-desktop-tr "Remove…")
+           (lambda () (lispm-desktop-settings--remove-backend name))
+           (lispm-desktop-tr "Remove the backend agents that name no model use")))
+        (insert "\n")))))
 
 (defun lispm-desktop-settings--lispm-model ()
   "Insert the LispM panel's Model group: the model LispM's agents use, its
@@ -974,6 +1005,7 @@ about it."
                                       (lispm-desktop-tr "Remove the backend agents that name no model use")))
     (insert "\n")
     (lispm-desktop-settings--paragraph (plist-get status :message))
+    (lispm-desktop-settings--backends-list backend)
     (insert "\n" (lispm-desktop-settings--indent) (propertize (lispm-desktop-tr "Effort: ") 'face 'shadow))
     (pcase-dolist (`(,effort . ,_) lispm-efforts)
       (let ((name (lispm-effort-name effort)))
@@ -2030,7 +2062,21 @@ that a password given wrongly changes nothing."
                  'desktop (not (lispm-auth-app-requires-password-p 'desktop)))))
     (lispm-desktop-settings--paragraph
      (lispm-desktop-tr "LispM, its agents and the editor always ask for the password. A game that uses no key never does.")
-     (lispm-desktop-settings--under-label 'check-box))))
+     (lispm-desktop-settings--under-label 'check-box))
+    (when (or (fboundp 'lispm-desktop-lispm-security)
+              (fboundp 'lispm-security)
+              (locate-library "lispm-security"))
+      (lispm-desktop-settings--heading (lispm-desktop-tr "Security"))
+      (insert (lispm-desktop-settings--indent))
+      (lispm-desktop-settings--button
+       (lispm-desktop-tr "Security…")
+       (lambda ()
+         (cond ((fboundp 'lispm-desktop-lispm-security)
+                (lispm-desktop-lispm-security))
+               ((or (fboundp 'lispm-security) (require 'lispm-security nil t))
+                (lispm-security))))
+       (lispm-desktop-tr "Security…"))
+      (insert "\n"))))
 
 (defvar lispm-desktop-settings--kernel-timer nil
   "Timer drawing the Kernel panel again while it tells how far lispm-kernel is.")

@@ -236,7 +236,15 @@
                          (funcall cb '("llama3.3" "qwen3-coder") nil))))
               (lispm-backend-form-fetch-models)
               (should (equal (lispm-ui-form-value 'model) "llama3.3"))
-              (should (equal (lispm-ui-form-value 'models) "qwen3-coder"))))
+              (should (equal (lispm-ui-form-value 'models) '("qwen3-coder"))))
+            ;; Large 500+ list populates scrollable candidates without checking all 500.
+            (let ((many (cl-loop for i from 1 to 512 collect (format "gateway-m-%03d" i))))
+              (cl-letf (((symbol-function 'lispm-api-fetch-models)
+                         (lambda (_spec cb)
+                           (funcall cb many nil))))
+                (lispm-backend-form-fetch-models)
+                (should (equal (lispm-ui-form-value 'models) '("qwen3-coder")))
+                (should (string-match-p "1-10 / 513" (buffer-string))))))
         (when (buffer-live-p buf) (kill-buffer buf))))
     (let ((lispm-backends '((openai :api openai :url "https://api.openai.com/v1"
                                     :model "gpt-5.4" :key "sk-test")))

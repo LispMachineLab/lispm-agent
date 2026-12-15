@@ -758,6 +758,9 @@ as it is drawn now."
     (widget-setup)
     (lispm-ui-form--shape)
     (lispm-ui-form--go-to place)
+    (when (plist-get lispm-ui-form--props :modal)
+      (dolist (win (get-buffer-window-list (current-buffer) nil t))
+        (set-window-start win (point-min) t)))
     (run-hooks 'lispm-ui-form-drawn-hook)))
 
 (defun lispm-ui-form--buttons ()

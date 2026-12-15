@@ -191,10 +191,31 @@
                         (insert (lispm-ui-form--at start)
                                 (lispm-ui-form--help (or (plist-get props :empty) "") start)))))))
 
+(defun lispm-ui-form--choice-label-fit (shown buttons)
+  "Fit choice popup label SHOWN within the control column beside BUTTONS."
+  (let* ((control (or (plist-get lispm-ui-form--geometry :control) 0))
+         (right (or (plist-get lispm-ui-form--geometry :right) 0))
+         (em (max 1 (or (plist-get lispm-ui-form--geometry :em) 1)))
+         (buttons-w (if buttons (+ em (lispm-ui-form--buttons-width buttons)) 0))
+         (cell-p (<= em 2))
+         (span (if cell-p
+                   (let* ((win (get-buffer-window (current-buffer) t))
+                          (avail (if (window-live-p win) (window-body-width win) 80)))
+                     (max (- right control) (- avail control)))
+                 (- right control)))
+         (chrome (if cell-p (* 5 em) 44))
+         (floor (* 6 em))
+         (budget (- span buttons-w chrome)))
+    (if (and (> right control) (> budget 0))
+        (lispm-ui-form--fit shown (max floor budget))
+      shown)))
+
 (defun lispm-ui-form--draw-choice-field (key field props label value label-fn row-fn)
   "Insert a `choice' popup field KEY with FIELD definition, PROPS, and VALUE."
   (let* ((choices (lispm-ui-form--choices field))
-         (shown (or (cdr (assoc value choices)) (lispm-ui-tr "Choose…"))))
+         (buttons (plist-get props :buttons))
+         (shown (or (cdr (assoc value choices)) (lispm-ui-tr "Choose…")))
+         (display-label (lispm-ui-form--choice-label-fit shown buttons)))
     (funcall
      row-fn
      (lambda ()
@@ -202,15 +223,16 @@
        (insert (lispm-ui-form--at :control))
        (lispm-ui-form--remember
         key (widget-create 'push-button
-                           :tag (concat shown " ▾")
-                           :tag-glyph (lispm-ui-form--glyph 'popup nil shown)
-                           :lispm-form-control (list 'popup nil shown)
+                           :tag (concat display-label " ▾")
+                           :tag-glyph (lispm-ui-form--glyph 'popup nil display-label)
+                           :help-echo shown
+                           :lispm-form-control (list 'popup nil display-label)
                            :notify (lambda (_widget &optional _child event)
                                      (when-let* ((choice (funcall lispm-ui-form-choose-function
                                                                   (or label lispm-ui-form--title)
                                                                   choices value event)))
                                        (lispm-ui-form--changed key (car choice) t)))))
-       (when-let* ((buttons (plist-get props :buttons)))
+       (when buttons
          (insert (propertize " " 'display `(space :width (,(plist-get lispm-ui-form--geometry :em)))))
          (lispm-ui-form--insert-buttons (or (plist-get props :buttons-key) key) buttons))))))
 
@@ -580,16 +602,18 @@ controls do."
                      (lispm-ui-form--show s e (if in pressed restored)))))
                (redisplay t))))))
     (when (and chosen (funcall same-buffer-p))
-      (with-selected-window window
-        (when widget-button-click-moves-point
-          (goto-char (or (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
-                              (overlay-start overlay))
-                         position)))
-        (let ((lispm-ui-in-gui-action t))
-          (widget-apply-action button event))
-        (when (and place (funcall same-buffer-p))
-          (with-current-buffer buffer
-            (lispm-ui-form--go-to place)))))))
+      (select-window window)
+      (when widget-button-click-moves-point
+        (goto-char (or (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
+                            (overlay-start overlay))
+                       position)))
+      (let ((lispm-ui-in-gui-action t))
+        (widget-apply-action button event))
+      (when (and place
+                 (eq (selected-window) window)
+                 (funcall same-buffer-p))
+        (with-current-buffer buffer
+          (lispm-ui-form--go-to place))))))
 
 (defun lispm-ui-form--mouse (event)
   "Do what the mouse EVENT does in a form, as in a dialog: on a field or a
