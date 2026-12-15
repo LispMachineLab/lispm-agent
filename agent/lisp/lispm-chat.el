@@ -67,6 +67,7 @@
 (require 'project)
 (require 'yank-media)
 (require 'dnd)
+(require 'lispm-ui-ask)
 
 (defvar-local lispm-chat--footer nil
   "Overlay drawing the rule and hints below the input.")
@@ -271,11 +272,22 @@ or show the item at point in full, or act as one of
         (lispm-tell agent text)
         (lispm-chat-schedule agent)))))
 
+(defun lispm-chat-context-menu (menu _click)
+  "Add the attachment command to the chat's context MENU."
+  (define-key-after menu [lispm-chat-attach]
+    `(menu-item ,(lispm-tr "Attach file…") lispm-chat-attach))
+  menu)
+
 (defun lispm-chat-attach (file)
   "Attach FILE to the message being written: its link goes on a line of
 its own, so the agent knows the file; an image or a video the agent
-sees, and the chat shows.  Interactively, FILE is asked for."
-  (interactive (list (read-file-name (lispm-tr "Attach file: ") nil nil t)) lispm-chat-mode)
+sees, and the chat shows.  Interactively, choose FILE with LispM's
+file chooser (Finder on the desktop).  Cancelling leaves the draft alone."
+  (interactive
+   (list (or (lispm-ui-choose-file :title (lispm-tr "Attach file…")
+                                 :directory (lispm-chat-root) :preview t)
+             (signal 'quit nil)))
+   lispm-chat-mode)
   (unless (lispm-chat--in-input-p) (goto-char (point-max)))
   (let ((input (lispm-chat--input))
         (file (expand-file-name file))
@@ -919,6 +931,7 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   ;; An image pasted or a file dropped is attached to the message.
   (yank-media-handler "image/.*" #'lispm-chat--yank-image)
   (setq-local dnd-protocol-alist (cons '("\\`file:" . lispm-chat--drop) dnd-protocol-alist))
+  (add-hook 'context-menu-functions #'lispm-chat-context-menu nil t)
   (add-hook 'completion-at-point-functions #'lispm-chat--complete nil t)
   (add-hook 'after-change-functions #'lispm-chat--update-footer nil t)
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)

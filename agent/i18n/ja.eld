@@ -108,7 +108,7 @@
   ("Answer above with 1, 2 or 3" . "上の確認に1、2、3で答えてください")
   ("/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt" . "/ コマンド · RET 送信 · S-RET 改行 · TAB 展開 · C-c C-c 中断")
   ("/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt" . "/ コマンド · RET 送信 · C-j 改行 · TAB 展開 · C-c C-c 中断")
-  ("Attach file: " . "添付するファイル: ")
+  ("Attach file…" . "ファイルを添付…")
   ("Cannot attach a %s image" . "%s の画像は添付できません")
   ("Nothing to interrupt" . "中断するものはありません")
   ("List commands and keys" . "コマンドとキーを一覧表示")

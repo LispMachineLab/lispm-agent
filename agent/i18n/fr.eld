@@ -108,7 +108,7 @@
   ("Answer above with 1, 2 or 3" . "Répondez ci-dessus avec 1, 2 ou 3")
   ("/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt" . "/ pour les commandes · RET envoyer · S-RET nouvelle ligne · TAB développer · C-c C-c interrompre")
   ("/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt" . "/ pour les commandes · RET envoyer · C-j nouvelle ligne · TAB développer · C-c C-c interrompre")
-  ("Attach file: " . "Fichier à joindre : ")
+  ("Attach file…" . "Joindre un fichier…")
   ("Cannot attach a %s image" . "Impossible de joindre une image %s")
   ("Nothing to interrupt" . "Rien à interrompre")
   ("List commands and keys" . "Lister les commandes et les touches")

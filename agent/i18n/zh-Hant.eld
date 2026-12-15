@@ -108,7 +108,7 @@
   ("Answer above with 1, 2 or 3" . "請用 1、2 或 3 回答上方的問題")
   ("/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt" . "/ 指令 · RET 傳送 · S-RET 換行 · TAB 展開 · C-c C-c 中斷")
   ("/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt" . "/ 指令 · RET 傳送 · C-j 換行 · TAB 展開 · C-c C-c 中斷")
-  ("Attach file: " . "附加檔案：")
+  ("Attach file…" . "附加檔案…")
   ("Cannot attach a %s image" . "無法附加 %s 圖片")
   ("Nothing to interrupt" . "沒有可中斷的項目")
   ("List commands and keys" . "列出指令和按鍵")

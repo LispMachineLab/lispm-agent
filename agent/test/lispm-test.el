@@ -1212,6 +1212,48 @@ link or a Markdown image, goes to the model; other files are text."
   (should-not (lispm-transcript-media-link "[[file:a.txt]]"))
   (should-not (lispm-transcript-media-link "see [[file:a.png]]")))
 
+(ert-deftest lispm-test-chat-attach-context-menu ()
+  "The chat menu offers Attach without replacing the usual edit commands."
+  (with-temp-buffer
+    (lispm-chat-mode)
+    (should (memq #'lispm-chat-context-menu context-menu-functions))
+    (let ((menu (make-sparse-keymap)))
+      (define-key menu [copy] '(menu-item "Copy" kill-ring-save))
+      (should (eq (lispm-chat-context-menu menu nil) menu))
+      (should (eq (lookup-key menu [lispm-chat-attach]) #'lispm-chat-attach))
+      (should (eq (lookup-key menu [copy]) #'kill-ring-save))))
+  (with-temp-buffer
+    (should-not (memq #'lispm-chat-context-menu context-menu-functions))))
+
+(ert-deftest lispm-test-chat-attach-chooser ()
+  "The UI chooser inserts a link without sending or losing the draft."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (file (expand-file-name "a picture.png" project))
+           (asked nil)
+           (lispm-ui-choose-file-function
+            (lambda (&rest args) (setq asked args) file)))
+      (with-current-buffer chat
+        (lispm-chat-set-input "Explain this")
+        ;; A context menu can be opened over the read-only prompt too.
+        (goto-char (point-min))
+        (call-interactively #'lispm-chat-attach)
+        (should (equal (plist-get asked :directory) (lispm-chat-root)))
+        (should (plist-get asked :preview))
+        (should (equal (lispm-chat--input)
+                       "Explain this\n[[file:a picture.png]]\n"))
+        (let ((draft (lispm-chat--input))
+              (before (point))
+              (lispm-ui-choose-file-function #'ignore))
+          (should (eq (condition-case nil
+                          (call-interactively #'lispm-chat-attach)
+                        (quit 'cancelled))
+                      'cancelled))
+          (should (equal (lispm-chat--input) draft))
+          (should (= (point) before)))
+        (should-not lispm-test--requests)))))
+
 (ert-deftest lispm-test-media-in-chat ()
   "The user attaches an image, the agent reads one, a reply shows one: the
 model sees each, and the chat shows them all."
