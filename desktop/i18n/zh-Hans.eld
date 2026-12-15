@@ -1669,4 +1669,6 @@ Rust 的包管理器 Cargo 会在安装器中
   ("Local changes prevent updating (%s).  Start an agent task to clean them? " . "当前代码有修改，无法更新（%s）。是否唤起 Agent 任务进行清理？")
   ("%s.  Clean starts an agent task to inspect and clean local changes before updating." . "%s。点击“清理…”将唤起 Agent 任务检查并清理本地修改，清理后再更新。")
   ("Skipped because of local changes: %s.  Clean them before updating all parts." . "因当前代码有修改而跳过：%s。请清理后再更新全部组件。")
-  ("Blocked by local changes" . "因本地修改未更新")))
+  ("Blocked by local changes" . "因本地修改未更新")
+  ("Auto-approve outside root and always-ask tools" . "自动批准根目录外写入与始终询问工具")
+  ("when the tool class is set to Allow" . "当该工具类别设为允许时")))

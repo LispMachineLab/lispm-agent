@@ -51,6 +51,8 @@
 (require 'subr-x)
 (require 'url-parse)
 (require 'lispm-core)
+(require 'lispm-sandbox)
+(require 'lispm-tool-permissions)
 (require 'lispm-roles)
 (require 'lispm-runtime)
 (require 'lispm-memory)
@@ -66,7 +68,7 @@
 
 (defconst lispm-settings-variables
   '(lispm-backends lispm-backend lispm-model lispm-effort
-    lispm-default-policy lispm-trusted-skills
+    lispm-default-policy lispm-auto-approve-all lispm-trusted-skills
     lispm-compact-threshold lispm-compact-idle lispm-compact-save-memory lispm-git
     lispm-memory-max-entries lispm-memory-max-tokens lispm-memory-model lispm-episodes
     lispm-default-role lispm-role-directories lispm-skill-directories
@@ -441,6 +443,120 @@ CLASS is one of `lispm-permission-classes', ACTION `auto', `ask' or
                                   lispm-default-policy)
                         (append lispm-default-policy (list (cons class action))))
                       save))
+
+(defun lispm-set-auto-approve-all (flag &optional save)
+  "Set `lispm-auto-approve-all' to non-nil FLAG or nil, and SAVE it."
+  (lispm-settings-set 'lispm-auto-approve-all (and flag t) save))
+
+(defconst lispm-permission-presets
+  `((read-only
+     :name ,(lispm-tr-noop "Read Only" "permission preset")
+     :description ,(lispm-tr-noop "read files freely; ask before editing, running commands, or network access")
+     :policy ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
+              (write . ask) (shell . ask) (exec . ask) (mcp . ask) (web . ask))
+     :auto-approve-all nil
+     :aliases ("readonly" "ask"))
+    (auto
+     :name ,(lispm-tr-noop "Auto" "permission preset")
+     :description ,(lispm-tr-noop "allow edits and commands inside root; ask outside root and for always-ask tools")
+     :policy ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
+              (write . auto) (shell . auto) (exec . auto) (mcp . auto) (web . auto))
+     :auto-approve-all nil
+     :aliases ("default" "workspace-write"))
+    (full-access
+     :name ,(lispm-tr-noop "Full Access" "permission preset")
+     :description ,(lispm-tr-noop "allow all tool calls without asking, including outside root and always-ask tools")
+     :policy ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
+              (write . auto) (shell . auto) (exec . auto) (mcp . auto) (web . auto))
+     :auto-approve-all t
+     :aliases ("danger-full-access" "yolo" "full" "all")))
+  "Permission presets offered by `/permissions' and `lispm-set-permission-preset'.
+Each entry is `(PRESET . PLIST)' with keys `:name', `:description',
+`:policy', `:auto-approve-all', and `:aliases'.")
+
+(defun lispm-permission-preset-name (preset)
+  "Return the localized display name for permission PRESET."
+  (if-let* ((spec (cdr (assq preset lispm-permission-presets))))
+      (lispm-tr (plist-get spec :name))
+    (if preset (symbol-name preset) (lispm-tr-in "permission preset" "Custom"))))
+
+(defun lispm-permission-preset-description (preset)
+  "Return the localized description for permission PRESET."
+  (if-let* ((spec (cdr (assq preset lispm-permission-presets))))
+      (lispm-tr (plist-get spec :description))
+    ""))
+
+(defun lispm-permission-preset ()
+  "Return the active preset symbol from `lispm-permission-presets', or nil."
+  (car (seq-find
+        (lambda (entry)
+          (let ((spec (cdr entry)))
+            (and (eq (not (null lispm-auto-approve-all))
+                     (not (null (plist-get spec :auto-approve-all))))
+                 (seq-every-p (lambda (pair)
+                                (eq (lispm-default-permission (car pair)) (cdr pair)))
+                              (plist-get spec :policy)))))
+        lispm-permission-presets)))
+
+(defun lispm-permission-preset-named (name)
+  "Return the preset symbol matching NAME (case-insensitive), or nil."
+  (let ((needle (downcase (string-trim name))))
+    (car (seq-find
+          (lambda (entry)
+            (let* ((preset (car entry))
+                   (spec (cdr entry))
+                   (label (plist-get spec :name))
+                   (english (if (consp label) (car label) label)))
+              (member needle
+                      (append (list (symbol-name preset)
+                                    (downcase english)
+                                    (downcase (lispm-permission-preset-name preset)))
+                              (plist-get spec :aliases)))))
+          lispm-permission-presets))))
+
+(defun lispm-read-permission-preset (&optional prompt)
+  "Read a permission preset in the minibuffer, with PROMPT."
+  (let* ((completion-ignore-case t)
+         (completion-extra-properties
+          (list :annotation-function
+                (lambda (name)
+                  (concat "  " (lispm-permission-preset-description
+                                (lispm-permission-preset-named name))))))
+         (active (lispm-permission-preset))
+         (default-name (lispm-permission-preset-name (or active 'auto)))
+         (chosen (completing-read
+                  (or prompt (lispm-tr "Permissions (now %s): "
+                                       (lispm-permission-preset-name active)))
+                  (mapcar (lambda (entry) (lispm-permission-preset-name (car entry)))
+                          lispm-permission-presets)
+                  nil t nil nil default-name)))
+    (lispm-permission-preset-named chosen)))
+
+;;;###autoload
+(defun lispm-set-permission-preset (preset &optional save)
+  "Apply permission PRESET from `lispm-permission-presets'.
+With optional SAVE (or prefix argument interactively), persist the change."
+  (interactive (list (lispm-read-permission-preset) current-prefix-arg))
+  (let ((spec (cdr (assq preset lispm-permission-presets))))
+    (unless spec
+      (user-error "%s" (lispm-tr "No permission preset %s: it is one of %s"
+                                 preset
+                                 (mapconcat (lambda (e) (symbol-name (car e)))
+                                            lispm-permission-presets ", "))))
+    (lispm-settings-set 'lispm-default-policy (copy-tree (plist-get spec :policy)) save)
+    (lispm-set-auto-approve-all (plist-get spec :auto-approve-all) save)
+    (message "%s" (lispm-tr "Permissions: %s: %s"
+                            (lispm-permission-preset-name preset)
+                            (lispm-permission-preset-description preset)))
+    preset))
+
+(defun lispm-permission-status ()
+  "Return a concise summary of current permissions and sandbox level."
+  (let ((preset (lispm-permission-preset)))
+    (lispm-tr "Permissions: %s (auto-approve-all: %s, sandbox: %s)"
+              (lispm-permission-preset-name preset)
+              (if lispm-auto-approve-all (lispm-tr "on") (lispm-tr "off"))
+              (lispm-sandbox-level-name lispm-sandbox-level))))
 
 (defun lispm-trusted-skill-files ()
   "The files of the projects' skills whose code is trusted, see

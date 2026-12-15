@@ -519,6 +519,7 @@ while the menu of / commands shows, to the command chosen there."
     ("resume" lispm-chat-resume ,(lispm-tr-noop "Resume a recorded conversation here"))
     ("model" lispm-chat-model ,(lispm-tr-noop "Show the model, or switch with /model NAME"))
     ("sandbox" lispm-chat-sandbox ,(lispm-tr-noop "Choose the sandbox level; /sandbox edit, the Custom one's rules"))
+    ("permissions" lispm-chat-permissions ,(lispm-tr-noop "Choose permission preset (read-only, auto, full-access), or /permissions status"))
     ("diff" lispm-chat-diff ,(lispm-tr-noop "Show what the agent changed in its last turn"))
     ("undo" lispm-chat-undo ,(lispm-tr-noop "Undo what the agent changed in its last turn"))
     ("memory" lispm-chat-memory ,(lispm-tr-noop "Open this project's memory"))
@@ -652,6 +653,18 @@ ARGUMENT edit edits the rules of the level Custom instead."
         ((equal (downcase argument) "edit") (lispm-sandbox-customize))
         (t (lispm-sandbox-set-level (or (lispm-sandbox-level-named argument) (intern (downcase argument)))))))
 
+(defun lispm-chat-permissions (_agent argument)
+  "Choose a permission preset, apply ARGUMENT, or show current status."
+  (let ((arg (string-trim argument)))
+    (cond ((string-empty-p arg)
+           (when-let* ((preset (lispm-read-permission-preset)))
+             (lispm-set-permission-preset preset)))
+          ((member (downcase arg) '("status" "show"))
+           (message "%s" (lispm-permission-status)))
+          (t
+           (lispm-set-permission-preset
+            (or (lispm-permission-preset-named arg) (intern (downcase arg))))))))
+
 (defun lispm-chat-diff (agent _argument)
   "Show what AGENT changed in its last turn."
   (lispm-turn-diff agent))
@@ -715,7 +728,7 @@ ARGUMENT edit edits the rules of the level Custom instead."
          (completion-file-name-table string pred action))))))
 
 (defun lispm-chat--complete ()
-  "Complete `/command', `/model', `/sandbox', `/attach', or `@character'."
+  "Complete `/command', command arguments, or `@character'."
   (when (lispm-chat--in-input-p)
     (let ((name (save-excursion
                   (skip-chars-backward "[:alnum:]_-" lispm-chat-input-start)
@@ -723,7 +736,7 @@ ARGUMENT edit edits the rules of the level Custom instead."
           (arg-info (save-excursion
                       (goto-char lispm-chat-input-start)
                       (let ((case-fold-search t))
-                        (when (looking-at "/\\(model\\|sandbox\\|attach\\)[ \t]+")
+                        (when (looking-at "/\\(model\\|sandbox\\|permissions\\|attach\\)[ \t]+")
                           (cons (downcase (match-string-no-properties 1))
                                 (match-end 0)))))))
       (cond
@@ -744,6 +757,10 @@ ARGUMENT edit edits the rules of the level Custom instead."
           ("sandbox"
            (list (cdr arg-info) (point)
                  '("none" "low" "middle" "high" "custom" "edit")
+                 :exclusive 'no))
+          ("permissions"
+           (list (cdr arg-info) (point)
+                 '("read-only" "auto" "full-access" "status")
                  :exclusive 'no))
           ("attach"
            (list (cdr arg-info) (point)

@@ -6059,6 +6059,7 @@ test is skipped with a LispM Agent older than 0.6.0."
             (lispm-model nil)
             (lispm-effort "medium")
             (lispm-default-policy (copy-tree lispm-default-policy))
+            (lispm-auto-approve-all nil)
             (lispm-trusted-skills nil)
             (lispm-compact-threshold 120000)
             (lispm-compact-save-memory t)
@@ -6102,6 +6103,22 @@ and draw the panel again as a change made elsewhere would."
     (should button)
     (button-activate (button-at button))
     (run-hooks 'lispm-settings-change-hook)))
+
+(ert-deftest lispm-desktop-test-settings-auto-approve-all ()
+  "The LispM Control Panel exposes `lispm-auto-approve-all' under Permissions
+and saves toggles."
+  (skip-unless (image-type-available-p 'svg))
+  (lispm-desktop-test--with-lispm-settings
+    (lispm-desktop-setup-settings)
+    (with-current-buffer (lispm-desktop-settings-select 'lispm)
+      (should (string-search "Auto-approve outside root and always-ask tools"
+                             (lispm-desktop-test--settings-text)))
+      (should-not lispm-auto-approve-all)
+      (lispm-desktop-test--press "Auto-approve outside root and always-ask tools")
+      (should lispm-auto-approve-all)
+      (should (memq 'lispm-auto-approve-all saved))
+      (lispm-desktop-test--press "Auto-approve outside root and always-ask tools")
+      (should-not lispm-auto-approve-all))))
 
 (ert-deftest lispm-desktop-test-settings-lispm-panel ()
   "The LispM panel shows the model and how its backend stands, the default

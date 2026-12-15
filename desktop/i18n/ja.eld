@@ -1669,4 +1669,6 @@ Rust のパッケージマネージャ Cargo が
   ("Local changes prevent updating (%s).  Start an agent task to clean them? " . "ローカルの変更があるためアップデートできません（%s）。整理するエージェントタスクを起動しますか？ ")
   ("%s.  Clean starts an agent task to inspect and clean local changes before updating." . "%s。「整理…」をクリックすると、アップデート前にローカルの変更を確認・整理するエージェントタスクを起動します。")
   ("Skipped because of local changes: %s.  Clean them before updating all parts." . "ローカルの変更によりスキップ：%s。すべてをアップデートする前に整理してください。")
-  ("Blocked by local changes" . "ローカルの変更により保留")))
+  ("Blocked by local changes" . "ローカルの変更により保留")
+  ("Auto-approve outside root and always-ask tools" . "ルート外への書き込みと常に確認するツールを自動承認")
+  ("when the tool class is set to Allow" . "ツール分類が「許可」の場合")))

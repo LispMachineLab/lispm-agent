@@ -248,10 +248,12 @@ function cannot tell does.  So do the calls of a tool that always asks
 `lispm-tool-decision' for why."
   (car (lispm-tool-decision agent tool input)))
 
-(defvar lispm-auto-approve-all nil
+(defcustom lispm-auto-approve-all nil
   "When non-nil, calls whose policy is `auto' never ask for approval.
-This lets unattended batch runs use `always-ask' tools and write
-outside the agent's root when the policy for their class is `auto'.")
+This lets agents use `always-ask' tools and write outside their root
+directory without prompting when the policy for their class is `auto'."
+  :type 'boolean
+  :group 'lispm)
 
 (defun lispm-tools--action (agent tool input)
   "What LispM's own rules decide of AGENT's call of TOOL on INPUT.
