@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm
-;; Version: 0.29.2
+;; Version: 0.29.3
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: convenience, faces, tools
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
