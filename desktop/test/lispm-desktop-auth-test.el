@@ -1176,5 +1176,35 @@ an Auth prompt is active, and run once unlocked."
       (when (buffer-live-p bg)
         (kill-buffer bg)))))
 
+(ert-deftest lispm-desktop-auth-test-blocks-emacsclient-while-locked ()
+  "Reject `emacsclient' server requests while `lispm-desktop-auth--locking' is non-nil."
+  (require 'server)
+  (let ((orig-called 0)
+        (sent nil)
+        (deleted nil))
+    (cl-letf (((symbol-function 'server-send-string)
+               (lambda (_proc s) (push s sent)))
+              ((symbol-function 'process-live-p)
+               (lambda (_proc) t))
+              ((symbol-function 'delete-process)
+               (lambda (proc) (push proc deleted))))
+      ;; While locked: reject with -error and close client process without calling orig.
+      (let ((lispm-desktop-auth--locking t))
+        (lispm-desktop-auth--guard-server-filter
+         (lambda (_p _s) (setq orig-called (1+ orig-called)))
+         'mock-client-proc
+         "-eval (message \"pwned\")\n")
+        (should (= orig-called 0))
+        (should (= (length sent) 1))
+        (should (string-prefix-p "-error " (car sent)))
+        (should (equal deleted '(mock-client-proc))))
+      ;; While unlocked: pass straight through to orig.
+      (let ((lispm-desktop-auth--locking nil))
+        (lispm-desktop-auth--guard-server-filter
+         (lambda (_p _s) (setq orig-called (1+ orig-called)))
+         'mock-client-proc
+         "-eval (+ 1 2)\n")
+        (should (= orig-called 1))))))
+
 (provide 'lispm-desktop-auth-test)
 ;;; lispm-desktop-auth-test.el ends here

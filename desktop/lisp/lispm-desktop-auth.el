@@ -88,6 +88,8 @@
 (declare-function lispm-desktop-assistant--visible-p "lispm-desktop-assistant" ())
 (declare-function lispm-desktop-assistant--package-message "lispm-desktop-assistant" (original format-string &rest args))
 (declare-function lispm-desktop-assistant--tr-status "lispm-desktop-assistant" (status &rest args))
+(declare-function server-send-string "server" (proc string))
+(declare-function server-quote-arg "server" (arg))
 (defvar lispm-auth-service-directory)
 (defvar lispm-auth-service-version)
 (defvar lispm-desktop-console--quiet)
@@ -1393,6 +1395,29 @@ password when a store exists, then asks for the new one twice.  Return
             (eq (frame-visible-p previous) t))
         (select-frame-set-input-focus previous)
       (select-frame previous 'norecord))))
+
+(defun lispm-desktop-auth--guard-server-filter (orig proc string)
+  "Reject `emacsclient' requests while `lispm-desktop-auth--locking' is non-nil.
+Prevents remote eval or file-open requests from executing Elisp or
+painting over the active lock screen."
+  (if (bound-and-true-p lispm-desktop-auth--locking)
+      (ignore-errors
+        (let ((msg (lispm-desktop-tr "LispM is locked.")))
+          (when (fboundp 'server-send-string)
+            (server-send-string
+             proc
+             (concat "-error "
+                     (if (fboundp 'server-quote-arg)
+                         (server-quote-arg msg)
+                       msg)
+                     "\n")))
+          (when (process-live-p proc)
+            (delete-process proc))))
+    (funcall orig proc string)))
+
+(with-eval-after-load 'server
+  (advice-add 'server-process-filter :around
+              #'lispm-desktop-auth--guard-server-filter))
 
 (defun lispm-desktop-auth--lock-screen ()
   "Show the lock screen until the store is opened again.
