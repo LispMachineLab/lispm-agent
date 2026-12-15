@@ -173,6 +173,7 @@
 (defvar-keymap lispm-office--header-tab-map
   :doc "Mouse keymap for Conversation | Office header-line tabs."
   "<header-line> <mouse-1>" #'lispm-office--click-header-tab
+  "<header-line> <mouse-2>" #'lispm-office--click-header-tab
   "<header-line> <down-mouse-1>" #'ignore)
 
 (defun lispm-office--switch-to-office ()
@@ -238,14 +239,16 @@
         lispm-office-tab conversation
         action lispm-office--switch-to-conversation
         keymap ,lispm-office--header-tab-map
-        follow-link t
+        ;; Explicit mouse bindings: do not translate short left clicks to mouse-2.
+        follow-link nil
         mouse-face highlight
         help-echo ,(lispm-tr "View agent conversation"))
        (,(lispm-tr "Office") ,in-office
         lispm-office-tab office
         action lispm-office--switch-to-office
         keymap ,lispm-office--header-tab-map
-        follow-link t
+        ;; Explicit mouse bindings: do not translate short left clicks to mouse-2.
+        follow-link nil
         mouse-face highlight
         help-echo ,(lispm-tr "View spatial Office")))
      width)))

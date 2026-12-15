@@ -243,5 +243,48 @@
                             (derived-mode-p 'lispm-office-mode)))))
             (when (buffer-live-p opened) (kill-buffer opened))))))))
 
+(ert-deftest lispm-office-test-header-mouse-bindings ()
+  "Tabs keep left clicks as mouse-1 and also accept explicit middle clicks."
+  (with-temp-buffer
+    (let ((row (lispm-office--header-line)))
+      (dolist (tab '(conversation office))
+        (let* ((idx (text-property-any 0 (length row) 'lispm-office-tab tab row))
+               (map (and idx (get-text-property idx 'keymap row))))
+          (should idx)
+          ;; `follow-link t' turns a short left click into mouse-2 before
+          ;; key dispatch, silently breaking a mouse-1-only tab map.
+          (should-not (get-text-property idx 'follow-link row))
+          (dolist (button '(mouse-1 mouse-2))
+            (should (eq (lookup-key map (vector 'header-line button))
+                        #'lispm-office--click-header-tab)))
+          (should (eq (lookup-key map [header-line down-mouse-1]) #'ignore)))))))
+
+(ert-deftest lispm-office-test-header-mouse-dispatch-in-clicked-window ()
+  "Both buttons dispatch each tab in the clicked, not the selected, window."
+  (save-window-excursion
+    (let ((chat (generate-new-buffer " *office-header-click-test*")))
+      (unwind-protect
+          (let* ((selected (selected-window))
+                 (clicked (split-window selected nil 'below))
+                 (calls nil))
+            (set-window-buffer clicked chat)
+            (cl-letf (((symbol-function 'lispm-office--switch-to-office)
+                       (lambda () (push (list 'office (current-buffer) (selected-window)) calls)))
+                      ((symbol-function 'lispm-office--switch-to-conversation)
+                       (lambda () (push (list 'conversation (current-buffer) (selected-window)) calls))))
+              (let ((row (with-current-buffer chat (lispm-office--header-line))))
+                (dolist (tab '(office conversation))
+                  (let* ((idx (text-property-any 0 (length row) 'lispm-office-tab tab row))
+                         (map (get-text-property idx 'keymap row)))
+                    (dolist (button '(mouse-1 mouse-2))
+                      (let* ((posn (list clicked 'header-line '(0 . 0) 0
+                                         (cons row idx)))
+                             (event (list button posn))
+                             (command (lookup-key map (vector 'header-line button))))
+                        (funcall command event)
+                        (should (equal (car calls) (list tab chat clicked)))
+                        (should (eq (selected-window) selected)))))))))
+        (kill-buffer chat)))))
+
 (provide 'lispm-office-test)
 ;;; lispm-office-test.el ends here
