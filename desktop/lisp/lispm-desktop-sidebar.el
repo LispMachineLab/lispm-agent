@@ -679,6 +679,21 @@ OPEN-HELP.  Without OPEN-ACTION that part of the row is not a button."
   "Return non-nil when the project tree is shown in the selected frame."
   (and (featurep 'treemacs) (eq (treemacs-current-visibility) 'visible)))
 
+(defvar lispm-desktop-sidebar--checking-other-views nil
+  "Non-nil while `lispm-desktop-sidebar--other-view-buffer-p' is evaluating.")
+
+(defun lispm-desktop-sidebar--other-view-buffer-p (view buffer)
+  "Return non-nil when BUFFER is claimed by a sidebar view other than VIEW."
+  (unless lispm-desktop-sidebar--checking-other-views
+    (let ((lispm-desktop-sidebar--checking-other-views t))
+      (seq-some (lambda (entry)
+                  (let ((other (car entry))
+                        (pred (plist-get (cdr entry) :main-predicate)))
+                    (and (not (eq other view))
+                         (functionp pred)
+                         (funcall pred buffer))))
+                lispm-desktop-sidebar-views))))
+
 (defun lispm-desktop-sidebar--editable-buffer-p (buffer)
   "Return non-nil when BUFFER belongs in pure file-editing mode."
   (and (buffer-live-p buffer)
@@ -688,6 +703,7 @@ OPEN-HELP.  Without OPEN-ACTION that part of the row is not a button."
               (not (lispm-desktop-sidebar-buffer-view buffer))
               (not (and (fboundp 'lispm-desktop-terminal-buffer-p)
                         (lispm-desktop-terminal-buffer-p buffer)))
+              (not (lispm-desktop-sidebar--other-view-buffer-p 'files buffer))
               (not (and (local-variable-p 'lispm-ui-stage-managed buffer)
                         (buffer-local-value 'lispm-ui-stage-managed buffer)))
               (not (string-prefix-p "*lispm" name))
@@ -788,10 +804,26 @@ Reuses an existing left side window and matching Treemacs buffer in place."
   (or (window-parameter window 'lispm-ui-stage)
       (window-parameter window 'lispm-stage)))
 
-(defun lispm-desktop-sidebar--remember-view-buffer (ws from-view)
-  "Save the primary non-stage buffer of FROM-VIEW on workspace WS."
-  (when from-view
-    (let* ((from-pred (plist-get (alist-get from-view lispm-desktop-sidebar-views)
+(defun lispm-desktop-sidebar--inferred-view (to-view)
+  "Infer which sidebar view owns the current main buffer when switching to TO-VIEW."
+  (let ((main (lispm-desktop-platinum-main-window)))
+    (when (and (window-live-p main)
+               (not (lispm-desktop-sidebar--stage-window-p main)))
+      (let ((buf (window-buffer main)))
+        (car (seq-find (lambda (entry)
+                         (let ((view (car entry))
+                               (pred (plist-get (cdr entry) :main-predicate)))
+                           (and (not (eq view to-view))
+                                (functionp pred)
+                                (funcall pred buf))))
+                       lispm-desktop-sidebar-views))))))
+
+(defun lispm-desktop-sidebar--remember-view-buffer (ws from-view &optional to-view)
+  "Save the primary non-stage buffer of FROM-VIEW on workspace WS.
+When FROM-VIEW is nil, infer the owning view other than TO-VIEW from the
+active main window so buffers opened with a hidden sidebar are restored."
+  (when-let* ((owner (or from-view (lispm-desktop-sidebar--inferred-view to-view))))
+    (let* ((from-pred (plist-get (alist-get owner lispm-desktop-sidebar-views)
                                  :main-predicate))
            (mru (lispm-desktop-platinum-main-window))
            (candidates (if (window-live-p mru)
@@ -803,7 +835,7 @@ Reuses an existing left side window and matching Treemacs buffer in place."
                                     (or (not from-pred) (funcall from-pred (window-buffer w)))))
                              candidates)))
       (when chosen
-        (puthash (cons ws from-view) (window-buffer chosen)
+        (puthash (cons ws owner) (window-buffer chosen)
                  lispm-desktop-sidebar--main-memory)))))
 
 (defun lispm-desktop-sidebar--target-window (wins pred)
@@ -827,7 +859,7 @@ Reuses an existing left side window and matching Treemacs buffer in place."
     (when valid-target
       (puthash (cons ws to-view) valid-target lispm-desktop-sidebar--main-memory))
     (when pred
-      (lispm-desktop-sidebar--remember-view-buffer ws from-view)
+      (lispm-desktop-sidebar--remember-view-buffer ws from-view to-view)
       (dolist (win (lispm-desktop-platinum-main-windows))
         (when (and (> (length (lispm-desktop-platinum-main-windows)) 1)
                    (or (lispm-desktop-sidebar--stage-window-p win)

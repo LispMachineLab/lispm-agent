@@ -701,6 +701,7 @@ Each agent adds the key starting it, see `lispm-agents-define'.
                 (buffer-local-value 'lispm-desktop-conversation-buffer buffer))
            (with-current-buffer buffer
              (derived-mode-p 'lispm-chat-mode
+                             'lispm-session-mode
                              'lispm-agents-work-mode
                              'lispm-office-mode)))))
 

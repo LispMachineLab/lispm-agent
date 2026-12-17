@@ -271,5 +271,60 @@
         (lispm-desktop-platinum--scroll-to-fraction (selected-window) 1.0)
         (should (= jumped 10))))))
 
+(ert-deftest lispm-desktop-documents-test-files-agents-files-restores-file ()
+  "Switching Files -> Agents -> Files restores the opened file buffer.
+Regression test for #254: agent buffers (including `lispm-session-mode' or
+`lispm-agents-buffer-p' buffers without `lispm-desktop-conversation-buffer')
+must never satisfy `lispm-desktop-sidebar--editable-buffer-p' or displace the
+file buffer opened via `find-file'."
+  (let* ((file (make-temp-file "lispm-sidebar-restore-" nil ".el"))
+         (agent-buf (generate-new-buffer "*Agent Session*"))
+         (shell-empty (generate-new-buffer "*Shells*"))
+         (files-shown t)
+         (lispm-desktop-sidebar--main-memory (make-hash-table :test #'equal))
+         (lispm-desktop-sidebar-prepare-function nil)
+         (opened nil))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (tab-bar-rename-tab "Home")
+          (with-current-buffer agent-buf
+            (setq major-mode 'lispm-session-mode))
+          (with-current-buffer shell-empty
+            (setq major-mode 'lispm-desktop-shell-empty-mode))
+          (should-not (lispm-desktop-sidebar--editable-buffer-p agent-buf))
+          (should-not (lispm-desktop-sidebar--editable-buffer-p shell-empty))
+          (cl-letf (((symbol-function 'lispm-desktop-sidebar--files-visible-p)
+                     (lambda () files-shown))
+                    ((symbol-function 'lispm-desktop-sidebar--files-show)
+                     (lambda () (setq files-shown t)))
+                    ((symbol-function 'lispm-desktop-sidebar--files-hide)
+                     (lambda () (setq files-shown nil)))
+                    ((symbol-function 'lispm-desktop-sidebar--treemacs-matches-main-p)
+                     (lambda () t))
+                    ((symbol-function 'lispm-desktop-agent-list--render) #'ignore)
+                    ((symbol-function 'lispm-desktop-agent-list--main-fallback)
+                     (lambda () agent-buf)))
+            ;; 1. Open file in Files mode, switch to Agents, then back to Files.
+            (setq opened (find-file file))
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) opened))
+            (lispm-desktop-sidebar-select 'agents)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) agent-buf))
+            (lispm-desktop-sidebar-select 'files)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) opened))
+            ;; 2. Hidden sidebar (from-view nil): open file, switch to Agents, then Files.
+            (setq files-shown nil)
+            (lispm-desktop-sidebar--hide-all)
+            (clrhash lispm-desktop-sidebar--main-memory)
+            (set-window-buffer (lispm-desktop-platinum-main-window) opened)
+            (lispm-desktop-sidebar-select 'agents)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) agent-buf))
+            (lispm-desktop-sidebar-select 'files)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) opened))))
+      (dolist (b (list opened agent-buf shell-empty
+                       (get-buffer lispm-desktop-agent-list-buffer-name)))
+        (when (buffer-live-p b) (kill-buffer b)))
+      (ignore-errors (delete-file file)))))
+
 (provide 'lispm-desktop-documents-test)
 ;;; lispm-desktop-documents-test.el ends here
