@@ -174,6 +174,7 @@
 (require 'lispm-desktop-guide)
 (require 'lispm-desktop-exwm)
 (require 'lispm-desktop-languages)
+(require 'lispm-desktop-preview)
 (require 'lispm-desktop-ai)
 (require 'lispm-desktop-agent-list)
 (require 'lispm-desktop-shells)
@@ -322,6 +323,7 @@ window configuration after unlock exposes `*scratch*'."
   (lispm-desktop-setup-glass)
   (lispm-desktop-setup-i18n)
   (lispm-desktop-setup-langs)
+  (lispm-desktop-setup-preview)
   (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
              (fboundp 'lispm-desktop-deps-flush-deferred-compiles))
     (lispm-desktop-deps-flush-deferred-compiles t))
@@ -386,6 +388,7 @@ are set up as there; then the first frame becomes the terminal, see
   (add-variable-watcher 'lispm-desktop-theme #'lispm-desktop--theme-changed)
   (lispm-desktop-setup-i18n)
   (lispm-desktop-setup-langs)
+  (lispm-desktop-setup-preview)
   (lispm-desktop-assistant-progress 2 3 "Finishing setup")
   (lispm-desktop-form-setup)
   (condition-case err

@@ -713,7 +713,8 @@ OPEN-HELP.  Without OPEN-ACTION that part of the row is not a button."
                                   "*Completions*")))
               (with-current-buffer buffer
                 (not (derived-mode-p 'treemacs-mode
-                                     'lispm-desktop-surface-mode)))))))
+                                     'lispm-desktop-surface-mode
+                                     'lispm-desktop-preview-mode)))))))
 
 (defun lispm-desktop-sidebar--files-fallback ()
   "Return the most recent editable file buffer, or `*scratch*'."
