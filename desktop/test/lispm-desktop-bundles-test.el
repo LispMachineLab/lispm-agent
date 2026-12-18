@@ -313,5 +313,120 @@
         (should (memq 'bundle:org.example.synced removed))
         (should (null (lispm-desktop-bundles-folder-items)))))))
 
+(ert-deftest lispm-desktop-bundles-rejects-manifest-and-icon-symlink-escape ()
+  "Info.eld, Info.json, and icon symlinks escaping the bundle root are rejected."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (outside-eld (expand-file-name "outside.eld" tmp))
+           (outside-svg (expand-file-name "outside.svg" tmp)))
+      (lispm-desktop-bundles-test--write-file
+       outside-eld
+       "(:manifest-version 1 :name \"Out\" :identifier \"org.example.out\"
+         :version \"1.0\" :entrypoint \"Contents/main.el\" :launcher out-go)")
+      (lispm-desktop-bundles-test--write-file outside-svg "<svg/>")
+      (let ((manifest-link-dir (expand-file-name "ManifestLink.lapp" apps-dir)))
+        (make-directory (expand-file-name "Contents" manifest-link-dir) t)
+        (lispm-desktop-bundles-test--write-file
+         (expand-file-name "Contents/main.el" manifest-link-dir)
+         ";; -*- lexical-binding: t; -*-\n(defun out-go () t)\n")
+        (make-symbolic-link outside-eld (expand-file-name "Info.eld" manifest-link-dir))
+        (should-error (lispm-desktop-bundle-read manifest-link-dir)
+                      :type 'lispm-desktop-bundle-path-error))
+      (let ((icon-link-dir
+             (lispm-desktop-bundles-test--make-bundle
+              apps-dir "IconLink.lapp"
+              :eld "(:manifest-version 1 :name \"Icon\" :identifier \"org.example.icon\"
+                     :version \"1.0\" :entrypoint \"Contents/main.el\"
+                     :launcher icon-go :icon \"Resources/icon.svg\")"
+              :main-content ";; -*- lexical-binding: t; -*-\n(defun icon-go () t)\n")))
+        (make-directory (expand-file-name "Resources" icon-link-dir) t)
+        (make-symbolic-link outside-svg (expand-file-name "Resources/icon.svg" icon-link-dir))
+        (should-error (lispm-desktop-bundle-read icon-link-dir)
+                      :type 'lispm-desktop-bundle-path-error)))))
+
+(ert-deftest lispm-desktop-bundles-load-uses-nosuffix-against-elc-escape ()
+  "Launching loads only the exact validated entrypoint file, not a sibling .elc symlink."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (escaped nil)
+           (outside-elc (expand-file-name "outside.elc" tmp))
+           (bundle-dir
+            (lispm-desktop-bundles-test--make-bundle
+             apps-dir "NoSuffix.lapp"
+             :eld "(:manifest-version 1 :name \"NoSuffix\" :identifier \"org.example.nosuffix\"
+                    :version \"1.0\" :entrypoint \"Contents/main\" :launcher nosuffix-run)")))
+      (lispm-desktop-bundles-test--write-file
+       (expand-file-name "Contents/main" bundle-dir)
+       ";; -*- lexical-binding: t; -*-\n(defun nosuffix-run () 'safe)\n")
+      (lispm-desktop-bundles-test--write-file
+       outside-elc "(setq escaped t)\n")
+      (make-symbolic-link outside-elc (expand-file-name "Contents/main.elc" bundle-dir))
+      (let ((bundle (lispm-desktop-bundle-read bundle-dir)))
+        (lispm-desktop-bundle-trust bundle)
+        (should (eq (lispm-desktop-bundle-launch bundle) 'safe))
+        (should-not escaped)))))
+
+(ert-deftest lispm-desktop-bundles-handles-malformed-manifests-without-crashing ()
+  "Improper lists, invalid JSON runtime, and case-colliding IDs report errors cleanly."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let ((apps-dir (car lispm-desktop-bundle-directories)))
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "Improper.lapp"
+       :eld "(:manifest-version 1 :name \"Imp\" :identifier \"org.example.imp\"
+              :version \"1.0\" :entrypoint \"Contents/main.el\" :launcher imp-go
+              :platforms (darwin . gnu/linux))"
+       :main-content "(defun imp-go () t)")
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "BadRuntime.lapp"
+       :json "{\"manifest_version\": 1, \"name\": \"BadRT\",
+               \"identifier\": \"org.example.badrt\", \"version\": \"1.0\",
+               \"entrypoint\": \"Contents/main.el\", \"launcher\": \"badrt\",
+               \"runtime\": \"not-an-object\"}"
+       :main-content "(defun badrt () t)")
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "CaseA.lapp"
+       :eld "(:manifest-version 1 :name \"CaseA\" :identifier \"org.example.Case\"
+              :version \"1.0\" :entrypoint \"Contents/main.el\" :launcher case-a)"
+       :main-content "(defun case-a () t)")
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "CaseB.lapp"
+       :eld "(:manifest-version 1 :name \"CaseB\" :identifier \"org.example.case\"
+              :version \"1.0\" :entrypoint \"Contents/main.el\" :launcher case-b)"
+       :main-content "(defun case-b () t)")
+      (let* ((res (lispm-desktop-bundle-discover))
+             (bundles (plist-get res :bundles))
+             (errors (plist-get res :errors)))
+        (should (= (length bundles) 1))
+        (should (= (length errors) 3))))))
+
+(ert-deftest lispm-desktop-bundles-reloads-when-root-changes-and-stays-unlisted ()
+  "Loaded state is keyed by canonical root, and registered apps stay hidden until open."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((dir-a (expand-file-name "DirA/" tmp))
+           (dir-b (expand-file-name "DirB/" tmp))
+           (manifest "(:manifest-version 1 :name \"Reloc\" :identifier \"org.example.reloc\"
+                       :version \"1.0\" :entrypoint \"Contents/main.el\"
+                       :launcher lispm-test-reloc-run)")
+           (bundle-a (lispm-desktop-bundle-read
+                      (lispm-desktop-bundles-test--make-bundle
+                       dir-a "Reloc.lapp" :eld manifest
+                       :main-content ";; -*- lexical-binding: t; -*-\n(defun lispm-test-reloc-run () 'from-a)\n")))
+           (bundle-b (lispm-desktop-bundle-read
+                      (lispm-desktop-bundles-test--make-bundle
+                       dir-b "Reloc.lapp" :eld manifest
+                       :main-content ";; -*- lexical-binding: t; -*-\n(defun lispm-test-reloc-run () 'from-b)\n")))
+           (defined nil))
+      (cl-letf (((symbol-function 'lispm-desktop-define-app)
+                 (lambda (key &rest props) (push (cons key props) defined) key)))
+        (lispm-desktop-bundle--register-app bundle-a)
+        (let ((props (cdr (assq 'bundle:org.example.reloc defined))))
+          (should (plist-get props :listed-while-open))
+          (should (functionp (plist-get props :visible)))
+          (should-not (funcall (plist-get props :visible)))))
+      (lispm-desktop-bundle-trust bundle-a)
+      (should (eq (lispm-desktop-bundle-launch bundle-a) 'from-a))
+      (lispm-desktop-bundle-trust bundle-b)
+      (should (eq (lispm-desktop-bundle-launch bundle-b) 'from-b)))))
+
 (provide 'lispm-desktop-bundles-test)
 ;;; lispm-desktop-bundles-test.el ends here

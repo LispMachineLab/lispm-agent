@@ -47,6 +47,7 @@
 (declare-function lispm-desktop-define-app "lispm-desktop-apps" (key &rest properties))
 (declare-function lispm-desktop-remove-app "lispm-desktop-apps" (key))
 (declare-function lispm-desktop-apps-activate "lispm-desktop-apps" (app))
+(declare-function lispm-desktop-app-window-open-p "lispm-desktop-app-window" (id))
 
 ;;;; Structured Conditions
 
@@ -134,7 +135,7 @@ Must return non-nil to approve execution, or nil to refuse.")
   "List of `lispm-desktop-apps' keys currently owned by discovered bundles.")
 
 (defvar lispm-desktop-bundles--loaded nil
-  "List of bundle identifiers whose entrypoint has been loaded in this session.")
+  "Alist of (IDENTIFIER . CANONICAL-ROOT) loaded in this session.")
 
 (defvar lispm-desktop-bundles-changed-hook nil
   "Hook run after `lispm-desktop-bundles-refresh' updates the registry.")
@@ -194,10 +195,10 @@ Must return non-nil to approve execution, or nil to refuse.")
          (equal (file-name-as-directory (file-truename (cdr entry))) root))))
 
 (defun lispm-desktop-bundle-loaded-p (bundle)
-  "Return non-nil when BUNDLE's entrypoint has already been loaded."
-  (and (member (lispm-desktop-bundle-identifier bundle)
-               lispm-desktop-bundles--loaded)
-       t))
+  "Return non-nil when BUNDLE's entrypoint at its canonical root is loaded."
+  (let ((key (cons (lispm-desktop-bundle-identifier bundle)
+                   (file-name-as-directory (lispm-desktop-bundle-root bundle)))))
+    (and (member key lispm-desktop-bundles--loaded) t)))
 
 ;;;; Pure Manifest Parsing and Validation
 
@@ -209,25 +210,28 @@ Accepts nil, \"30.1\", or \">=30.1\".  Signals a manifest error otherwise."
    ((not (stringp spec))
     (signal 'lispm-desktop-bundle-manifest-error
             (list "runtime.emacs must be a string" spec)))
-   ((string-match "\\`\\(?:>=\\)?\\([0-9]+\\(?:\\.[0-9]+\\)*\\)\\'" (string-trim spec))
-    (match-string 1 (string-trim spec)))
    (t
-    (signal 'lispm-desktop-bundle-manifest-error
-            (list "Unsupported runtime.emacs constraint" spec)))))
+    (let ((trimmed (string-trim spec)))
+      (save-match-data
+        (if (string-match "\\`\\(?:>=\\)?\\([0-9]+\\(?:\\.[0-9]+\\)*\\)\\'" trimmed)
+            (match-string 1 trimmed)
+          (signal 'lispm-desktop-bundle-manifest-error
+                  (list "Unsupported runtime.emacs constraint" spec))))))))
 
 (defun lispm-desktop-bundle--parse-platforms (platforms)
   "Normalize PLATFORMS to a list of platform symbols, or nil."
   (cond
    ((null platforms) nil)
-   ((not (listp platforms))
+   ((not (proper-list-p platforms))
     (signal 'lispm-desktop-bundle-manifest-error
-            (list "platforms must be a list" platforms)))
+            (list "platforms must be a proper list" platforms)))
    (t
     (mapcar (lambda (entry)
               (cond
-               ((symbolp entry) entry)
-               ((and (stringp entry) (not (string-empty-p entry)))
-                (intern entry))
+               ((and (symbolp entry) (not (null entry)) (not (keywordp entry)))
+                entry)
+               ((and (stringp entry) (not (string-empty-p (string-trim entry))))
+                (intern (string-trim entry)))
                (t
                 (signal 'lispm-desktop-bundle-manifest-error
                         (list "Invalid platform entry" entry)))))
@@ -251,41 +255,63 @@ Accepts nil, \"30.1\", or \">=30.1\".  Signals a manifest error otherwise."
     (signal 'lispm-desktop-bundle-manifest-error
             (list (format "%s must be a non-empty string" field) value))))
 
+(defun lispm-desktop-bundle--json-object-p (value)
+  "Return non-nil when VALUE is a parsed JSON object alist."
+  (and (proper-list-p value)
+       (seq-every-p (lambda (cell) (and (consp cell) (symbolp (car cell)))) value)))
+
 (defun lispm-desktop-bundle--normalize-json-alist (alist)
   "Normalize a parsed `Info.json' ALIST into canonical manifest plist form."
-  (unless (and (listp alist) (or (null alist) (consp (car alist))))
+  (unless (lispm-desktop-bundle--json-object-p alist)
     (signal 'lispm-desktop-bundle-manifest-error
             (list "Info.json must be a JSON object")))
-  (let* ((runtime (alist-get 'runtime alist))
-         (emacs-req (and (listp runtime) (alist-get 'emacs runtime))))
-    (list :manifest-version (alist-get 'manifest_version alist)
-          :name (alist-get 'name alist)
-          :identifier (alist-get 'identifier alist)
-          :version (alist-get 'version alist)
-          :entrypoint (alist-get 'entrypoint alist)
-          :launcher (alist-get 'launcher alist)
-          :icon (alist-get 'icon alist)
-          :description (alist-get 'description alist)
-          :runtime (when emacs-req (list :emacs emacs-req))
-          :platforms (alist-get 'platforms alist))))
+  (let* ((has-runtime (assq 'runtime alist))
+         (runtime (cdr has-runtime)))
+    (when (and has-runtime runtime (not (lispm-desktop-bundle--json-object-p runtime)))
+      (signal 'lispm-desktop-bundle-manifest-error
+              (list "runtime in Info.json must be a JSON object" runtime)))
+    (let ((emacs-req (and runtime (alist-get 'emacs runtime))))
+      (list :manifest-version (alist-get 'manifest_version alist)
+            :name (alist-get 'name alist)
+            :identifier (alist-get 'identifier alist)
+            :version (alist-get 'version alist)
+            :entrypoint (alist-get 'entrypoint alist)
+            :launcher (alist-get 'launcher alist)
+            :icon (alist-get 'icon alist)
+            :description (alist-get 'description alist)
+            :runtime (when emacs-req (list :emacs emacs-req))
+            :platforms (alist-get 'platforms alist)))))
+
+(defun lispm-desktop-bundle--plist-p (form)
+  "Return non-nil when FORM is an even-length proper plist with keyword keys."
+  (and (proper-list-p form)
+       (cl-evenp (length form))
+       (let ((cursor form)
+             (ok t))
+         (while (and ok cursor)
+           (unless (keywordp (car cursor))
+             (setq ok nil))
+           (setq cursor (cddr cursor)))
+         ok)))
 
 (defun lispm-desktop-bundle--read-eld-file (file)
   "Read a single `lisp-data' plist from FILE without evaluating code."
   (with-temp-buffer
-    (insert-file-contents file)
-    (goto-char (point-min))
     (let ((read-circle nil))
       (condition-case err
-          (let ((form (read (current-buffer))))
-            (with-syntax-table emacs-lisp-mode-syntax-table
-              (forward-comment (point-max)))
-            (unless (eobp)
-              (signal 'lispm-desktop-bundle-manifest-error
-                      (list "Unexpected trailing forms in Info.eld" file)))
-            (unless (and (listp form) (keywordp (car-safe form)))
-              (signal 'lispm-desktop-bundle-manifest-error
-                      (list "Info.eld must contain a property list" file)))
-            form)
+          (progn
+            (insert-file-contents file)
+            (goto-char (point-min))
+            (let ((form (read (current-buffer))))
+              (with-syntax-table emacs-lisp-mode-syntax-table
+                (forward-comment (point-max)))
+              (unless (eobp)
+                (signal 'lispm-desktop-bundle-manifest-error
+                        (list "Unexpected trailing forms in Info.eld" file)))
+              (unless (and form (lispm-desktop-bundle--plist-p form))
+                (signal 'lispm-desktop-bundle-manifest-error
+                        (list "Info.eld must contain a keyword property list" file)))
+              form))
         (lispm-desktop-bundle-error (signal (car err) (cdr err)))
         (error (signal 'lispm-desktop-bundle-manifest-error
                        (list (format "Failed to read Info.eld: %s"
@@ -295,14 +321,15 @@ Accepts nil, \"30.1\", or \">=30.1\".  Signals a manifest error otherwise."
 (defun lispm-desktop-bundle--read-json-file (file)
   "Read and normalize a JSON manifest from FILE without evaluating code."
   (with-temp-buffer
-    (insert-file-contents file)
-    (goto-char (point-min))
     (condition-case err
-        (lispm-desktop-bundle--normalize-json-alist
-         (json-parse-buffer :object-type 'alist
-                            :array-type 'list
-                            :null-object nil
-                            :false-object nil))
+        (progn
+          (insert-file-contents file)
+          (goto-char (point-min))
+          (lispm-desktop-bundle--normalize-json-alist
+           (json-parse-buffer :object-type 'alist
+                              :array-type 'list
+                              :null-object nil
+                              :false-object nil)))
       (lispm-desktop-bundle-error (signal (car err) (cdr err)))
       (error (signal 'lispm-desktop-bundle-manifest-error
                      (list (format "Failed to parse Info.json: %s"
@@ -340,56 +367,56 @@ a regular file."
 (defun lispm-desktop-bundle--validate-manifest (plist root format)
   "Validate manifest PLIST for bundle directory ROOT with FORMAT.
 Returns a `lispm-desktop-bundle' struct or signals a structured error."
-  (let* ((mver (plist-get plist :manifest-version))
-         (name (lispm-desktop-bundle--require-nonempty-string
-                "name" (plist-get plist :name)))
-         (identifier (lispm-desktop-bundle--require-nonempty-string
-                      "identifier" (plist-get plist :identifier)))
-         (version (lispm-desktop-bundle--require-nonempty-string
-                   "version" (plist-get plist :version)))
-         (entry-rel (lispm-desktop-bundle--require-nonempty-string
-                     "entrypoint" (plist-get plist :entrypoint)))
-         (launcher (lispm-desktop-bundle--parse-launcher
-                    (plist-get plist :launcher)))
-         (icon-rel (plist-get plist :icon))
-         (description (plist-get plist :description))
-         (runtime (plist-get plist :runtime))
-         (min-emacs (progn
-                      (when (and runtime (not (listp runtime)))
-                        (signal 'lispm-desktop-bundle-manifest-error
-                                (list "runtime must be a plist" runtime)))
-                      (lispm-desktop-bundle--parse-min-emacs
-                       (plist-get runtime :emacs))))
-         (platforms (lispm-desktop-bundle--parse-platforms
-                     (plist-get plist :platforms)))
-         (true-root (file-name-as-directory (file-truename root))))
+  (let ((mver (plist-get plist :manifest-version)))
     (unless (eql mver lispm-desktop-bundle-supported-manifest-version)
       (signal 'lispm-desktop-bundle-manifest-error
               (list "Unsupported manifest_version" mver)))
-    (unless (lispm-desktop-bundle-valid-identifier-p identifier)
-      (signal 'lispm-desktop-bundle-manifest-error
-              (list "Invalid bundle identifier" identifier)))
-    (when (and description (not (stringp description)))
-      (signal 'lispm-desktop-bundle-manifest-error
-              (list "description must be a string" description)))
-    (lispm-desktop-bundle--resolve-contained-path true-root entry-rel "entrypoint")
-    (when icon-rel
-      (lispm-desktop-bundle--resolve-contained-path true-root icon-rel "icon"))
-    (lispm-desktop-bundle--make
-     :id (intern (concat "bundle:" identifier))
-     :identifier identifier
-     :name name
-     :version version
-     :manifest-version mver
-     :manifest-format format
-     :root true-root
-     :entrypoint entry-rel
-     :launcher launcher
-     :icon icon-rel
-     :description description
-     :min-emacs min-emacs
-     :platforms platforms
-     :data-dir (lispm-desktop-bundle-data-directory identifier))))
+    (let* ((name (lispm-desktop-bundle--require-nonempty-string
+                  "name" (plist-get plist :name)))
+           (identifier (lispm-desktop-bundle--require-nonempty-string
+                        "identifier" (plist-get plist :identifier)))
+           (version (lispm-desktop-bundle--require-nonempty-string
+                     "version" (plist-get plist :version)))
+           (entry-rel (lispm-desktop-bundle--require-nonempty-string
+                       "entrypoint" (plist-get plist :entrypoint)))
+           (launcher (lispm-desktop-bundle--parse-launcher
+                      (plist-get plist :launcher)))
+           (icon-rel (plist-get plist :icon))
+           (description (plist-get plist :description))
+           (runtime (plist-get plist :runtime))
+           (min-emacs (progn
+                        (when (and runtime (not (lispm-desktop-bundle--plist-p runtime)))
+                          (signal 'lispm-desktop-bundle-manifest-error
+                                  (list "runtime must be a keyword plist" runtime)))
+                        (lispm-desktop-bundle--parse-min-emacs
+                         (plist-get runtime :emacs))))
+           (platforms (lispm-desktop-bundle--parse-platforms
+                       (plist-get plist :platforms)))
+           (true-root (file-name-as-directory (file-truename root))))
+      (unless (lispm-desktop-bundle-valid-identifier-p identifier)
+        (signal 'lispm-desktop-bundle-manifest-error
+                (list "Invalid bundle identifier" identifier)))
+      (when (and description (not (stringp description)))
+        (signal 'lispm-desktop-bundle-manifest-error
+                (list "description must be a string" description)))
+      (lispm-desktop-bundle--resolve-contained-path true-root entry-rel "entrypoint")
+      (when icon-rel
+        (lispm-desktop-bundle--resolve-contained-path true-root icon-rel "icon"))
+      (lispm-desktop-bundle--make
+       :id (intern (concat "bundle:" identifier))
+       :identifier identifier
+       :name name
+       :version version
+       :manifest-version mver
+       :manifest-format format
+       :root true-root
+       :entrypoint entry-rel
+       :launcher launcher
+       :icon icon-rel
+       :description description
+       :min-emacs min-emacs
+       :platforms platforms
+       :data-dir (lispm-desktop-bundle-data-directory identifier)))))
 
 (defun lispm-desktop-bundle-read (bundle-dir)
   "Read and validate the `.lapp' bundle at BUNDLE-DIR without executing code.
@@ -401,12 +428,16 @@ Prefers `Info.eld' over `Info.json'.  Returns a `lispm-desktop-bundle'."
          (eld-file (expand-file-name "Info.eld" root))
          (json-file (expand-file-name "Info.json" root)))
     (cond
-     ((file-regular-p eld-file)
-      (lispm-desktop-bundle--validate-manifest
-       (lispm-desktop-bundle--read-eld-file eld-file) root 'eld))
-     ((file-regular-p json-file)
-      (lispm-desktop-bundle--validate-manifest
-       (lispm-desktop-bundle--read-json-file json-file) root 'json))
+     ((or (file-exists-p eld-file) (file-symlink-p eld-file))
+      (let ((safe-eld (lispm-desktop-bundle--resolve-contained-path
+                       root "Info.eld" "manifest")))
+        (lispm-desktop-bundle--validate-manifest
+         (lispm-desktop-bundle--read-eld-file safe-eld) root 'eld)))
+     ((or (file-exists-p json-file) (file-symlink-p json-file))
+      (let ((safe-json (lispm-desktop-bundle--resolve-contained-path
+                        root "Info.json" "manifest")))
+        (lispm-desktop-bundle--validate-manifest
+         (lispm-desktop-bundle--read-json-file safe-json) root 'json)))
      (t
       (signal 'lispm-desktop-bundle-manifest-error
               (list "Bundle contains neither Info.eld nor Info.json" root))))))
@@ -415,10 +446,13 @@ Prefers `Info.eld' over `Info.json'.  Returns a `lispm-desktop-bundle'."
 
 (defun lispm-desktop-bundle--scan-directory (directory)
   "Return sorted `.lapp' candidate directories directly inside DIRECTORY."
-  (let ((expanded (expand-file-name directory)))
+  (let ((expanded (expand-file-name directory))
+        (case-fold-search t))
     (when (file-directory-p expanded)
-      (seq-filter #'lispm-desktop-bundle-dir-p
-                  (directory-files expanded t "\\.lapp\\'")))))
+      (condition-case nil
+          (seq-filter #'lispm-desktop-bundle-dir-p
+                      (directory-files expanded t "\\.lapp\\'"))
+        (file-error nil)))))
 
 (defun lispm-desktop-bundle-discover (&optional directories)
   "Discover and validate `.lapp' bundles in DIRECTORIES without evaluating code.
@@ -434,13 +468,14 @@ human-readable error strings."
       (dolist (candidate (lispm-desktop-bundle--scan-directory dir))
         (condition-case err
             (let* ((bundle (lispm-desktop-bundle-read candidate))
-                   (id (lispm-desktop-bundle-identifier bundle)))
-              (if (gethash id seen)
+                   (id (lispm-desktop-bundle-identifier bundle))
+                   (norm-id (downcase id)))
+              (if (gethash norm-id seen)
                   (push (cons candidate
                               (format "Duplicate bundle identifier %s (already provided by %s)"
-                                      id (gethash id seen)))
+                                      id (gethash norm-id seen)))
                         errors)
-                (puthash id (lispm-desktop-bundle-root bundle) seen)
+                (puthash norm-id (lispm-desktop-bundle-root bundle) seen)
                 (push bundle bundles)))
           (lispm-desktop-bundle-error
            (push (cons candidate (error-message-string err)) errors)))))
@@ -539,14 +574,15 @@ or a registered bundle app key symbol."
     (lispm-desktop-bundle--ensure-compatible bundle)
     (lispm-desktop-bundle--ensure-trusted bundle)
     (let* ((id (lispm-desktop-bundle-identifier bundle))
+           (root (file-name-as-directory (lispm-desktop-bundle-root bundle)))
            (entry (lispm-desktop-bundle--resolve-contained-path
-                   (lispm-desktop-bundle-root bundle)
+                   root
                    (lispm-desktop-bundle-entrypoint bundle)
                    "entrypoint"))
            (launcher (lispm-desktop-bundle-launcher bundle)))
       (unless (lispm-desktop-bundle-loaded-p bundle)
-        (load entry nil t)
-        (push id lispm-desktop-bundles--loaded))
+        (load entry nil t t)
+        (push (cons id root) lispm-desktop-bundles--loaded))
       (unless (fboundp launcher)
         (signal 'lispm-desktop-bundle-error
                 (list (format "Bundle %s did not define launcher `%s'" id launcher))))
@@ -582,7 +618,11 @@ the desktop's standard application icon name (32px when LARGE is non-nil)."
        :bundle t
        :bundle-identifier id
        :bundle-root (lispm-desktop-bundle-root bundle)
-       :activate (lambda () (lispm-desktop-bundle-launch id))))))
+       :activate (lambda () (lispm-desktop-bundle-launch id))
+       :visible (lambda ()
+                  (and (fboundp 'lispm-desktop-app-window-open-p)
+                       (lispm-desktop-app-window-open-p app-key)))
+       :listed-while-open t))))
 
 (defun lispm-desktop-bundles-refresh (&optional directories)
   "Rescan DIRECTORIES and synchronize discovered bundles with the desktop.
