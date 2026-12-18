@@ -1,0 +1,317 @@
+;;; lispm-desktop-bundles-test.el --- Tests for .lapp application bundles  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+
+;; Author: Ryan.K
+;; URL: https://github.com/LispMachineLab/lispm
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+
+;; ERT tests for Phase 1 `.lapp' application bundle discovery, manifest
+;; parsing (`Info.eld' and `Info.json'), path confinement, compatibility
+;; checks, trust gating, lazy launch, and desktop registration.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'lispm-desktop-bundles)
+
+(defmacro lispm-desktop-bundles-test--with-sandbox (dir-var &rest body)
+  "Bind DIR-VAR to a fresh temporary directory and clean up after BODY."
+  (declare (indent 1) (debug (symbolp body)))
+  `(let ((,dir-var (make-temp-file "lispm-bundles-test-" t))
+         (lispm-desktop-bundle-directories nil)
+         (lispm-desktop-bundle-data-root nil)
+         (lispm-desktop-bundle-trusted nil)
+         (lispm-desktop-bundles--registry nil)
+         (lispm-desktop-bundles--errors nil)
+         (lispm-desktop-bundles--registered-ids nil)
+         (lispm-desktop-bundles--loaded nil))
+     (unwind-protect
+         (progn
+           (setq lispm-desktop-bundle-directories
+                 (list (expand-file-name "Applications/" ,dir-var))
+                 lispm-desktop-bundle-data-root
+                 (expand-file-name "Application Support/" ,dir-var))
+           (make-directory (car lispm-desktop-bundle-directories) t)
+           ,@body)
+       (delete-directory ,dir-var t))))
+
+(defun lispm-desktop-bundles-test--write-file (path content)
+  "Write CONTENT to PATH, creating parent directories as needed."
+  (make-directory (file-name-directory path) t)
+  (with-temp-file path
+    (insert content)))
+
+(cl-defun lispm-desktop-bundles-test--make-bundle
+    (parent name &key eld json main-content icon-content)
+  "Create a `.lapp' directory named NAME under PARENT and return its path."
+  (let ((bundle-dir (expand-file-name name parent)))
+    (make-directory (expand-file-name "Contents" bundle-dir) t)
+    (when eld
+      (lispm-desktop-bundles-test--write-file
+       (expand-file-name "Info.eld" bundle-dir) eld))
+    (when json
+      (lispm-desktop-bundles-test--write-file
+       (expand-file-name "Info.json" bundle-dir) json))
+    (when main-content
+      (lispm-desktop-bundles-test--write-file
+       (expand-file-name "Contents/main.el" bundle-dir) main-content))
+    (when icon-content
+      (lispm-desktop-bundles-test--write-file
+       (expand-file-name "Resources/icon.svg" bundle-dir) icon-content))
+    bundle-dir))
+
+(ert-deftest lispm-desktop-bundles-reads-info-eld-manifest ()
+  "Valid Info.eld bundle is parsed into a structured descriptor."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (dir (lispm-desktop-bundles-test--make-bundle
+                 apps-dir "Studio.lapp"
+                 :eld ";; -*- lisp-data -*-
+                       (:manifest-version 1
+                        :name \"Developer Studio\"
+                        :identifier \"org.example.studio\"
+                        :version \"1.0.0\"
+                        :entrypoint \"Contents/main.el\"
+                        :launcher studio-open
+                        :icon \"Resources/icon.svg\"
+                        :description \"IDE for LispM\"
+                        :runtime (:emacs \">=30.1\")
+                        :platforms (darwin gnu/linux))
+                       ;; trailing comment"
+                 :main-content "(defun studio-open () 'ok)"
+                 :icon-content "<svg/>"))
+           (bundle (lispm-desktop-bundle-read dir)))
+      (should (lispm-desktop-bundle-p bundle))
+      (should (eq (lispm-desktop-bundle-manifest-format bundle) 'eld))
+      (should (equal (lispm-desktop-bundle-name bundle) "Developer Studio"))
+      (should (equal (lispm-desktop-bundle-identifier bundle) "org.example.studio"))
+      (should (eq (lispm-desktop-bundle-id bundle) 'bundle:org.example.studio))
+      (should (eq (lispm-desktop-bundle-launcher bundle) 'studio-open))
+      (should (equal (lispm-desktop-bundle-min-emacs bundle) "30.1"))
+      (should (equal (lispm-desktop-bundle-platforms bundle) '(darwin gnu/linux)))
+      (should (string-suffix-p "/org.example.studio/"
+                               (lispm-desktop-bundle-data-dir bundle))))))
+
+(ert-deftest lispm-desktop-bundles-reads-info-json-manifest ()
+  "RFC-compatible Info.json manifest is normalized and validated."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (dir (lispm-desktop-bundles-test--make-bundle
+                 apps-dir "DevStudio.lapp"
+                 :json "{
+                          \"manifest_version\": 1,
+                          \"name\": \"Developer Studio\",
+                          \"identifier\": \"org.example.developerstudio\",
+                          \"version\": \"0.9.0-preview\",
+                          \"entrypoint\": \"Contents/main.el\",
+                          \"launcher\": \"developer-studio\",
+                          \"icon\": \"Resources/icon.svg\",
+                          \"runtime\": {\"emacs\": \">=30.1\"},
+                          \"platforms\": [\"darwin\", \"gnu/linux\"]
+                        }"
+                 :main-content "(defun developer-studio () 'ok)"
+                 :icon-content "<svg/>"))
+           (bundle (lispm-desktop-bundle-read dir)))
+      (should (eq (lispm-desktop-bundle-manifest-format bundle) 'json))
+      (should (equal (lispm-desktop-bundle-identifier bundle)
+                     "org.example.developerstudio"))
+      (should (eq (lispm-desktop-bundle-launcher bundle) 'developer-studio))
+      (should (equal (lispm-desktop-bundle-min-emacs bundle) "30.1"))
+      (should (equal (lispm-desktop-bundle-platforms bundle) '(darwin gnu/linux))))))
+
+(ert-deftest lispm-desktop-bundles-prefers-info-eld-over-info-json ()
+  "Info.eld takes precedence when both Info.eld and Info.json exist."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (dir (lispm-desktop-bundles-test--make-bundle
+                 apps-dir "Dual.lapp"
+                 :eld "(:manifest-version 1 :name \"From ELD\"
+                        :identifier \"org.example.dual\" :version \"2.0.0\"
+                        :entrypoint \"Contents/main.el\" :launcher dual-run)"
+                 :json "{\"manifest_version\": 1, \"name\": \"From JSON\",
+                         \"identifier\": \"org.example.dual\", \"version\": \"1.0.0\",
+                         \"entrypoint\": \"Contents/main.el\", \"launcher\": \"dual-run\"}"
+                 :main-content "(defun dual-run () t)"))
+           (bundle (lispm-desktop-bundle-read dir)))
+      (should (eq (lispm-desktop-bundle-manifest-format bundle) 'eld))
+      (should (equal (lispm-desktop-bundle-name bundle) "From ELD"))
+      (should (equal (lispm-desktop-bundle-version bundle) "2.0.0")))))
+
+(ert-deftest lispm-desktop-bundles-rejects-read-eval-in-info-eld ()
+  "Discovery must never evaluate `#.` read-eval forms in Info.eld."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (pwned nil)
+           (dir (lispm-desktop-bundles-test--make-bundle
+                 apps-dir "Evil.lapp"
+                 :eld "(:manifest-version 1
+                        :name #.(setq pwned t)
+                        :identifier \"org.example.evil\"
+                        :version \"1.0.0\"
+                        :entrypoint \"Contents/main.el\"
+                        :launcher evil-run)"
+                 :main-content "(defun evil-run () t)")))
+      (should-error (lispm-desktop-bundle-read dir)
+                    :type 'lispm-desktop-bundle-manifest-error)
+      (should-not pwned))))
+
+(ert-deftest lispm-desktop-bundles-rejects-path-traversal-and-symlink-escape ()
+  "Entrypoint and icon paths cannot escape the bundle root."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (outside (expand-file-name "outside.el" tmp)))
+      (lispm-desktop-bundles-test--write-file outside "(message \"escaped\")")
+      (let ((traversal-dir
+             (lispm-desktop-bundles-test--make-bundle
+              apps-dir "Traversal.lapp"
+              :eld "(:manifest-version 1 :name \"Bad\" :identifier \"org.example.bad\"
+                     :version \"1.0\" :entrypoint \"../outside.el\" :launcher bad)"
+              :main-content "(defun bad () t)")))
+        (should-error (lispm-desktop-bundle-read traversal-dir)
+                      :type 'lispm-desktop-bundle-path-error))
+      (let ((symlink-dir
+             (lispm-desktop-bundles-test--make-bundle
+              apps-dir "Symlink.lapp"
+              :eld "(:manifest-version 1 :name \"Sym\" :identifier \"org.example.sym\"
+                     :version \"1.0\" :entrypoint \"Contents/link.el\" :launcher sym)")))
+        (make-symbolic-link outside (expand-file-name "Contents/link.el" symlink-dir))
+        (should-error (lispm-desktop-bundle-read symlink-dir)
+                      :type 'lispm-desktop-bundle-path-error)))))
+
+(ert-deftest lispm-desktop-bundles-discover-does-not-eval-and-handles-duplicates ()
+  "Discovery never loads main.el and records duplicate or broken bundles as errors."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (sentinel (expand-file-name "ran.txt" tmp)))
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "Alpha.lapp"
+       :eld "(:manifest-version 1 :name \"Alpha\" :identifier \"org.example.dup\"
+              :version \"1.0.0\" :entrypoint \"Contents/main.el\" :launcher alpha-run)"
+       :main-content (format "(with-temp-file %S (insert \"ran\"))" sentinel))
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "Beta.lapp"
+       :eld "(:manifest-version 1 :name \"Beta\" :identifier \"org.example.dup\"
+              :version \"2.0.0\" :entrypoint \"Contents/main.el\" :launcher beta-run)"
+       :main-content "(defun beta-run () t)")
+      (lispm-desktop-bundles-test--make-bundle
+       apps-dir "Broken.lapp"
+       :eld "(:manifest-version 99 :name \"Broken\" :identifier \"org.example.broken\"
+              :version \"1.0\" :entrypoint \"Contents/main.el\" :launcher broken-run)"
+       :main-content "(defun broken-run () t)")
+      (make-directory (expand-file-name "NotABundle" apps-dir) t)
+      (let* ((res (lispm-desktop-bundle-discover))
+             (bundles (plist-get res :bundles))
+             (errors (plist-get res :errors)))
+        (should-not (file-exists-p sentinel))
+        (should (= (length bundles) 1))
+        (should (equal (lispm-desktop-bundle-name (car bundles)) "Alpha"))
+        (should (= (length errors) 2))))))
+
+(ert-deftest lispm-desktop-bundles-enforces-trust-compat-and-single-load ()
+  "Launch checks compatibility, requires explicit trust, and loads entrypoint once."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (load-count 0)
+           (launch-count 0)
+           (prompt-count 0)
+           (approve nil))
+      (cl-letf (((symbol-function 'lispm-test-bundle-note-load)
+                 (lambda () (setq load-count (1+ load-count))))
+                ((symbol-function 'lispm-test-bundle-note-launch)
+                 (lambda () (setq launch-count (1+ launch-count)) 'launched)))
+        (lispm-desktop-bundles-test--make-bundle
+         apps-dir "Good.lapp"
+         :eld "(:manifest-version 1 :name \"Good\" :identifier \"org.example.good\"
+                :version \"1.0.0\" :entrypoint \"Contents/main.el\"
+                :launcher lispm-test-good-launcher
+                :runtime (:emacs \">=29.1\"))"
+         :main-content ";; -*- lexical-binding: t; -*-
+                        (lispm-test-bundle-note-load)
+                        (defun lispm-test-good-launcher ()
+                          (interactive)
+                          (lispm-test-bundle-note-launch))")
+        (lispm-desktop-bundles-test--make-bundle
+         apps-dir "Future.lapp"
+         :eld "(:manifest-version 1 :name \"Future\" :identifier \"org.example.future\"
+                :version \"1.0.0\" :entrypoint \"Contents/main.el\"
+                :launcher future-run :runtime (:emacs \">=999.0\"))"
+         :main-content "(defun future-run () t)")
+        (lispm-desktop-bundles-refresh)
+        ;; Incompatible Emacs version fails before trust prompt.
+        (let ((lispm-desktop-bundle-trust-prompt-function
+               (lambda (_b) (setq prompt-count (1+ prompt-count)) approve)))
+          (should-error (lispm-desktop-bundle-launch "org.example.future")
+                        :type 'lispm-desktop-bundle-compat-error)
+          (should (= prompt-count 0))
+          ;; Declined trust blocks loading and launching.
+          (should-error (lispm-desktop-bundle-launch "org.example.good")
+                        :type 'lispm-desktop-bundle-trust-error)
+          (should (= prompt-count 1))
+          (should (= load-count 0))
+          (should (= launch-count 0))
+          ;; Approved trust loads entrypoint once and invokes launcher.
+          (setq approve t)
+          (should (eq (lispm-desktop-bundle-launch "org.example.good") 'launched))
+          (should (= prompt-count 2))
+          (should (= load-count 1))
+          (should (= launch-count 1))
+          ;; Second launch does not re-prompt and does not reload main.el.
+          (should (eq (lispm-desktop-bundle-launch "org.example.good") 'launched))
+          (should (= prompt-count 2))
+          (should (= load-count 1))
+          (should (= launch-count 2)))))))
+
+(ert-deftest lispm-desktop-bundles-trust-binds-to-canonical-root ()
+  "Trusting an identifier at one path does not trust a bundle at another path."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((dir-a (expand-file-name "DirA/" tmp))
+           (dir-b (expand-file-name "DirB/" tmp))
+           (manifest "(:manifest-version 1 :name \"App\" :identifier \"org.example.app\"
+                       :version \"1.0\" :entrypoint \"Contents/main.el\" :launcher app-go)")
+           (bundle-a (lispm-desktop-bundle-read
+                      (lispm-desktop-bundles-test--make-bundle
+                       dir-a "App.lapp" :eld manifest :main-content "(defun app-go () t)")))
+           (bundle-b (lispm-desktop-bundle-read
+                      (lispm-desktop-bundles-test--make-bundle
+                       dir-b "App.lapp" :eld manifest :main-content "(defun app-go () t)"))))
+      (lispm-desktop-bundle-trust bundle-a)
+      (should (lispm-desktop-bundle-trusted-p bundle-a))
+      (should-not (lispm-desktop-bundle-trusted-p bundle-b)))))
+
+(ert-deftest lispm-desktop-bundles-refresh-syncs-desktop-apps-and-folder-items ()
+  "Refresh registers discovered bundles and removes deleted ones."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((apps-dir (car lispm-desktop-bundle-directories))
+           (defined nil)
+           (removed nil)
+           (bundle-path (lispm-desktop-bundles-test--make-bundle
+                         apps-dir "Synced.lapp"
+                         :eld "(:manifest-version 1 :name \"Synced\"
+                                :identifier \"org.example.synced\"
+                                :version \"1.0.0\"
+                                :entrypoint \"Contents/main.el\"
+                                :launcher synced-run)"
+                         :main-content "(defun synced-run () t)")))
+      (cl-letf (((symbol-function 'lispm-desktop-define-app)
+                 (lambda (key &rest props) (push (cons key props) defined) key))
+                ((symbol-function 'lispm-desktop-remove-app)
+                 (lambda (key) (push key removed))))
+        (lispm-desktop-bundles-refresh)
+        (should (assq 'bundle:org.example.synced defined))
+        (let ((items (lispm-desktop-bundles-folder-items)))
+          (should (= (length items) 1))
+          (should (equal (nth 0 (car items)) "Synced"))
+          (should (equal (nth 1 (car items)) "applications-32"))
+          (should (eq (nth 4 (car items)) 'bundle:org.example.synced)))
+        ;; Removing the bundle directory removes its desktop app entry on refresh.
+        (delete-directory bundle-path t)
+        (lispm-desktop-bundles-refresh)
+        (should (memq 'bundle:org.example.synced removed))
+        (should (null (lispm-desktop-bundles-folder-items)))))))
+
+(provide 'lispm-desktop-bundles-test)
+;;; lispm-desktop-bundles-test.el ends here
