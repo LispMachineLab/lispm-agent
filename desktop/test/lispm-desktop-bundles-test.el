@@ -428,5 +428,135 @@
       (lispm-desktop-bundle-trust bundle-b)
       (should (eq (lispm-desktop-bundle-launch bundle-b) 'from-b)))))
 
+(ert-deftest lispm-desktop-bundles-install-update-preserves-user-data ()
+  "Install and atomic update preserve user data and report restart when loaded."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((staging-src (expand-file-name "Downloads/" tmp))
+           (v1-src (lispm-desktop-bundles-test--make-bundle
+                    staging-src "Studio.lapp"
+                    :eld "(:manifest-version 1 :name \"Studio\"
+                           :identifier \"org.example.lifecycle\"
+                           :version \"1.0.0\"
+                           :entrypoint \"Contents/main.el\"
+                           :launcher lispm-test-lc-run)"
+                    :main-content ";; -*- lexical-binding: t; -*-\n(defun lispm-test-lc-run () 'v1)\n"))
+           (res1 (lispm-desktop-bundle-install v1-src)))
+      (should-not (plist-get res1 :updated))
+      (should-not (plist-get res1 :restart-required))
+      (should (equal (lispm-desktop-bundle-version (plist-get res1 :bundle)) "1.0.0"))
+      ;; Duplicate install without replace fails.
+      (should-error (lispm-desktop-bundle-install v1-src)
+                    :type 'lispm-desktop-bundle-error)
+      ;; Create persistent user data and load v1.
+      (let* ((installed (plist-get res1 :bundle))
+             (user-file (expand-file-name "prefs.eld" (lispm-desktop-bundle-data-dir installed))))
+        (lispm-desktop-bundles-test--write-file user-file "(:theme dark)")
+        (lispm-desktop-bundle-trust installed)
+        (should (eq (lispm-desktop-bundle-launch installed) 'v1))
+        ;; Update to v2 from another source directory.
+        (let* ((v2-parent (expand-file-name "DownloadsV2/" tmp))
+               (v2-src (lispm-desktop-bundles-test--make-bundle
+                        v2-parent "Studio.lapp"
+                        :eld "(:manifest-version 1 :name \"Studio\"
+                               :identifier \"org.example.lifecycle\"
+                               :version \"2.0.0\"
+                               :entrypoint \"Contents/main.el\"
+                               :launcher lispm-test-lc-run)"
+                        :main-content ";; -*- lexical-binding: t; -*-\n(defun lispm-test-lc-run () 'v2)\n"))
+               (res2 (lispm-desktop-bundle-install v2-src nil t)))
+          (should (plist-get res2 :updated))
+          (should (plist-get res2 :restart-required))
+          (should (equal (lispm-desktop-bundle-version (plist-get res2 :bundle)) "2.0.0"))
+          (should (file-exists-p user-file)))))))
+
+(ert-deftest lispm-desktop-bundles-install-rejects-escaping-symlink-in-tree ()
+  "Installing refuses bundles containing any symlink escaping the bundle root."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((src-parent (expand-file-name "Downloads/" tmp))
+           (outside (expand-file-name "secret.txt" tmp))
+           (src (lispm-desktop-bundles-test--make-bundle
+                 src-parent "Escape.lapp"
+                 :eld "(:manifest-version 1 :name \"Escape\"
+                        :identifier \"org.example.escape\"
+                        :version \"1.0.0\"
+                        :entrypoint \"Contents/main.el\"
+                        :launcher escape-run)"
+                 :main-content ";; -*- lexical-binding: t; -*-\n(defun escape-run () t)\n")))
+      (lispm-desktop-bundles-test--write-file outside "secret")
+      (make-symbolic-link outside (expand-file-name "Contents/leak.txt" src))
+      (should-error (lispm-desktop-bundle-install src)
+                    :type 'lispm-desktop-bundle-path-error)
+      (should (null (lispm-desktop-bundles-list))))))
+
+(ert-deftest lispm-desktop-bundles-uninstall-preserves-data-and-refuses-unmanaged ()
+  "Uninstall deletes managed bundles, preserves data by default, and refuses unmanaged paths."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((external-parent (expand-file-name "External/" tmp))
+           (ext-path (lispm-desktop-bundles-test--make-bundle
+                      external-parent "Ext.lapp"
+                      :eld "(:manifest-version 1 :name \"Ext\"
+                             :identifier \"org.example.ext\"
+                             :version \"1.0.0\"
+                             :entrypoint \"Contents/main.el\"
+                             :launcher ext-run)"
+                      :main-content ";; -*- lexical-binding: t; -*-\n(defun ext-run () t)\n"))
+           (ext-bundle (lispm-desktop-bundle-read ext-path)))
+      ;; Unmanaged external bundle cannot be uninstalled.
+      (should-error (lispm-desktop-bundle-uninstall ext-bundle)
+                    :type 'lispm-desktop-bundle-path-error)
+      (should (file-directory-p ext-path))
+      ;; Managed bundle can be uninstalled while preserving user data.
+      (let* ((installed (plist-get (lispm-desktop-bundle-install ext-path) :bundle))
+             (data-file (expand-file-name "notes.org" (lispm-desktop-bundle-data-dir installed))))
+        (lispm-desktop-bundles-test--write-file data-file "* Keep me")
+        (lispm-desktop-bundle-trust installed)
+        (let ((res (lispm-desktop-bundle-uninstall "org.example.ext")))
+          (should (equal (plist-get res :identifier) "org.example.ext"))
+          (should-not (plist-get res :deleted-data))
+          (should-not (file-exists-p (lispm-desktop-bundle-root installed)))
+          (should (file-exists-p data-file))
+          (should-not (lispm-desktop-bundle-trusted-p installed))
+          (should (null (lispm-desktop-bundles-list))))))))
+
+(ert-deftest lispm-desktop-bundles-info-menu-and-file-associations ()
+  "Bundle info, λ-menu items, Finder actions, and file associations work together."
+  (lispm-desktop-bundles-test--with-sandbox tmp
+    (let* ((ext-parent (expand-file-name "Downloads/" tmp))
+           (ext-path (lispm-desktop-bundles-test--make-bundle
+                      ext-parent "Studio.lapp"
+                      :eld "(:manifest-version 1 :name \"Studio\"
+                             :identifier \"org.example.assoc\"
+                             :version \"1.2.0\"
+                             :license \"GPL-3.0-or-later\"
+                             :file-extensions (\".c\" \"H\")
+                             :entrypoint \"Contents/main.el\"
+                             :launcher assoc-run)"
+                      :main-content ";; -*- lexical-binding: t; -*-\n(defun assoc-run () t)\n")))
+      ;; Uninstalled bundle Finder menu offers Install to Applications.
+      (let ((ext-labels (mapcar (lambda (it) (plist-get it :label))
+                                (lispm-desktop-bundle-finder-menu-items ext-path))))
+        (should (member "Get Info" ext-labels))
+        (should (member "Show Package Contents" ext-labels))
+        (should (member "Install to Applications" ext-labels)))
+      ;; Installed + trusted bundle exposes info, λ menu, file association, and Revoke Trust.
+      (let* ((installed (plist-get (lispm-desktop-bundle-install ext-path) :bundle))
+             (info (lispm-desktop-bundle-info installed)))
+        (lispm-desktop-bundle-trust installed)
+        (should (equal (plist-get info :license) "GPL-3.0-or-later"))
+        (should (equal (plist-get info :file-extensions) '("c" "h")))
+        (should (equal (lispm-desktop-bundle-identifier
+                        (lispm-desktop-bundle-for-file "/tmp/main.C"))
+                       "org.example.assoc"))
+        (should-not (lispm-desktop-bundle-for-file "/tmp/readme.md"))
+        (should (equal (plist-get (car (lispm-desktop-bundles-menu-items)) :label)
+                       "Studio"))
+        (let ((inst-labels (mapcar (lambda (it) (plist-get it :label))
+                                   (lispm-desktop-bundle-finder-menu-items
+                                    (lispm-desktop-bundle-id installed)))))
+          (should (member "Get Info" inst-labels))
+          (should (member "Show Package Contents" inst-labels))
+          (should (member "Revoke Trust" inst-labels))
+          (should-not (member "Install to Applications" inst-labels)))))))
+
 (provide 'lispm-desktop-bundles-test)
 ;;; lispm-desktop-bundles-test.el ends here
