@@ -32,7 +32,7 @@ Standalone applications live in their own repositories, depend on =lispm-sdk=, a
 |------------+-------------|
 | [[https://github.com/LispMachineLab/lispm-store][lispm-store]] | The catalog LispM Desktop's App Store installs from |
 | [[https://github.com/LispMachineLab/lispm-browser][lispm-browser]] | WebKit browser in Emacs with keyboard hints and Chrome extensions |
-| [[https://github.com/LispMachineLab/lispm-writtingwell][lispm-writtingwell]] | Real-time AI writing studio for Org, Markdown, and LaTeX |
+| [[https://github.com/LispMachineLab/lispm-writingwell][lispm-writingwell]] | Real-time AI writing studio for Org, Markdown, and LaTeX |
 | [[https://github.com/LispMachineLab/lispm-mail][lispm-mail]] | Mail client built on LispM SDK |
 | [[https://github.com/LispMachineLab/lispm-comfyui][lispm-comfyui]] | ComfyUI client inside Emacs |
 | [[https://github.com/LispMachineLab/lispm-remote][lispm-remote]] | Remote desktop and session integration |
