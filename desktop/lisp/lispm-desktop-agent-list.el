@@ -47,6 +47,8 @@
 (declare-function lispm-desktop-term-status-label "lispm-desktop-term" (record &optional brief))
 (declare-function lispm-agents-session-model-resumable-p "lispm-agents" (session))
 (declare-function lispm-agents-session-opened-time "lispm-agents" (session))
+(declare-function lispm-desktop-editor-splash-buffer "lispm-desktop-editor" ())
+(declare-function lispm-system-agent-p "lispm-core" (agent))
 
 ;;;; Agent session sidebar
 
@@ -705,12 +707,34 @@ Each agent adds the key starting it, see `lispm-agents-define'.
                              'lispm-agents-work-mode
                              'lispm-office-mode)))))
 
+(defun lispm-desktop-agent-list--background-session-p (buffer)
+  "Return non-nil when BUFFER is a background LispM session transcript.
+Hidden space-prefixed buffers, `lispm-session-mode' transcripts in the
+chat interface, and the standing system agent's auto-restored session
+buffer must not replace the welcome screen on startup or mode switch."
+  (and (buffer-live-p buffer)
+       (or (string-prefix-p " " (buffer-name buffer))
+           (and (local-variable-p 'lispm-session-mode buffer)
+                (buffer-local-value 'lispm-session-mode buffer)
+                (or (eq (bound-and-true-p lispm-interface) 'chat)
+                    (when-let* (((local-variable-p 'lispm-session-agent buffer))
+                                (agent (buffer-local-value 'lispm-session-agent buffer)))
+                      (and (fboundp 'lispm-system-agent-p)
+                           (lispm-system-agent-p agent))))))))
+
+(defun lispm-desktop-agent-list--fallback-buffer-p (buffer)
+  "Return non-nil when BUFFER is an interactive agent view for fallback."
+  (and (lispm-desktop-agent-list--main-buffer-p buffer)
+       (not (lispm-desktop-agent-list--background-session-p buffer))))
+
 (defun lispm-desktop-agent-list--main-fallback ()
-  "Return the most recent agent session buffer in this frame, if any."
-  (or (seq-find #'lispm-desktop-agent-list--main-buffer-p
+  "Return the most recent interactive agent buffer, or the welcome screen."
+  (or (seq-find #'lispm-desktop-agent-list--fallback-buffer-p
                 (buffer-list (selected-frame)))
-      (seq-find #'lispm-desktop-agent-list--main-buffer-p
-                (buffer-list))))
+      (seq-find #'lispm-desktop-agent-list--fallback-buffer-p
+                (buffer-list))
+      (and (fboundp 'lispm-desktop-editor-splash-buffer)
+           (lispm-desktop-editor-splash-buffer))))
 
 (lispm-desktop-sidebar-define-view
  'agents :title (lispm-desktop-tr-noop "Agents") :icon "robot" :command 'lispm-desktop-sidebar-agents
