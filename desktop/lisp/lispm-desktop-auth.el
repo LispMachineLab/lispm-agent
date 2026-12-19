@@ -106,6 +106,8 @@
 (defvar lispm-desktop-installer-screen--locked)
 (defvar lispm-desktop-auth--locking nil
   "Non-nil while `lispm-desktop-auth--lock-screen' is active.")
+(defvar lispm-desktop-auth--background-lock nil
+  "Non-nil while `lispm-desktop-auth--lock-screen' locked in the background.")
 (defvar lispm-desktop-auth--prompting nil
   "Non-nil while LispM Auth is reading a password interactively.")
 (defconst lispm-desktop-auth--directory
@@ -882,6 +884,7 @@ window parameters, and zero fringes and margins when ZERO-MARGINS is non-nil."
           (let ((switch-to-buffer-obey-display-actions nil))
             (lispm-desktop-auth--ensure-fullscreen-page frame page)))
         (when (and (or windowed was-invisible)
+                   (not (bound-and-true-p lispm-desktop-auth--background-lock))
                    (frame-live-p frame)
                    (frame-visible-p frame))
           (raise-frame frame)
@@ -1341,8 +1344,28 @@ password when a store exists, then asks for the new one twice.  Return
                            (cons depth f)))
                        (frame-list))))))
 
-(defun lispm-desktop-auth--prepare-lock-screen (screen)
-  "Make SCREEN visible and chrome-free for locking, returning saved state."
+(defun lispm-desktop-auth--app-focused-p ()
+  "Return non-nil when any live graphical frame currently holds OS input focus.
+When the display does not report focus state (`unknown'), return non-nil
+so interactive locking still focuses the lock screen."
+  (if (and (display-graphic-p) (fboundp 'frame-focus-state))
+      (let ((known nil)
+            (focused nil))
+        (dolist (f (frame-list))
+          (when (frame-live-p f)
+            (let ((state (condition-case nil
+                             (frame-focus-state f)
+                           (error 'unknown))))
+              (cond
+               ((eq state t) (setq known t focused t))
+               ((null state) (setq known t))))))
+        (if known focused t))
+    t))
+
+(defun lispm-desktop-auth--prepare-lock-screen (screen &optional focus)
+  "Make SCREEN visible and chrome-free for locking, returning saved state.
+Raise SCREEN only when FOCUS is non-nil so background auto-locking does
+not pull the lock screen above other applications."
   (when (and (display-graphic-p) (framep screen) (frame-live-p screen))
     (let* ((hidden (frame-parameter screen 'lispm-desktop-hidden))
            (visibility (frame-visible-p screen))
@@ -1359,7 +1382,8 @@ password when a store exists, then asks for the new one twice.  Return
       (set-frame-parameter screen 'tab-bar-lines 0)
       (unless (eq visibility t)
         (make-frame-visible screen)
-        (raise-frame screen))
+        (when focus
+          (raise-frame screen)))
       state)))
 
 (defun lispm-desktop-auth--restore-lock-screen (screen state windows children previous)
@@ -1429,6 +1453,8 @@ everything once unlocked."
       (message "%s" (lispm-desktop-tr "LispM is locked."))
       (let* ((echo-keystrokes 0)
              (lispm-desktop-console--quiet t)
+             (focused (lispm-desktop-auth--app-focused-p))
+             (lispm-desktop-auth--background-lock (not focused))
              (previous (selected-frame))
              (screen (or (lispm-desktop-auth--screen) previous))
              (windows (when (and (display-graphic-p)
@@ -1452,9 +1478,10 @@ everything once unlocked."
                                (lispm-desktop-auth--visible-descendants screen)))
               (dolist (child (reverse children))
                 (ignore-errors (make-frame-invisible child t)))
-              (setq state (lispm-desktop-auth--prepare-lock-screen screen))
+              (setq state (lispm-desktop-auth--prepare-lock-screen screen focused))
               (with-selected-frame screen
-                (select-frame-set-input-focus screen)
+                (when focused
+                  (select-frame-set-input-focus screen))
                 (while (lispm-auth-locked-p)
                   (condition-case nil
                       (if (fboundp 'lispm-auth-unlock-fullscreen)
