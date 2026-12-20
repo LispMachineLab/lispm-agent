@@ -75,8 +75,10 @@ POS defaults to point."
             (mapconcat #'flymake-diagnostic-text diags "\n")))))))
 
 (defun lispm-desktop-flymake-echo-at-point (&rest _)
-  "Display Flymake diagnostics at point in the echo area when active."
-  (interactive)
+  "Display Flymake diagnostics at point in the echo area when active.
+This is advice after `mouse-set-point', and so not a command: its own
+interactive form would replace that of `mouse-set-point', which would
+then be called without the click's event."
   (when (lispm-desktop-flymake-active-p)
     (when-let* ((text (lispm-desktop-flymake-diagnostics-text)))
       (let ((message-log-max nil))
