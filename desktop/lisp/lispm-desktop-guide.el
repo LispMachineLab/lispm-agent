@@ -430,6 +430,24 @@ FIRST step, Done on the LAST, LIFT pixels lower than right under the keys."
     (lispm-desktop-guide--insert-buttons step first last)
     (insert (lispm-desktop-guide--gap 6))))
 
+(defun lispm-desktop-guide--measure-p (window)
+  "Whether WINDOW can use the guide's eager pixel measurement.
+On the NS port, measuring freshly inserted styled text in a child frame
+can enter face_for_font before redisplay has completed.  Keep the guide
+usable with a fixed height and normal wrapping on that port."
+  (and (window-live-p window)
+       (not (eq (window-system (window-frame window)) 'ns))))
+
+(defun lispm-desktop-guide--ns-height (frame)
+  "Return a conservative guide height for the NS port.
+Respect the desktop frame on smaller displays.  Leave text scrolling
+and the regular frame resize controls available."
+  (let ((parent (or (lispm-desktop-platinum-window-parent frame)
+                    (frame-parent frame))))
+    (if (frame-live-p parent)
+        (max 180 (min 480 (- (frame-pixel-height parent) 80)))
+      480)))
+
 (defun lispm-desktop-guide--render (&rest _)
   "Fill the guide's window with the step it is on, its buttons along the
 window's bottom, as Apple Guide kept its own."
@@ -444,7 +462,7 @@ window's bottom, as Apple Guide kept its own."
              (window (get-buffer-window buffer t)))
         (erase-buffer)
         (lispm-desktop-guide--insert-step step first last)
-        (when-let* ((window)
+        (when-let* (((lispm-desktop-guide--measure-p window))
                     (spare (- (window-body-height window t)
                               (cdr (window-text-pixel-size window nil nil nil 8000))))
                     ((> spare 0)))
@@ -461,17 +479,20 @@ window's bottom, as Apple Guide kept its own."
 so that no step moves its buttons out of sight."
   (let* ((window (frame-root-window frame))
          (steps (lispm-desktop-guide--steps))
-         (height (with-current-buffer (window-buffer window)
-                   (let ((inhibit-read-only t))
-                     (prog1 (apply #'max
-                                   (seq-map-indexed
-                                    (lambda (step index)
-                                      (erase-buffer)
-                                      (lispm-desktop-guide--insert-step step (= index 0)
-                                                                        (= index (1- (length steps))))
-                                      (cdr (window-text-pixel-size window nil nil nil 8000 t)))
-                                    steps))
-                       (lispm-desktop-guide--render))))))
+         (height (if (lispm-desktop-guide--measure-p window)
+                     (with-current-buffer (window-buffer window)
+                       (let ((inhibit-read-only t))
+                         (prog1 (apply #'max
+                                       (seq-map-indexed
+                                        (lambda (step index)
+                                          (erase-buffer)
+                                          (lispm-desktop-guide--insert-step step (= index 0)
+                                                                            (= index (1- (length steps))))
+                                          (cdr (window-text-pixel-size window nil nil nil 8000 t)))
+                                        steps))
+                           (lispm-desktop-guide--render))))
+                   (prog1 (lispm-desktop-guide--ns-height frame)
+                     (lispm-desktop-guide--render)))))
     (unless (or (lispm-desktop-app-window-rolled-p frame) (= height (frame-text-height frame)))
       (let ((frame-resize-pixelwise t))
         (set-frame-size frame (frame-text-width frame) height t))
