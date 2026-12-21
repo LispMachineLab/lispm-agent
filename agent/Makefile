@@ -8,12 +8,12 @@ LISPM_AUTH ?= ../lispm-auth
 LISPM_KERNEL ?= ../lispm-kernel
 # The sources, in lisp/, in strict dependency layer order (Layers 0 -> 4).
 ELS = $(addprefix lisp/, \
-      lispm-i18n.el lispm-exec.el lispm-local-http.el lispm-websocket.el lispm-agents-context.el \
+      lispm-i18n.el lispm-exec.el lispm-local-http.el lispm-websocket.el lispm-acp.el lispm-agents-context.el \
       lispm-util.el lispm-secrets.el lispm-core.el lispm-documents.el lispm-workspace.el lispm-job.el lispm-sandbox.el lispm-services.el \
       lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
-      lispm-agents-claude.el lispm-agents-codex.el \
+      lispm-agents-claude.el lispm-agents-codex.el lispm-agents-acp.el \
       lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
@@ -68,6 +68,7 @@ test: deps
 	  -l test/lispm-layers-test.el -l test/lispm-concurrency-test.el -l test/lispm-persistence-test.el -l test/lispm-office-test.el \
 	  -l test/lispm-workspace-test.el -l test/lispm-hpma-journal-test.el -l test/lispm-hpma-blackboard-test.el -l test/lispm-hpma-monitor-test.el -l test/lispm-hpma-recall-test.el -l test/lispm-control-plane-test.el \
 	  -l test/lispm-agents-actions-test.el \
+	  -l test/lispm-acp-test.el \
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -f ert-run-tests-batch-and-exit

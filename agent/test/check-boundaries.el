@@ -25,13 +25,14 @@
 
 (defconst lispm-boundaries-layers
   '((0 . ("lispm-i18n" "lispm-exec" "lispm-local-http" "lispm-websocket"
-          "lispm-agents-context"))
+          "lispm-acp" "lispm-agents-context"))
     (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-documents" "lispm-workspace" "lispm-job" "lispm-sandbox"
           "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
           "lispm-anthropic" "lispm-openai" "lispm-control-protocol" "lispm-api"
           "lispm-deftool-macros" "lispm-agents-core" "lispm-agents-sessions"
           "lispm-agents-terminals" "lispm-agents" "lispm-agents-actions" "lispm-agents-mcp"
-          "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"))
+          "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"
+          "lispm-agents-acp"))
     (2 . ("lispm-tool-core" "lispm-tool-permissions" "lispm-tool-search"
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-tasks"
