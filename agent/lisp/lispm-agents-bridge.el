@@ -138,6 +138,14 @@ not tell of the message yet.")
 
 (setq lispm-job-terminal-owner-function #'lispm-agents-bridge-existing-agent)
 
+(defun lispm-agents-bridge--live-p (terminal)
+  "Return non-nil when peer buffer TERMINAL is live.
+Supports both external terminal buffers and in-Emacs process buffers
+such as ACP sessions."
+  (or (lispm-agents-terminal-live-p terminal)
+      (and (lispm-agents-emacs-buffer-agent terminal)
+           (lispm-agents-process-live-p terminal))))
+
 (defun lispm-agents-bridge-terminals ()
   "Return the live agent terminals that are peers, oldest first: those
 LispM's tools are served to, and those whose agent takes messages through
@@ -145,7 +153,7 @@ its own program."
   (seq-filter (lambda (terminal)
                 (and (or (lispm-agents-bridge--server terminal)
                          (lispm-agents-bridge--prop terminal :deliver))
-                     (lispm-agents-terminal-live-p terminal)))
+                     (lispm-agents-bridge--live-p terminal)))
               (lispm-agents-context-terminals)))
 
 (defun lispm-agents-bridge-name (terminal)
@@ -339,7 +347,7 @@ ended, or takes no messages."
                       :queued (or (plist-get metadata :queued) (float-time))
                       :text (or (plist-get metadata :text) text)
                       :delivery-text text)))
-    (unless (lispm-agents-terminal-live-p terminal)
+    (unless (lispm-agents-bridge--live-p terminal)
       (error "%s has ended" name))
     (unless (lispm-agents-bridge--takes-messages-p terminal)
       (error "%s takes no messages: LispM cannot tell when it waits for one" name))
@@ -358,7 +366,9 @@ ended, or takes no messages."
   "What the agent of TERMINAL is doing, as list_agents says it."
   (cond ((not (lispm-agents-bridge--takes-messages-p terminal)) "takes no messages")
         ((not (lispm-agents-bridge--prop terminal :ready)) "takes messages")
-        ((lispm-agents-terminal-ready-p terminal) "idle")
+        ((and (lispm-agents-bridge--live-p terminal)
+              (funcall (lispm-agents-bridge--prop terminal :ready) terminal))
+         "idle")
         (t "busy")))
 
 (defun lispm-agents-bridge--answer (terminal)
@@ -368,7 +378,7 @@ tools to reply with: a function of a text and a function of its reply."
     (when-let* ((answer (lispm-agents-bridge--prop terminal :answer)))
       (lambda (text callback)
         (let ((name (lispm-agents-bridge-name terminal)))
-          (unless (lispm-agents-terminal-live-p terminal)
+          (unless (lispm-agents-bridge--live-p terminal)
             (error "%s has ended" name))
           (funcall answer terminal text callback))))))
 
