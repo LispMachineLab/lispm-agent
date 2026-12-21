@@ -159,6 +159,15 @@ When nil, checks whether `lispm-finder-buffer-name' has a live window.")
   "Function called with FILE to open a regular file from Finder.
 When nil, `find-file' is used.")
 
+(defvar lispm-finder-bundle-p-function nil
+  "Function called with PATH returning non-nil for opaque application bundles.
+When non-nil, opening PATH calls `lispm-finder-open-file-function' instead
+of descending into PATH as a regular folder.")
+
+(defvar lispm-finder-bundle-icon-function nil
+  "Function called with PATH returning the icon name or file for a bundle.
+Used when `lispm-finder-bundle-p-function' returns non-nil for PATH.")
+
 (defvar lispm-finder-open-external-function nil
   "Function called with FILE to open an item in the system's default app.
 When nil, `open' on macOS, `xdg-open', or `browse-url-of-file' is used.")
@@ -283,7 +292,13 @@ files must satisfy it."
   "Return the name of the large icon of ITEM of DIRECTORY, a directory."
   (let ((path (lispm-finder--child-path (car item) directory)))
     (if (cdr item)
-        (if (file-exists-p (lispm-finder--child-path ".git" path)) "folder-git-32" "folder-32")
+        (cond ((and lispm-finder-bundle-p-function
+                    (funcall lispm-finder-bundle-p-function path))
+               (or (and lispm-finder-bundle-icon-function
+                        (funcall lispm-finder-bundle-icon-function path))
+                   "applications-32"))
+              ((file-exists-p (lispm-finder--child-path ".git" path)) "folder-git-32")
+              (t "folder-32"))
       (let* ((name (concat (lispm-ui-file-icon-name path) "-32"))
              (file (lispm-ui-icon-file name)))
         (if (and file (file-exists-p file)) name "document-32")))))
@@ -489,6 +504,9 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
               (setq action (nth 2 (assoc name (lispm-finder--folder-items lispm-finder--directory))))
             (let ((path (lispm-finder--child-path name lispm-finder--directory)))
               (cond (external (setq ext-path path))
+                    ((and lispm-finder-bundle-p-function
+                          (funcall lispm-finder-bundle-p-function path))
+                     (setq edit-path path))
                     ((file-directory-p path) (lispm-finder--go path t))
                     (t (setq edit-path path)))))))
       (cond (ext-path (lispm-finder--open-external ext-path))

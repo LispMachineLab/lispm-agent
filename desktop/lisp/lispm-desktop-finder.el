@@ -51,6 +51,11 @@
 (declare-function lispm-desktop-popup-frame-xy "lispm-desktop-popup" (position))
 (declare-function lispm-desktop-popup-augment-items "lispm-desktop-popup" (items &optional window))
 (declare-function lispm-desktop-characters-app-menu-items "lispm-desktop-characters" (app))
+(declare-function lispm-desktop-bundle-dir-p "lispm-desktop-bundles" (path))
+(declare-function lispm-desktop-bundle-read "lispm-desktop-bundles" (bundle-dir))
+(declare-function lispm-desktop-bundle-launch "lispm-desktop-bundles" (bundle-or-id))
+(declare-function lispm-desktop-bundle-finder-icon "lispm-desktop-bundles" (path))
+(declare-function lispm-desktop-bundle-finder-menu-items "lispm-desktop-bundles" (target))
 (declare-function lispm-ui-alert "lispm-ui-ask" (icon message buttons &optional detail))
 
 ;;;; Variable & Face Aliases
@@ -197,24 +202,28 @@
 
 (defun lispm-desktop-finder--edit (file)
   "Open FILE from Finder according to its document type.
+`.lapp' application bundles are launched via `lispm-desktop-bundles',
 PDFs open in WebKit or DocView, Office documents without `soffice' open
 externally, and all other files open in the editor's Files mode."
-  (let ((ext (downcase (or (file-name-extension file) ""))))
-    (cond ((equal ext "pdf")
-           (cond ((eq lispm-desktop-pdf-viewer 'system)
-                  (lispm-finder--open-external file))
-                 ((and (eq lispm-desktop-pdf-viewer 'auto)
-                       (fboundp 'lispm-browser-available-p)
-                       (lispm-browser-available-p)
-                       (fboundp 'lispm-browser-open-file))
-                  (lispm-browser-open-file file))
-                 (t
-                  (lispm-desktop-finder--open-pdf-in-editor file))))
-          ((and (member ext lispm-desktop-finder--office-extensions)
-                (null (executable-find "soffice")))
-           (lispm-finder--open-external file))
-          (t
-           (lispm-desktop-finder--open-in-editor file)))))
+  (if (and (fboundp 'lispm-desktop-bundle-dir-p)
+           (lispm-desktop-bundle-dir-p file))
+      (lispm-desktop-bundle-launch (lispm-desktop-bundle-read file))
+    (let ((ext (downcase (or (file-name-extension file) ""))))
+      (cond ((equal ext "pdf")
+             (cond ((eq lispm-desktop-pdf-viewer 'system)
+                    (lispm-finder--open-external file))
+                   ((and (eq lispm-desktop-pdf-viewer 'auto)
+                         (fboundp 'lispm-browser-available-p)
+                         (lispm-browser-available-p)
+                         (fboundp 'lispm-browser-open-file))
+                    (lispm-browser-open-file file))
+                   (t
+                    (lispm-desktop-finder--open-pdf-in-editor file))))
+            ((and (member ext lispm-desktop-finder--office-extensions)
+                  (null (executable-find "soffice")))
+             (lispm-finder--open-external file))
+            (t
+             (lispm-desktop-finder--open-in-editor file))))))
 
 (defun lispm-desktop-finder--buffer ()
   "Return the Finder window's buffer, made when missing."
@@ -422,12 +431,25 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
         (lispm-desktop-tr-n "%d item" "%d items" count)))
 
 (defun lispm-desktop-finder--augment-menu (items &optional window)
-  "Augment Finder context menu ITEMS with character actions and look items."
-  (let* ((extra (when (fboundp 'lispm-desktop-characters-app-menu-items)
-                  (lispm-desktop-finder--in
-                    (and (eq lispm-finder--directory 'applications)
-                         lispm-finder--selected-app
-                         (lispm-desktop-characters-app-menu-items lispm-finder--selected-app)))))
+  "Augment Finder context menu ITEMS with character, bundle, and look items."
+  (let* ((char-extra
+          (when (fboundp 'lispm-desktop-characters-app-menu-items)
+            (lispm-desktop-finder--in
+              (and (eq lispm-finder--directory 'applications)
+                   lispm-finder--selected-app
+                   (lispm-desktop-characters-app-menu-items lispm-finder--selected-app)))))
+         (bundle-extra
+          (when (fboundp 'lispm-desktop-bundle-finder-menu-items)
+            (lispm-desktop-finder--in
+              (cond
+               ((and (eq lispm-finder--directory 'applications)
+                     lispm-finder--selected-app)
+                (lispm-desktop-bundle-finder-menu-items lispm-finder--selected-app))
+               ((and (lispm-finder-real-p) lispm-finder--selected)
+                (lispm-desktop-bundle-finder-menu-items
+                 (lispm-finder--child-path lispm-finder--selected
+                                           lispm-finder--directory)))))))
+         (extra (append char-extra bundle-extra))
          (items (if (and extra (consp items))
                     (cons (car items) (append extra (cdr items)))
                   items)))
@@ -438,6 +460,8 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
       lispm-finder-close-function #'lispm-desktop-finder-close
       lispm-finder-shown-function #'lispm-desktop-finder-shown-p
       lispm-finder-open-file-function #'lispm-desktop-finder--edit
+      lispm-finder-bundle-p-function #'lispm-desktop-bundle-dir-p
+      lispm-finder-bundle-icon-function #'lispm-desktop-bundle-finder-icon
       lispm-finder-drag-to-trash-function #'lispm-desktop-drag-to-trash
       lispm-finder-trash-changed-function #'lispm-desktop-check-trash
       lispm-finder-alias-possible-function #'lispm-desktop-alias-possible-p
