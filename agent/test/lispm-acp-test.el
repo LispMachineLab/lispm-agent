@@ -213,5 +213,121 @@
       (when (buffer-live-p buf) (kill-buffer buf))
       (delete-directory dir t))))
 
+(ert-deftest lispm-acp-test-custom-transport-and-chunked-framing ()
+  "Custom lispm-acp-transport receives O(n) buffer-framed multi-chunk messages."
+  (let* ((sent nil)
+         (closed nil)
+         (live t)
+         (updates nil)
+         (done-res nil)
+         (client
+          (lispm-acp-start
+           "kernel-acp"
+           :directory temporary-file-directory
+           :transport (lispm-acp-transport-make
+                       :send-fn (lambda (payload) (push payload sent))
+                       :live-p-fn (lambda () live)
+                       :close-fn (lambda () (setq live nil closed t)))
+           :on-update (lambda (_c ev) (push ev updates)))))
+    (unwind-protect
+        (progn
+          (lispm-acp-initialize client (lambda (_r)
+                                         (lispm-acp-session-new
+                                          client temporary-file-directory nil
+                                          (lambda (_s)
+                                            (lispm-acp-prompt
+                                             client "hi"
+                                             (lambda (res) (setq done-res res)))))))
+          ;; Feed initialize response split across tiny arbitrary chunks.
+          (let ((init-resp "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n"))
+            (dotimes (i (length init-resp))
+              (lispm-acp-receive-chunk client (substring init-resp i (1+ i)))))
+          (lispm-acp-receive-chunk
+           client "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"k-1\"}}\n")
+          (lispm-acp-receive-chunk
+           client
+           (concat "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":"
+                   "{\"sessionId\":\"k-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\","
+                   "\"content\":{\"type\":\"text\",\"text\":\"from-kernel\"}}}}\n"
+                   "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}\n"))
+          (should (equal (plist-get done-res :stopReason) "end_turn"))
+          (should (equal (plist-get (car updates) :text) "from-kernel"))
+          (should (= (length sent) 3)))
+      (lispm-acp-stop client))
+    (should closed)
+    (should-not (lispm-acp-live-p client))))
+
+(ert-deftest lispm-acp-test-e2e-async-permission-and-status ()
+  "Permission requests queue asynchronously without blocking and set status to blocked."
+  (let* ((dir (make-temp-file "lispm-acp-async-perm-" t))
+         (lispm-agents-defined (copy-sequence lispm-agents-defined))
+         (lispm-agents-acp-permission-function nil)
+         (lispm-agents-confirm-function
+          (lambda (&rest _) (error "Modal confirm must not run in process filter")))
+         (reply nil)
+         buf)
+    (unwind-protect
+        (progn
+          (lispm-agents-acp-define 'test-acp-aperm
+                                   :name "Test ACP Async Perm"
+                                   :program "python3"
+                                   :args (list lispm-acp-test--server)
+                                   :mcp nil)
+          (setq buf (lispm-agents-acp-start 'test-acp-aperm dir))
+          (should (lispm-acp-test--wait (lambda () (lispm-agents-acp-ready-p buf))))
+          (should (equal (lispm-agents-buffer-status buf) '(:state idle)))
+          (lispm-agents-acp-answer buf "PERM:echo" (lambda (r) (setq reply r)))
+          (should (lispm-acp-test--wait
+                   (lambda () (= (length (lispm-agents-acp-pending-permissions buf)) 1))))
+          (should (equal (lispm-agents-buffer-status buf)
+                         '(:state blocked :kind permission)))
+          (should (lispm-agents-acp-resolve-permission buf t))
+          (should (lispm-acp-test--wait (lambda () reply)))
+          (should (equal reply "perm:allow-once"))
+          (should (null (lispm-agents-acp-pending-permissions buf)))
+          (should (equal (lispm-agents-buffer-status buf) '(:state idle))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (delete-directory dir t))))
+
+(ert-deftest lispm-acp-test-e2e-timeout-job-cancel-and-bounded-collector ()
+  "ACP recovers on RPC timeout, cancels via lispm-job, and bounds reply bytes."
+  (let* ((dir (make-temp-file "lispm-acp-runtime-" t))
+         (lispm-agents-defined (copy-sequence lispm-agents-defined))
+         (reply nil)
+         buf)
+    (unwind-protect
+        (progn
+          (lispm-agents-acp-define 'test-acp-rt
+                                   :name "Test ACP Runtime"
+                                   :program "python3"
+                                   :args (list lispm-acp-test--server)
+                                   :mcp nil)
+          (setq buf (lispm-agents-acp-start 'test-acp-rt dir))
+          (should (lispm-acp-test--wait (lambda () (lispm-agents-acp-ready-p buf))))
+          ;; Timeout recovers client back to ready.
+          (let ((lispm-agents-acp-prompt-timeout 0.08))
+            (setq reply nil)
+            (lispm-agents-acp-answer buf "HANG" (lambda (r) (setq reply r)))
+            (should (lispm-acp-test--wait (lambda () reply) 2.0))
+            (should (string-match-p "timed out" reply))
+            (should (lispm-agents-acp-ready-p buf)))
+          ;; lispm-job-cancel-owner cancels an in-flight ACP turn.
+          (setq reply nil)
+          (lispm-agents-acp-answer buf "SLOW_CANCEL" (lambda (r) (setq reply r)))
+          (should (lispm-acp-test--wait
+                   (lambda () (= (lispm-job-active-count buf 'acp-prompt) 1))))
+          (lispm-job-cancel-owner buf)
+          (should (lispm-acp-test--wait (lambda () reply)))
+          (should (equal reply "cancelled-ok"))
+          (should (= (lispm-job-active-count buf 'acp-prompt) 0))
+          ;; Bounded chunk collector truncates reply at max-reply-bytes.
+          (let ((lispm-agents-acp-max-reply-bytes 6))
+            (setq reply nil)
+            (lispm-agents-acp-answer buf "1234567890" (lambda (r) (setq reply r)))
+            (should (lispm-acp-test--wait (lambda () reply)))
+            (should (equal reply "echo:1"))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (delete-directory dir t))))
+
 (provide 'lispm-acp-test)
 ;;; lispm-acp-test.el ends here

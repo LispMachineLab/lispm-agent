@@ -170,6 +170,9 @@ def main():
                     },
                 })
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            elif text == "HANG":
+                # Deliberately do not respond to test client-side RPC timeout.
+                pass
             elif text == "SLOW_CANCEL":
                 send({
                     "jsonrpc": "2.0",

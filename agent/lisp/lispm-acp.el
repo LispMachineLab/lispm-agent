@@ -24,10 +24,12 @@
 ;;; Commentary:
 
 ;; A UI-agnostic Emacs Lisp client for the Agent Client Protocol (ACP),
-;; communicating over JSON-RPC 2.0 NDJSON on a subprocess's stdio pipes.
+;; communicating over JSON-RPC 2.0 NDJSON through a pluggable transport
+;; (subprocess stdio pipes by default, or a custom/kernel-hosted transport).
 ;;
-;; Pure protocol framing and update normalization live outside process
-;; side effects.  Each live client transitions through explicit states:
+;; Incoming chunks are accumulated in a dedicated internal frame buffer
+;; so NDJSON splitting stays O(n) even across large multi-chunk frames.
+;; Each live client transitions through explicit states:
 ;;
 ;;   starting --> ready <--> busy --> closed
 ;;
@@ -50,19 +52,37 @@
 (defconst lispm-acp-client-version "0.29.5"
   "Client version advertised in ACP `clientInfo'.")
 
+(defvar lispm-acp-request-timeout nil
+  "Default timeout in seconds for ACP JSON-RPC requests, or nil for none.")
+
 ;;;; Structured conditions
 
 (define-error 'lispm-acp-error "ACP client error")
 (define-error 'lispm-acp-protocol-error "ACP protocol error" 'lispm-acp-error)
 (define-error 'lispm-acp-closed-error "ACP client is closed" 'lispm-acp-error)
+(define-error 'lispm-acp-timeout-error "ACP request timed out" 'lispm-acp-error)
+
+;;;; Pluggable transport abstraction
+
+(cl-defstruct (lispm-acp-transport (:constructor lispm-acp-transport-make))
+  "Pluggable byte transport for an ACP JSON-RPC 2.0 connection.
+SEND-FN sends one NDJSON string; CLOSE-FN tears down the transport;
+LIVE-P-FN returns non-nil while the transport accepts writes; PROCESS
+is the underlying Emacs process when backed by a local subprocess."
+  send-fn
+  close-fn
+  live-p-fn
+  process)
 
 ;;;; Client state model
 
 ;;; Invariant: `state' is one of `starting', `ready', `busy', or `closed'.
 ;;; Invariant: when `state' is `closed', `pending' is empty and `active-prompt-id' is nil.
 (cl-defstruct (lispm-acp-client (:constructor lispm-acp-client--make))
-  "State of a single ACP JSON-RPC 2.0 subprocess connection."
+  "State of a single ACP JSON-RPC 2.0 connection."
+  transport
   process
+  frame-buffer
   stderr-buffer
   program
   args
@@ -70,7 +90,6 @@
   (state 'starting)
   (next-id 1)
   pending
-  (fragment "")
   protocol-version
   agent-capabilities
   agent-info
@@ -86,11 +105,14 @@
 ;;;; Semantic predicates
 
 (defun lispm-acp-live-p (client)
-  "Return non-nil when CLIENT has a live process and is not closed."
+  "Return non-nil when CLIENT has a live transport and is not closed."
   (and (lispm-acp-client-p client)
        (not (eq (lispm-acp-client-state client) 'closed))
-       (let ((proc (lispm-acp-client-process client)))
-         (and (processp proc) (process-live-p proc)))))
+       (if-let* ((transport (lispm-acp-client-transport client))
+                 (live-fn (lispm-acp-transport-live-p-fn transport)))
+           (and (funcall live-fn) t)
+         (let ((proc (lispm-acp-client-process client)))
+           (and (processp proc) (process-live-p proc))))))
 
 (defun lispm-acp-ready-p (client)
   "Return non-nil when CLIENT is live and ready to accept a new prompt."
@@ -226,19 +248,42 @@ Otherwise prefer `reject_once' then `reject_always'."
           (funcall cb client old-state new-state))))))
 
 (defun lispm-acp--send-raw (client alist)
-  "Serialize and write JSON-RPC message ALIST to CLIENT's subprocess."
+  "Serialize and write JSON-RPC message ALIST to CLIENT's transport."
   (unless (lispm-acp-live-p client)
     (signal 'lispm-acp-closed-error (list (lispm-acp-client-program client))))
-  (process-send-string (lispm-acp-client-process client)
-                       (lispm-acp-encode-message alist)))
+  (let ((payload (lispm-acp-encode-message alist))
+        (transport (lispm-acp-client-transport client)))
+    (if (and transport (lispm-acp-transport-send-fn transport))
+        (funcall (lispm-acp-transport-send-fn transport) payload)
+      (process-send-string (lispm-acp-client-process client) payload))))
 
-(defun lispm-acp-request (client method params on-result &optional on-error)
+(defun lispm-acp--timeout-request (client id method)
+  "Expire pending RPC request ID for METHOD on CLIENT."
+  (let* ((pending (lispm-acp-client-pending client))
+         (entry (gethash id pending)))
+    (when entry
+      (remhash id pending)
+      (when (eql (lispm-acp-client-active-prompt-id client) id)
+        (setf (lispm-acp-client-active-prompt-id client) nil)
+        (when (lispm-acp-live-p client)
+          (lispm-acp--set-state client 'ready)))
+      (when-let* ((on-error (nth 1 entry)))
+        (with-demoted-errors "lispm-acp timeout callback: %S"
+          (funcall on-error
+                   (list :code -32001
+                         :message (format "ACP request %s timed out" method))))))))
+
+(defun lispm-acp-request (client method params on-result &optional on-error timeout)
   "Send JSON-RPC request METHOD with PARAMS on CLIENT.
 Call ON-RESULT with the result plist on success, or ON-ERROR with the
-error plist on failure.  Return the integer request id."
-  (let ((id (lispm-acp-client-next-id client)))
+error plist on failure.  Optional TIMEOUT overrides `lispm-acp-request-timeout'
+in seconds.  Return the integer request id."
+  (let* ((id (lispm-acp-client-next-id client))
+         (secs (or timeout lispm-acp-request-timeout))
+         (timer (when (and (numberp secs) (> secs 0))
+                  (run-at-time secs nil #'lispm-acp--timeout-request client id method))))
     (setf (lispm-acp-client-next-id client) (1+ id))
-    (puthash id (cons on-result on-error) (lispm-acp-client-pending client))
+    (puthash id (list on-result on-error timer) (lispm-acp-client-pending client))
     (condition-case err
         (lispm-acp--send-raw client
                              `((jsonrpc . "2.0")
@@ -246,6 +291,7 @@ error plist on failure.  Return the integer request id."
                                (method . ,method)
                                (params . ,(or params (make-hash-table)))))
       (error
+       (when (timerp timer) (cancel-timer timer))
        (remhash id (lispm-acp-client-pending client))
        (signal (car err) (cdr err))))
     id))
@@ -277,9 +323,11 @@ When ERROR-ALIST is non-nil, send an error response instead of RESULT."
          (entry (gethash id pending)))
     (when entry
       (remhash id pending)
-      (let ((err (plist-get msg :error))
-            (on-result (car entry))
-            (on-error (cdr entry)))
+      (let ((on-result (nth 0 entry))
+            (on-error (nth 1 entry))
+            (timer (nth 2 entry))
+            (err (plist-get msg :error)))
+        (when (timerp timer) (cancel-timer timer))
         (if err
             (when on-error
               (with-demoted-errors "lispm-acp error callback: %S"
@@ -351,63 +399,71 @@ When ERROR-ALIST is non-nil, send an error response instead of RESULT."
         (with-demoted-errors "lispm-acp update callback: %S"
           (funcall cb client (lispm-acp-parse-update (plist-get msg :params)))))))))
 
-(defun lispm-acp--process-filter (client chunk)
-  "Process filter receiving CHUNK from CLIENT's subprocess stdout."
-  (pcase-let* ((`(,frames . ,remainder)
-                (lispm-acp-extract-frames (lispm-acp-client-fragment client) chunk)))
-    (setf (lispm-acp-client-fragment client) remainder)
-    (dolist (frame frames)
-      (when-let* ((msg (lispm-acp-decode-frame frame)))
-        (lispm-acp--dispatch client msg)))))
+(defun lispm-acp--drain-frame-buffer (client chunk)
+  "Append CHUNK into CLIENT's internal frame buffer and extract complete lines.
+Operates in O(n) total time across arbitrary chunk splits."
+  (let ((fbuf (lispm-acp-client-frame-buffer client))
+        frames)
+    (when (buffer-live-p fbuf)
+      (with-current-buffer fbuf
+        (goto-char (point-max))
+        (insert chunk)
+        (goto-char (point-min))
+        (while (search-forward "\n" nil t)
+          (let* ((eol (1- (point)))
+                 (line (string-trim-right
+                        (buffer-substring-no-properties (point-min) eol) "\r")))
+            (delete-region (point-min) (point))
+            (unless (string-empty-p line)
+              (push line frames))))))
+    (nreverse frames)))
+
+(defun lispm-acp-receive-chunk (client chunk)
+  "Feed incoming byte CHUNK from a transport into CLIENT for dispatch."
+  (dolist (frame (lispm-acp--drain-frame-buffer client chunk))
+    (when-let* ((msg (lispm-acp-decode-frame frame)))
+      (lispm-acp--dispatch client msg))))
 
 (defun lispm-acp--fail-pending (client reason)
-  "Reject all pending RPC callbacks on CLIENT with REASON."
+  "Cancel timers and reject all pending RPC callbacks on CLIENT with REASON."
   (let ((pending (lispm-acp-client-pending client))
         callbacks)
     (maphash (lambda (_id entry)
-               (when (cdr entry) (push (cdr entry) callbacks)))
+               (when (timerp (nth 2 entry))
+                 (cancel-timer (nth 2 entry)))
+               (when (nth 1 entry)
+                 (push (nth 1 entry) callbacks)))
              pending)
     (clrhash pending)
     (dolist (cb (nreverse callbacks))
       (with-demoted-errors "lispm-acp pending error callback: %S"
         (funcall cb (list :code -32000 :message reason))))))
 
-(defun lispm-acp--process-sentinel (client event)
-  "Process sentinel handling exit EVENT for CLIENT."
-  (unless (process-live-p (lispm-acp-client-process client))
+(defun lispm-acp--cleanup-buffers (client)
+  "Kill internal frame and stderr buffers owned by CLIENT."
+  (dolist (buf (list (lispm-acp-client-frame-buffer client)
+                     (lispm-acp-client-stderr-buffer client)))
+    (when (buffer-live-p buf)
+      (kill-buffer buf)))
+  (setf (lispm-acp-client-frame-buffer client) nil
+        (lispm-acp-client-stderr-buffer client) nil))
+
+(defun lispm-acp-handle-transport-exit (client event)
+  "Handle transport termination EVENT for CLIENT."
+  (unless (eq (lispm-acp-client-state client) 'closed)
     (setf (lispm-acp-client-active-prompt-id client) nil)
     (lispm-acp--set-state client 'closed)
-    (lispm-acp--fail-pending client (format "ACP process exited: %s" (string-trim event)))
+    (lispm-acp--fail-pending client (format "ACP transport exited: %s" (string-trim event)))
+    (lispm-acp--cleanup-buffers client)
     (when-let* ((cb (lispm-acp-client-on-exit client)))
       (with-demoted-errors "lispm-acp exit callback: %S"
         (funcall cb client event)))))
 
-;;;; Public lifecycle & ACP RPC API
-
-(cl-defun lispm-acp-start (program &key args directory buffer environment
-                                   on-update on-permission on-fs-read
-                                   on-fs-write on-state-change on-exit)
-  "Start an ACP subprocess running PROGRAM with ARGS in DIRECTORY.
-Return a `lispm-acp-client' struct.  When BUFFER is non-nil, attach the
-subprocess to BUFFER so `get-buffer-process' sees it while stdout is
-handled by the ACP frame filter.  ENVIRONMENT prepends extra env entries.
-ON-UPDATE, ON-PERMISSION, ON-FS-READ, ON-FS-WRITE, ON-STATE-CHANGE, and
-ON-EXIT register optional lifecycle callbacks."
-  (let* ((dir (file-name-as-directory (expand-file-name (or directory default-directory))))
-         (stderr (generate-new-buffer (format " *lispm-acp-stderr:%s*" program)))
-         (client (lispm-acp-client--make
-                  :program program
-                  :args args
-                  :directory dir
-                  :stderr-buffer stderr
-                  :state 'starting
-                  :pending (make-hash-table :test #'eql)
-                  :on-update on-update
-                  :on-permission on-permission
-                  :on-fs-read on-fs-read
-                  :on-fs-write on-fs-write
-                  :on-state-change on-state-change
-                  :on-exit on-exit))
+(defun lispm-acp--make-stdio-transport (client program args dir buffer environment)
+  "Spawn a stdio subprocess for CLIENT running PROGRAM with ARGS in DIR.
+Attach the process to BUFFER with optional ENVIRONMENT and return a
+`lispm-acp-transport'."
+  (let* ((stderr (generate-new-buffer (format " *lispm-acp-stderr:%s*" program)))
          (default-directory dir)
          (process-environment (if environment
                                   (append environment process-environment)
@@ -421,15 +477,62 @@ ON-EXIT register optional lifecycle callbacks."
                 :noquery t
                 :stderr stderr
                 :filter (lambda (_proc chunk)
-                          (lispm-acp--process-filter client chunk))
-                :sentinel (lambda (_proc event)
-                            (lispm-acp--process-sentinel client event)))))
-    (setf (lispm-acp-client-process client) proc)
+                          (lispm-acp-receive-chunk client chunk))
+                :sentinel (lambda (p event)
+                            (unless (process-live-p p)
+                              (lispm-acp-handle-transport-exit client event))))))
+    (setf (lispm-acp-client-stderr-buffer client) stderr
+          (lispm-acp-client-process client) proc)
+    (lispm-acp-transport-make
+     :process proc
+     :send-fn (lambda (payload) (process-send-string proc payload))
+     :live-p-fn (lambda () (and (processp proc) (process-live-p proc)))
+     :close-fn (lambda ()
+                 (when (and (processp proc) (process-live-p proc))
+                   (delete-process proc))))))
+
+;;;; Public lifecycle & ACP RPC API
+
+(cl-defun lispm-acp-start (program &key args directory buffer environment
+                                   transport on-update on-permission on-fs-read
+                                   on-fs-write on-state-change on-exit)
+  "Start an ACP client running PROGRAM with ARGS in DIRECTORY.
+Return a `lispm-acp-client' struct.  When TRANSPORT is non-nil, use that
+`lispm-acp-transport' (or a factory function receiving CLIENT) instead of
+spawning a local stdio subprocess.  When BUFFER is non-nil, attach a stdio
+subprocess to BUFFER so `get-buffer-process' sees it.  ENVIRONMENT prepends
+extra env entries.  ON-UPDATE, ON-PERMISSION, ON-FS-READ, ON-FS-WRITE,
+ON-STATE-CHANGE, and ON-EXIT register optional lifecycle callbacks."
+  (let* ((dir (file-name-as-directory (expand-file-name (or directory default-directory))))
+         (fbuf (generate-new-buffer (format " *lispm-acp-frames:%s*" program)))
+         (client (lispm-acp-client--make
+                  :program program
+                  :args args
+                  :directory dir
+                  :frame-buffer fbuf
+                  :state 'starting
+                  :pending (make-hash-table :test #'eql)
+                  :on-update on-update
+                  :on-permission on-permission
+                  :on-fs-read on-fs-read
+                  :on-fs-write on-fs-write
+                  :on-state-change on-state-change
+                  :on-exit on-exit))
+         (resolved-transport
+          (cond
+           ((functionp transport) (funcall transport client))
+           ((lispm-acp-transport-p transport) transport)
+           (t (lispm-acp--make-stdio-transport client program args dir buffer environment)))))
+    (setf (lispm-acp-client-transport client) resolved-transport
+          (lispm-acp-client-process client)
+          (or (lispm-acp-client-process client)
+              (lispm-acp-transport-process resolved-transport)))
     client))
 
-(defun lispm-acp-initialize (client on-ready &optional on-error client-capabilities)
+(defun lispm-acp-initialize (client on-ready &optional on-error client-capabilities timeout)
   "Send ACP `initialize' handshake on CLIENT with CLIENT-CAPABILITIES.
-Call ON-READY with the result plist on success or ON-ERROR on failure."
+Call ON-READY with the result plist on success or ON-ERROR on failure.
+Optional TIMEOUT sets the request timeout in seconds."
   (let ((caps (or client-capabilities
                   `((fs . ((readTextFile . ,(if (lispm-acp-client-on-fs-read client) t :false))
                            (writeTextFile . ,(if (lispm-acp-client-on-fs-write client) t :false))))))))
@@ -447,12 +550,13 @@ Call ON-READY with the result plist on success or ON-ERROR on failure."
              (lispm-acp-client-agent-info client)
              (plist-get result :agentInfo))
        (when on-ready (funcall on-ready result)))
-     on-error)))
+     on-error timeout)))
 
-(defun lispm-acp-session-new (client cwd &optional mcp-servers on-session on-error)
+(defun lispm-acp-session-new (client cwd &optional mcp-servers on-session on-error timeout)
   "Create a new ACP session on CLIENT in working directory CWD.
 MCP-SERVERS is a list of server alists built by `lispm-acp-mcp-server-spec'.
-Call ON-SESSION with the session result plist when ready, or ON-ERROR."
+Call ON-SESSION with the session result plist when ready, or ON-ERROR.
+Optional TIMEOUT sets the request timeout in seconds."
   (lispm-acp-request
    client "session/new"
    `((cwd . ,(directory-file-name (expand-file-name cwd)))
@@ -461,11 +565,12 @@ Call ON-SESSION with the session result plist when ready, or ON-ERROR."
      (setf (lispm-acp-client-session-id client) (plist-get result :sessionId))
      (lispm-acp--set-state client 'ready)
      (when on-session (funcall on-session result)))
-   on-error))
+   on-error timeout))
 
-(defun lispm-acp-session-load (client session-id cwd &optional mcp-servers on-session on-error)
+(defun lispm-acp-session-load (client session-id cwd &optional mcp-servers on-session on-error timeout)
   "Load an existing ACP SESSION-ID on CLIENT in CWD with MCP-SERVERS.
-Call ON-SESSION with the result plist when ready, or ON-ERROR on failure."
+Call ON-SESSION with the result plist when ready, or ON-ERROR on failure.
+Optional TIMEOUT sets the request timeout in seconds."
   (lispm-acp-request
    client "session/load"
    `((sessionId . ,session-id)
@@ -475,12 +580,13 @@ Call ON-SESSION with the result plist when ready, or ON-ERROR on failure."
      (setf (lispm-acp-client-session-id client) session-id)
      (lispm-acp--set-state client 'ready)
      (when on-session (funcall on-session result)))
-   on-error))
+   on-error timeout))
 
-(defun lispm-acp-prompt (client text &optional on-done on-error)
+(defun lispm-acp-prompt (client text &optional on-done on-error timeout)
   "Send prompt TEXT on CLIENT's active ACP session.
 Transitions CLIENT to `busy' until `session/prompt' completes, then back
-to `ready' and invokes ON-DONE with the result or ON-ERROR on failure."
+to `ready' and invokes ON-DONE with the result or ON-ERROR on failure.
+Optional TIMEOUT sets the request timeout in seconds."
   (unless (lispm-acp-ready-p client)
     (signal 'lispm-acp-error
             (list (format "ACP client is not ready (state: %s)"
@@ -500,7 +606,8 @@ to `ready' and invokes ON-DONE with the result or ON-ERROR on failure."
             (setf (lispm-acp-client-active-prompt-id client) nil)
             (when (lispm-acp-live-p client)
               (lispm-acp--set-state client 'ready))
-            (when on-error (funcall on-error err))))))
+            (when on-error (funcall on-error err)))
+          timeout)))
     (setf (lispm-acp-client-active-prompt-id client) req-id)
     req-id))
 
@@ -512,17 +619,16 @@ to `ready' and invokes ON-DONE with the result or ON-ERROR on failure."
                       `((sessionId . ,(lispm-acp-client-session-id client))))))
 
 (defun lispm-acp-stop (client)
-  "Terminate CLIENT's ACP subprocess and settle all pending callbacks."
+  "Terminate CLIENT's ACP transport and settle all pending callbacks."
   (when (lispm-acp-client-p client)
     (setf (lispm-acp-client-active-prompt-id client) nil)
     (lispm-acp--set-state client 'closed)
     (lispm-acp--fail-pending client "ACP client stopped")
-    (when-let* ((proc (lispm-acp-client-process client)))
-      (when (and (processp proc) (process-live-p proc))
-        (delete-process proc)))
-    (when-let* ((stderr (lispm-acp-client-stderr-buffer client)))
-      (when (buffer-live-p stderr)
-        (kill-buffer stderr)))))
+    (when-let* ((transport (lispm-acp-client-transport client))
+                (close-fn (lispm-acp-transport-close-fn transport)))
+      (with-demoted-errors "lispm-acp close transport: %S"
+        (funcall close-fn)))
+    (lispm-acp--cleanup-buffers client)))
 
 (provide 'lispm-acp)
 ;;; lispm-acp.el ends here
