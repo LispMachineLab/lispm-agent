@@ -22171,6 +22171,25 @@ a cleanup prompt."
         (lispm-desktop-flymake-echo-at-point)
         (should (null echoed))))))
 
+(ert-deftest lispm-desktop-flymake-echo-keeps-mouse-set-point-interactive ()
+  "Advised with the echo, `mouse-set-point' still gets the click's event."
+  (let ((form (interactive-form 'mouse-set-point))
+        (advised (advice-member-p #'lispm-desktop-flymake-echo-at-point 'mouse-set-point)))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (insert "alpha beta gamma")
+            (switch-to-buffer (current-buffer))
+            (goto-char 1)
+            (advice-add 'mouse-set-point :after #'lispm-desktop-flymake-echo-at-point)
+            (should (equal (interactive-form 'mouse-set-point) form))
+            (let ((click `(mouse-1 (,(selected-window) 7 (6 . 0) 0 nil 7 (6 . 0)
+                                    nil (0 . 0) (1 . 1)))))
+              (call-interactively #'mouse-set-point nil (vector click)))
+            (should (= (point) 7))))
+      (unless advised
+        (advice-remove 'mouse-set-point #'lispm-desktop-flymake-echo-at-point)))))
+
 (ert-deftest lispm-desktop-flymake-prioritize-eldoc-places-flymake-first ()
   "Flymake Eldoc source runs ahead of mode-default Eldoc functions."
   (require 'flymake)
