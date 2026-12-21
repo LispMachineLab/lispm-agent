@@ -170,6 +170,8 @@
                   (kind source message &optional details))
 (declare-function lispm-desktop-characters--sync-apps "lispm-desktop-characters" ())
 (declare-function lispm-desktop-characters-app-menu-items "lispm-desktop-characters" (app))
+(declare-function lispm-desktop-bundles-folder-items "lispm-desktop-bundles" ())
+(declare-function lispm-desktop-bundles-menu-items "lispm-desktop-bundles" ())
 (defvar package-vc-selected-packages)
 (defvar find-library-source-path)
 (defvar lispm-desktop-finder-folders)
@@ -2515,7 +2517,9 @@ each installed, as its catalog names it, for the λ menu."
              (when (eq (plist-get props :kind) 'app)
                (list (list :label (plist-get props :name)
                            :action (lambda () (lispm-desktop-apps-activate id))))))
-           lispm-desktop-store-installed)))
+           lispm-desktop-store-installed)
+   (when (fboundp 'lispm-desktop-bundles-menu-items)
+     (lispm-desktop-bundles-menu-items))))
 
 (defun lispm-desktop-store--folder-items ()
   "Return the Applications folder's items: the App Store, the applications
@@ -2535,7 +2539,9 @@ thrown away, from the folder's menu or onto the Trash."
                               (lambda () (lispm-desktop-apps-activate id))
                               (lambda () (lispm-desktop-store-uninstall id))
                               id))))
-              lispm-desktop-store-installed)))
+              lispm-desktop-store-installed)
+    ,@(when (fboundp 'lispm-desktop-bundles-folder-items)
+        (lispm-desktop-bundles-folder-items))))
 
 (defun lispm-desktop-store-open-applications ()
   "Open the Applications folder in the Finder window."
