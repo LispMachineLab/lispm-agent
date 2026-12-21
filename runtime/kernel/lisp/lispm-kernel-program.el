@@ -348,8 +348,11 @@ When FILTER is non-nil, pass process output to FILTER instead of BUFFER."
   (make-process
    :name name :buffer buffer :noquery t :command command :filter filter
    :sentinel (lambda (process _event)
-               (unless (process-live-p process)
-                 (funcall then (= (process-exit-status process) 0))))))
+               (when (and (memq (process-status process) '(exit signal failed closed))
+                          (not (process-get process 'lispm-finished)))
+                 (process-put process 'lispm-finished t)
+                 (funcall then (and (eq (process-status process) 'exit)
+                                    (zerop (process-exit-status process))))))))
 
 (defun lispm-kernel-program--progress (fraction)
   "Record download progress FRACTION (0.0 to 1.0, or nil) and notify hooks."
@@ -449,6 +452,8 @@ pinned sum; failures are recorded in `lispm-kernel-program-problem' and
                                     (if (buffer-live-p buffer)
                                         (with-current-buffer buffer (string-trim (buffer-string)))
                                       ""))))
+                     ((not (file-regular-p compressed))
+                      (done "it could not be downloaded: missing archive"))
                      ((not (equal (lispm-kernel-program--sha256 compressed) sha256))
                       (done (format "%s is not the program pinned for these sources: its SHA-256 differs, so it was refused"
                                     asset)))
@@ -682,6 +687,8 @@ Call CALLBACK with (FILE nil) on success, or (nil PROBLEM) on failure."
              (downloaded (ok)
                (cond ((not ok)
                       (finish nil (format "could not download %s" url)))
+                     ((not (file-regular-p compressed))
+                      (finish nil "it could not be downloaded: missing archive"))
                      ((not (equal (lispm-kernel-program--sha256 compressed) sha256))
                       (finish nil (format "%s SHA-256 mismatch against pinned sum" asset)))
                      (t
