@@ -49,7 +49,7 @@
 (defconst lispm-acp-client-name "lispm-agent"
   "Client name advertised in ACP `clientInfo'.")
 
-(defconst lispm-acp-client-version "0.29.5"
+(defconst lispm-acp-client-version "0.30.0"
   "Client version advertised in ACP `clientInfo'.")
 
 (defvar lispm-acp-request-timeout nil
