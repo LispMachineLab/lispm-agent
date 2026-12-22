@@ -155,7 +155,11 @@ passed on to Custom."
   "Load the kernel's Lisp, found where it is, see
 `lispm-desktop-deps-ensure', installed when it is not."
   (lispm-desktop-deps-ensure 'lispm-kernel)
-  (require 'lispm-kernel-desktop))
+  (require 'lispm-kernel-desktop)
+  (when (and (boundp 'lispm-kernel-desktop-start-hook)
+             (featurep 'lispm-agents)
+             (not (require 'lispm-agents-kernel-sessions nil t)))
+    (user-error "This lispm-agent lacks `lispm-agents-kernel-sessions'; update it")))
 
 (defun lispm-desktop-kernel-installed-p ()
   "Return non-nil when lispm-kernel can run here as it is: its Lisp is

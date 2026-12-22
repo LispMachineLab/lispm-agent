@@ -19,7 +19,7 @@ ELS = $(addprefix lisp/, \
       lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
       lispm-inbox.el lispm-journal.el lispm-session.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
-      lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
+      lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-agents-kernel-sessions.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
       lispm-title.el lispm-episodes.el lispm-emacs.el \
       lispm-develop-core.el lispm-develop.el lispm-skills-core.el lispm-skills.el \

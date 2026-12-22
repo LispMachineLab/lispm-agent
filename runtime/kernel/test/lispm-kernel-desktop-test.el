@@ -38,6 +38,7 @@
 ;; Loaded before any test fakes their functions: loading them later would
 ;; replace the fakes, and undoing a fake would then unbind the real ones.
 (require 'lispm-agents)
+(require 'lispm-agents-kernel-sessions)
 (defvar lispm-kernel-test-program)
 (defvar lispm-agents-session-lookup-functions)
 
@@ -227,7 +228,7 @@ latest turn ended as lispm-agent's :ready reads it; return them without."
       (lispm-kernel-sessions-mode 1)
       (should (assq 'codex lispm-kernel-desktop-test--readers))
       (should (assq 'claude lispm-kernel-desktop-test--readers))
-      (should (memq #'lispm-kernel-desktop-invalidate lispm-agents-reread-sessions-hook))
+      (should (memq #'lispm-agents-kernel-sessions-invalidate lispm-agents-reread-sessions-hook))
       ;; Taken in by timers: the mode sets no scheduler of its own.
       (should-not lispm-kernel-scheduler)
       (dolist (agent '(codex claude))
@@ -255,26 +256,26 @@ latest turn ended as lispm-agent's :ready reads it; return them without."
       (let ((first (lispm-kernel-desktop-test--read-until-known 'claude)))
         ;; Fresh: no reading starts.
         (lispm-kernel-desktop-test--read 'claude)
-        (should-not (plist-get (gethash 'claude lispm-kernel-desktop--cache) :request))
+        (should-not (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :request))
         (lispm-kernel-desktop-test--write
          (expand-file-name "project/f.jsonl" lispm-agents-claude-projects-directory)
          '(:type "user" :cwd "/c/f" :message (:content "new one")))
         ;; Stale: the old sessions answer while the new are read.
         (let ((lispm-kernel-desktop-cache-seconds 0))
           (should (equal (lispm-kernel-desktop-test--read 'claude) first))
-          (should (integerp (plist-get (gethash 'claude lispm-kernel-desktop--cache) :request)))
+          (should (integerp (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :request)))
           (should (lispm-kernel-test--wait
                    lispm-kernel-desktop--runtime
-                   (lambda () (null (plist-get (gethash 'claude lispm-kernel-desktop--cache) :request))))))
+                   (lambda () (null (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :request))))))
         (should (= (length (lispm-kernel-desktop-test--read 'claude)) (1+ (length first))))))))
 
 (ert-deftest lispm-kernel-desktop-reread-supersedes-and-keeps-old-sessions ()
   (lispm-kernel-desktop-test--with-desktop
     (lispm-kernel-sessions-mode 1)
     (puthash 'codex '(:root "/r" :sessions ((:id "old")) :known t :generation 0 :time 1 :request 42)
-             lispm-kernel-desktop--cache)
+             lispm-agents-kernel-sessions--cache)
     (run-hooks 'lispm-agents-reread-sessions-hook)
-    (let ((entry (gethash 'codex lispm-kernel-desktop--cache)))
+    (let ((entry (gethash 'codex lispm-agents-kernel-sessions--cache)))
       (should (= (plist-get entry :generation) 1))
       (should-not (plist-get entry :request))
       (should-not (plist-get entry :time))
@@ -289,7 +290,7 @@ latest turn ended as lispm-agent's :ready reads it; return them without."
       (should (eq runtime lispm-kernel-desktop--runtime))
       (lispm-kernel-sessions-mode -1)
       (should-not lispm-kernel-desktop-test--readers)
-      (should-not (memq #'lispm-kernel-desktop-invalidate lispm-agents-reread-sessions-hook))
+      (should-not (memq #'lispm-agents-kernel-sessions-invalidate lispm-agents-reread-sessions-hook))
       (should-not lispm-kernel-desktop--runtime)
       (should-not (process-live-p (lispm-kernel-runtime-process runtime))))))
 
@@ -345,8 +346,8 @@ latest turn ended as lispm-agent's :ready reads it; return them without."
                        (lambda () (not (eq (lispm-kernel-desktop-test--read 'claude) 'pending)))))
               (should (= 4 (length (lispm-kernel-desktop-test--read 'claude))))))
           ;; Local cache entry remains intact without rescanning or cross-runtime supersede.
-          (should (plist-get (gethash 'claude lispm-kernel-desktop--cache) :known))
-          (should (plist-get (gethash (cons 'claude host) lispm-kernel-desktop--cache) :known))
+          (should (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :known))
+          (should (plist-get (gethash (cons 'claude host) lispm-agents-kernel-sessions--cache) :known))
           (should (equal (lispm-kernel-desktop-test--read 'claude) local-sessions)))))))
 
 (ert-deftest lispm-kernel-desktop-restarts-a-kernel-that-dies-at-once-after-a-while ()
@@ -461,7 +462,7 @@ agents, and readings without turn metadata, fall back to the agents' own."
         (should-not (funcall lispm-agents-read-sessions-function 'claude own))
         (should (lispm-kernel-test--wait
                  lispm-kernel-desktop--runtime
-                 (lambda () (plist-get (gethash 'claude lispm-kernel-desktop--cache) :known))))
+                 (lambda () (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :known))))
         (should (equal (lispm-kernel-desktop-test--sorted
                         (lispm-kernel-desktop-test--turns-dropped
                          (funcall lispm-agents-read-sessions-function 'claude own)))
@@ -471,23 +472,23 @@ agents, and readings without turn metadata, fall back to the agents' own."
          '(:type "user" :cwd "/c/f" :message (:content "new one")))
         (let ((lispm-kernel-desktop-cache-seconds 0))
           (should (= (length (funcall lispm-agents-read-sessions-function 'claude own)) 4))
-          (should (integerp (plist-get (gethash 'claude lispm-kernel-desktop--cache) :request)))
+          (should (integerp (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :request)))
           (should (lispm-kernel-test--wait
                    lispm-kernel-desktop--runtime
-                   (lambda () (null (plist-get (gethash 'claude lispm-kernel-desktop--cache)
+                   (lambda () (null (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache)
                                                :request)))))
           (should (= (length (funcall lispm-agents-read-sessions-function 'claude own)) 5)))
         ;; Manual invalidate keeps `:turns' so `--current' and `--lookup' stay strictly async.
         (run-hooks 'lispm-agents-reread-sessions-hook)
         (should (= (length (funcall lispm-agents-read-sessions-function 'claude own)) 5))
-        (should (equal (plist-get (lispm-kernel-desktop--lookup 'claude "a") :id) "a"))
-        (should (integerp (plist-get (gethash 'claude lispm-kernel-desktop--cache) :request)))
+        (should (equal (plist-get (lispm-agents-kernel-sessions--lookup 'claude "a") :id) "a"))
+        (should (integerp (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :request)))
         (should (lispm-kernel-test--wait
                  lispm-kernel-desktop--runtime
-                 (lambda () (null (plist-get (gethash 'claude lispm-kernel-desktop--cache)
+                 (lambda () (null (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache)
                                              :request)))))
         (should (eq (funcall lispm-agents-read-sessions-function 'hermes (lambda () 'own)) 'own))
-        (setf (plist-get (gethash 'claude lispm-kernel-desktop--cache) :turns) nil)
+        (setf (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :turns) nil)
         (should (eq (funcall lispm-agents-read-sessions-function 'claude (lambda () 'own)) 'own))
         (lispm-kernel-sessions-mode -1)
         (should (eq lispm-agents-read-sessions-function #'lispm-agents-read-sessions))))))
@@ -499,24 +500,24 @@ ended; nothing is read the agents' own way, nor waited for."
     (lispm-kernel-desktop-test--with-desktop
       (let ((lispm-agents-session-lookup-functions nil))
         (lispm-kernel-sessions-mode 1)
-        (should (memq #'lispm-kernel-desktop--lookup lispm-agents-session-lookup-functions))
+        (should (memq #'lispm-agents-kernel-sessions--lookup lispm-agents-session-lookup-functions))
         (cl-letf (((symbol-function 'lispm-agents-claude-sessions)
                    (lambda () (error "Read the agents' own way"))))
           ;; Asked before the first reading: unknown, and it is read.
-          (should-not (lispm-kernel-desktop--lookup 'claude "a"))
-          (should (integerp (plist-get (gethash 'claude lispm-kernel-desktop--cache) :request)))
+          (should-not (lispm-agents-kernel-sessions--lookup 'claude "a"))
+          (should (integerp (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :request)))
           (should (lispm-kernel-test--wait
                    lispm-kernel-desktop--runtime
-                   (lambda () (plist-get (gethash 'claude lispm-kernel-desktop--cache) :known))))
-          (let ((session (lispm-kernel-desktop--lookup 'claude "a")))
+                   (lambda () (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache) :known))))
+          (let ((session (lispm-agents-kernel-sessions--lookup 'claude "a")))
             (should (equal (plist-get session :file)
                            (expand-file-name "project/a.jsonl" lispm-agents-claude-projects-directory)))
             (should (eq (plist-get session :turn-ended) t)))
-          (should-not (lispm-kernel-desktop--lookup 'claude "none"))
-          (should-not (lispm-kernel-desktop--lookup 'hermes "a"))
+          (should-not (lispm-agents-kernel-sessions--lookup 'claude "none"))
+          (should-not (lispm-agents-kernel-sessions--lookup 'hermes "a"))
           ;; No kernel running: nothing known.
           (cl-letf (((symbol-function 'lispm-kernel-desktop-runtime) #'ignore))
-            (should-not (lispm-kernel-desktop--lookup 'claude "a"))))
+            (should-not (lispm-agents-kernel-sessions--lookup 'claude "a"))))
         (lispm-kernel-sessions-mode -1)
         (should-not lispm-agents-session-lookup-functions)))))
 
@@ -532,7 +533,7 @@ ended; nothing is read the agents' own way, nor waited for."
                     (lispm-kernel-desktop-test--read 'claude)
                     (should (lispm-kernel-test--wait
                              lispm-kernel-desktop--runtime
-                             (lambda () (null (plist-get (gethash 'claude lispm-kernel-desktop--cache)
+                             (lambda () (null (plist-get (gethash 'claude lispm-agents-kernel-sessions--cache)
                                                          :request)))))))
           (read-again)
           (should (= lispm-kernel-desktop-test--arrived arrived))
@@ -638,7 +639,7 @@ it on and off, and says whether it is on."
     (should lispm-kernel-desktop-test--readers)
     (unload-feature 'lispm-kernel-desktop t)
     (should-not lispm-kernel-desktop-test--readers)
-    (should-not (memq 'lispm-kernel-desktop-invalidate lispm-agents-reread-sessions-hook))
+    (should-not (memq 'lispm-agents-kernel-sessions-invalidate lispm-agents-reread-sessions-hook))
     (require 'lispm-kernel-desktop)))
 
 (provide 'lispm-kernel-desktop-test)

@@ -40,6 +40,7 @@
           "lispm-inbox" "lispm-journal" "lispm-session" "lispm-turns"
           "lispm-conditions" "lispm-monitor"
           "lispm-approval" "lispm-runtime" "lispm-control-plane"
+          "lispm-agents-kernel-sessions"
           "lispm-lisp-check" "lispm-lisp" "lispm-lisp-macros"
           "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
     (3 . ("lispm-title" "lispm-episodes" "lispm-emacs" "lispm-develop-core"

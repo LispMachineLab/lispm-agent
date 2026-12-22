@@ -58,6 +58,7 @@ a checkout after lispm-agent's Lisp:
 ```elisp
 (add-to-list 'load-path "/path/to/lispm-kernel/lisp")
 (require 'lispm-kernel-desktop)
+(require 'lispm-agents-kernel-sessions nil t) ; loaded automatically by `lispm'
 (require 'lispm-kernel-package)
 (require 'lispm-kernel-exec)
 (lispm-kernel-sessions-mode 1)

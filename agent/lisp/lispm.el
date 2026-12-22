@@ -111,6 +111,7 @@
 (require 'lispm-monitor)
 (require 'lispm-runtime)
 (require 'lispm-control-plane)
+(require 'lispm-agents-kernel-sessions)
 (require 'lispm-lisp)
 (require 'lispm-lisp-macros)
 (require 'lispm-collab)
