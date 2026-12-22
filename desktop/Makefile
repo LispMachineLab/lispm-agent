@@ -39,6 +39,7 @@ test:
 	  -l test/lispm-desktop-documents-test.el \
 	  -l test/lispm-desktop-preview-test.el \
 	  -l test/lispm-desktop-bundles-test.el \
+	  -l test/lispm-desktop-split-compat-test.el \
 	  -f ert-run-tests-batch-and-exit
 	EMACS="$(EMACS)" sh test/install-update-safety.sh
 

@@ -90,6 +90,7 @@ while LispM Kit, which translates them, is being installed."
               ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, and Prebuilt.
               :version "0.14.5")
     (lispm-finder :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-finder"
+                  :bundled-dir "builtin/finder"
                   :monorepo-dir "builtin/finder" :lisp-dir "builtin/finder"
                   :version "0.2.0")
     (lispm :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-agent"
@@ -101,24 +102,36 @@ while LispM Kit, which translates them, is being installed."
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-kernel"
                   :monorepo-dir "runtime/kernel/lisp" :lisp-dir "runtime/kernel/lisp")
     (lispm-auth :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-auth"
+                :split-checkout "lispm-kernel" :split-dir "runtime/auth"
                 :monorepo-dir "runtime/auth" :lisp-dir "runtime/auth"))
   "The LispM projects the desktop runs: (FEATURE :url URL :checkout NAME
+:bundled-dir BUNDLED :split-checkout SPLIT :split-dir SPLIT-DIR
 :monorepo-dir SUBDIR :lisp-dir DIRECTORY :needs LIBRARY :version VERSION).
-FEATURE is the project's main file, in SUBDIR of the unified LispM monorepo,
-in DIRECTORY of its repository at URL, or at its top without one; NAME is the
-directory of a legacy or sibling checkout beside the desktop's or monorepo's;
-LIBRARY, when given, a library of it the desktop needs, and VERSION the
-version at least its main file says, which older releases lack.")
+FEATURE is the project's main file, bundled in BUNDLED inside standalone
+`lispm-desktop', in SUBDIR of the unified LispM monorepo, in SPLIT/SPLIT-DIR
+of the 4-repo split layout, in DIRECTORY of its repository at URL, or at its
+top without one; NAME is the directory of a legacy or sibling checkout beside
+the desktop's or monorepo's; LIBRARY, when given, a library of it the desktop
+needs, and VERSION the version at least its main file says, which older
+releases lack.")
 
 (defun lispm-desktop-deps--checkout-candidates (spec directory)
   "Return candidate source directories for SPEC relative to Desktop DIRECTORY."
   (let* ((checkout (plist-get spec :checkout))
+         (bundled (plist-get spec :bundled-dir))
+         (split-checkout (plist-get spec :split-checkout))
+         (split-dir (plist-get spec :split-dir))
          (monorepo (plist-get spec :monorepo-dir))
          (lisp (plist-get spec :lisp-dir))
          (base (file-name-as-directory directory))
          (candidates nil))
+    (when bundled
+      (push (expand-file-name bundled base) candidates))
     (when monorepo
       (push (expand-file-name (concat "../" monorepo) base) candidates))
+    (when (and split-checkout split-dir)
+      (push (expand-file-name (concat "../" split-checkout "/" split-dir) base) candidates)
+      (push (expand-file-name (concat "../../" split-checkout "/" split-dir) base) candidates))
     (when checkout
       (when lisp
         (push (expand-file-name (concat "../" checkout "/" lisp) base) candidates)

@@ -52,14 +52,23 @@ Do not activate or install packages, and do not substitute a new sibling
 for an old package already on the load path."
   (let* ((file (concat (symbol-name feature) ".el"))
          (checkout (plist-get spec :checkout))
+         (bundled (plist-get spec :bundled-dir))
+         (split-checkout (plist-get spec :split-checkout))
+         (split-dir (plist-get spec :split-dir))
          (monorepo (plist-get spec :monorepo-dir))
          (lisp (plist-get spec :lisp-dir))
          (base (file-name-as-directory directory))
          (candidates
           (delete-dups
            (delq nil
-                 (list (when monorepo
+                 (list (when bundled
+                         (expand-file-name (concat bundled "/" file) base))
+                       (when monorepo
                          (expand-file-name (concat "../" monorepo "/" file) base))
+                       (when (and split-checkout split-dir)
+                         (expand-file-name (concat "../" split-checkout "/" split-dir "/" file) base))
+                       (when (and split-checkout split-dir)
+                         (expand-file-name (concat "../../" split-checkout "/" split-dir "/" file) base))
                        (when checkout
                          (expand-file-name (concat "../" checkout "/"
                                                    (when lisp (concat lisp "/")) file)
