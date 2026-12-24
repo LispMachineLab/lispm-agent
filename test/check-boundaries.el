@@ -24,8 +24,7 @@
 (require 'subr-x)
 
 (defconst lispm-boundaries-layers
-  '((0 . ("lispm-i18n" "lispm-exec" "lispm-local-http" "lispm-websocket"
-          "lispm-acp" "lispm-agents-context"))
+  '((0 . ("lispm-i18n" "lispm-acp" "lispm-agents-context"))
     (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-documents" "lispm-workspace" "lispm-job" "lispm-sandbox"
           "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
           "lispm-anthropic" "lispm-openai" "lispm-control-protocol" "lispm-api"

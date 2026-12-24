@@ -34,8 +34,8 @@ jobs:
           path: .deps
           key: agent-deps-${{ matrix.emacs }}-${{ hashFiles('lisp/lispm.el', 'test/install-deps.el') }}
       - name: Check module boundaries and layers
-        run: make check-layers LISPM_UI=.ci-deps/lispm-ui LISPM_AUTH=.ci-deps/lispm-kernel/runtime/auth
+        run: make check-layers LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-kernel/runtime/auth
       - name: Byte-compile
-        run: make compile LISPM_UI=.ci-deps/lispm-ui LISPM_AUTH=.ci-deps/lispm-kernel/runtime/auth
+        run: make compile LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-kernel/runtime/auth
       - name: Test
-        run: make test LISPM_UI=.ci-deps/lispm-ui LISPM_AUTH=.ci-deps/lispm-kernel/runtime/auth
+        run: make test LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-kernel/runtime/auth

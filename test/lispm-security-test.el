@@ -210,12 +210,12 @@
                    "HTTP/1.1 403 "
                    (lispm-security-test--raw-http
                     port
-                    "GET / HTTP/1.1\r\nHost: evil.com\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n\r\n")))
+                    "GET / HTTP/1.1\r\nHost: evil.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")))
           (should (string-prefix-p
                    "HTTP/1.1 403 "
                    (lispm-security-test--raw-http
                     port
-                    "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.com\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n\r\n"))))
+                    "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))))
       (delete-process ws))))
 
 (ert-deftest lispm-security-test-ide-mcp-codex-and-sandbox-boundaries ()

@@ -28,9 +28,9 @@ LispM.app: =curl -fsSL https://lispm.ai/install.sh | sh= (see LispM Desktop).
 Emacs 30.1+, curl, and a model behind an OpenAI Chat Completions or Anthropic Messages
 endpoint.  MELPA must be in ~package-archives~ for the dependencies,
 [[https://github.com/lizqwerscott/mcp.el][mcp.el]] and [[https://codeberg.org/akib/emacs-eat][Eat]], the terminals of Claude Code, Codex and other agents.
-[[https://github.com/LispMachineLab/lispm-ui][LispM UI]] (which includes LispM Kit and Finder) and
-[[https://github.com/LispMachineLab/lispm-auth][LispM Auth]], which keeps LispM's secrets encrypted, come from git as LispM does, for no
-archive holds them:
+[[https://github.com/LispMachineLab/lispm-ui][LispM UI]] (which includes LispM Kit),
+[[https://github.com/LispMachineLab/lispm-kernel][LispM Kernel]] (which provides runtime primitives ~lispm-exec~, ~lispm-local-http~, ~lispm-websocket~ and ~lispm-auth~),
+come from git as LispM does, for no archive holds them:
 
 #+begin_src emacs-lisp
 (require 'package)
@@ -38,17 +38,20 @@ archive holds them:
 
 (use-package lispm-ui
   :vc (:url "https://github.com/LispMachineLab/lispm-ui" :rev :newest))
+(use-package lispm-kernel
+  :vc (:url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "lisp" :rev :newest))
 (use-package lispm-auth
-  :vc (:url "https://github.com/LispMachineLab/lispm-auth" :rev :newest))
-(use-package lispm
-  :vc (:url "https://github.com/LispMachineLab/lispm-agent" :rev :newest)
+  :vc (:url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "runtime/auth" :rev :newest))
+(use-package lispm-agent
+  :vc (:url "https://github.com/LispMachineLab/lispm-agent" :lisp-dir "lisp" :rev :newest)
   :config (lispm-mode-line-mode 1))     ; busy agents and pending approvals in the mode line
 #+end_src
 
-The package is ~lispm~; without ~use-package~,
+The canonical feature is ~lispm-agent~ (~lispm~ remains a compatibility facade); without ~use-package~,
 ~(package-vc-install "https://github.com/LispMachineLab/lispm-ui")~,
-~(package-vc-install "https://github.com/LispMachineLab/lispm-auth")~ and then
-~(package-vc-install '(lispm :url "https://github.com/LispMachineLab/lispm-agent"))~.  With
+~(package-vc-install '(lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "lisp"))~,
+~(package-vc-install '(lispm-auth :url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "runtime/auth"))~ and then
+~(package-vc-install '(lispm :url "https://github.com/LispMachineLab/lispm-agent" :lisp-dir "lisp"))~.  With
 ~OPENAI_API_KEY~ or ~ANTHROPIC_API_KEY~ in Emacs's environment there is nothing more to set;
 otherwise add a backend in LispM's settings ([[*Backends][Backends]]).
 
