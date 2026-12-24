@@ -55,7 +55,7 @@
           "lispm-chat-view" "lispm-chat" "lispm-agents-work"
           "lispm-office-scope" "lispm-office-actions"
           "lispm-office-inspect" "lispm-office" "lispm-hyperbole"
-          "lispm-bar-core" "lispm-bar" "lispm-batch" "lispm" "lispm-terminal")))
+          "lispm-bar-core" "lispm-bar" "lispm-batch" "lispm-agent" "lispm" "lispm-terminal")))
   "Mapping from integer layer (0..4) to list of module base names.")
 
 (defconst lispm-boundaries--root

@@ -13,7 +13,7 @@
 (require 'lispm-tools)
 
 (defconst lispm-runtime-tools--libraries
-  '("lispm" "lispm-agents" "lispm-runtime" "lispm-tools" "lispm-elisp" "lispm-kernel")
+  '("lispm-agent" "lispm" "lispm-agents" "lispm-runtime" "lispm-tools" "lispm-elisp" "lispm-kernel")
   "Libraries inspected by runtime_status when none are named.")
 
 (defun lispm-runtime-tools--library (name)

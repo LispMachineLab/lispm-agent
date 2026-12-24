@@ -32,7 +32,7 @@ ELS = $(addprefix lisp/, \
       lispm-chat-items.el lispm-chat-view.el lispm-chat.el \
       lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office.el \
       lispm-hyperbole.el lispm-bar-core.el lispm-bar.el \
-      lispm-batch.el lispm.el lispm-terminal.el)
+      lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
 # The dependencies of lispm.el (Package-Requires), installed by `make deps'.
 DEPS = --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".deps\")) (package-initialize))" \
        -L $(LISPM_UI) -L $(LISPM_AUTH)

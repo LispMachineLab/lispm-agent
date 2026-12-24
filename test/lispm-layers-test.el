@@ -131,5 +131,17 @@
                               errors))))
       (delete-directory root t))))
 
+(ert-deftest lispm-layers-test-entrypoint-provides-legacy-feature ()
+  "Loading `lispm-agent' preserves `lispm' for deferred `with-eval-after-load' hooks."
+  (should (featurep 'lispm-agent))
+  (should (featurep 'lispm))
+  (should (member "lispm-agent" lispm-runtime-tools--libraries))
+  (let ((file (locate-library "lispm-agent.el" t)))
+    (should file)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (should (string-search "(provide 'lispm-agent)" (buffer-string)))
+      (should (string-search "(provide 'lispm)" (buffer-string))))))
+
 (provide 'lispm-layers-test)
 ;;; lispm-layers-test.el ends here
