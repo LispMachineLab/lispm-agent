@@ -117,9 +117,13 @@ mkdir -p \
   "$inst/home/.lispm/user/elpa/mcp-0.1.0" \
   "$inst/opt/lispm/emacs/bin"
 cp "$script" "$inst/home/.lispm/sys/lispm-agent/bin/lispm-batch"
-# Rewrite the hard-coded install Emacs path so we can assert discovery
-# without writing under the real /opt/lispm.
-sed "s|/opt/lispm/emacs/bin/emacs|$inst/opt/lispm/emacs/bin/emacs|g" \
+# Rewrite hard-coded Emacs candidates: map /opt/lispm into $inst, and point
+# macOS Homebrew / Emacs.app paths at nonexistent $inst paths so discovery
+# reaches /opt/lispm on machines where those binaries exist.
+sed \
+  -e "s|/opt/homebrew/bin/emacs|$inst/no-homebrew/emacs|g" \
+  -e "s|/Applications/Emacs.app/Contents/MacOS/Emacs|$inst/no-emacs-app/Emacs|g" \
+  -e "s|/opt/lispm/emacs/bin/emacs|$inst/opt/lispm/emacs/bin/emacs|g" \
   "$inst/home/.lispm/sys/lispm-agent/bin/lispm-batch" \
   > "$inst/home/.lispm/sys/lispm-agent/bin/lispm-batch.new"
 mv "$inst/home/.lispm/sys/lispm-agent/bin/lispm-batch.new" \
@@ -128,6 +132,8 @@ chmod +x "$inst/home/.lispm/sys/lispm-agent/bin/lispm-batch"
 make_stub_emacs "$inst/opt/lispm/emacs/bin/emacs"
 : > "$inst/home/.lispm/user/lispm-desktop-components/lispm-auth-0.2.9/lispm-auth.el"
 : > "$inst/home/.lispm/user/lispm-desktop-components/lispm-auth-0.2.12/lispm-auth.el"
+# Stray archive must not beat directory matches when picking lispm-auth-*.
+: > "$inst/home/.lispm/user/lispm-desktop-components/lispm-auth-9.9.9.tar.gz"
 
 make_path_without_emacs "$inst/minpath"
 inst_out=$(
@@ -228,6 +234,33 @@ case $home_out in
     ;;
 esac
 rm -rf "$alt"
+
+# No .deps and no user/elpa: must not emit package-initialize / empty package-user-dir
+# (Emacs treats (file-directory-p "") as t / CWD).
+noelpa=$(mktemp -d "${TMPDIR:-/tmp}/lispm-batch-noelpa.XXXXXX")
+mkdir -p \
+  "$noelpa/home/.lispm/sys/lispm-agent/bin" \
+  "$noelpa/home/.lispm/sys/lispm-agent/lisp" \
+  "$noelpa/home/.lispm/user/lispm-desktop-components/lispm-auth-0.1.0"
+cp "$script" "$noelpa/home/.lispm/sys/lispm-agent/bin/lispm-batch"
+chmod +x "$noelpa/home/.lispm/sys/lispm-agent/bin/lispm-batch"
+make_stub_emacs "$noelpa/emacs"
+: > "$noelpa/home/.lispm/user/lispm-desktop-components/lispm-auth-0.1.0/lispm-auth.el"
+noelpa_out=$(
+  HOME="$noelpa/home" \
+  EMACS="$noelpa/emacs" \
+  env -u AUTH_LISP -u LISPM_PACKAGE_USER_DIR -u LISPM_HOME \
+  "$noelpa/home/.lispm/sys/lispm-agent/bin/lispm-batch" --prompt hi
+)
+case $noelpa_out in
+  *package-user-dir* | *package-initialize*)
+    require 0 "empty ELPA skips package-initialize (got: $noelpa_out)"
+    ;;
+  *)
+    require 1 "empty ELPA skips package-initialize"
+    ;;
+esac
+rm -rf "$noelpa"
 
 cleanup_inst
 trap - EXIT

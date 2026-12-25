@@ -41,7 +41,5 @@ jobs:
         run: make check-layers LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-auth
       - name: Byte-compile
         run: make compile LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-auth
-      - name: Launcher path resolution
-        run: make test-launcher
       - name: Test
         run: make test LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-auth

@@ -83,15 +83,16 @@ if [ -z "${AUTH_LISP:-}" ]; then
     do
       [ -n "$components" ] && [ -d "$components" ] || continue
       latest=
-      # Prefer GNU/BSD version sort when available; else last glob match.
-      if sorted=$(ls -1d "$components"/lispm-auth-* 2>/dev/null | sort -V 2>/dev/null); then
+      # Directories only (trailing /); strip it. Prefer version sort when available.
+      if sorted=$(ls -1d "$components"/lispm-auth-*/ 2>/dev/null | sort -V 2>/dev/null); then
         latest=$(printf '%s\n' "$sorted" | tail -n 1)
+        latest=${latest%/}
       fi
       if [ -z "$latest" ] || [ ! -d "$latest" ]; then
         latest=
-        for d in "$components"/lispm-auth-*; do
+        for d in "$components"/lispm-auth-*/; do
           [ -d "$d" ] || continue
-          latest=$d
+          latest=${d%/}
         done
       fi
       if [ -n "$latest" ] && [ -d "$latest" ]; then
@@ -123,8 +124,10 @@ if [ -z "${LISPM_KERNEL_PROGRAM:-}" ] && [ -x "$KERNEL_DIR/build/lispm-kernel" ]
   export LISPM_KERNEL_PROGRAM="$KERNEL_DIR/build/lispm-kernel"
 fi
 
-exec "$EMACS" -Q --batch \
-  --eval "(when (file-directory-p \"${LISPM_PACKAGE_USER_DIR:-}\") (require 'package) (setq package-user-dir \"${LISPM_PACKAGE_USER_DIR:-}\") (package-initialize))" \
+# Build argv so an empty LISPM_PACKAGE_USER_DIR does not reach Emacs:
+# (file-directory-p "") is t (default-directory / CWD), which would wrongly
+# package-initialize against the working directory.
+set -- \
   -L "$UI_LISP" \
   -L "$AUTH_LISP" \
   -L "$AGENTS_LISP" \
@@ -133,3 +136,9 @@ exec "$EMACS" -Q --batch \
   -l lispm \
   -f lispm-batch-main \
   -- "$@"
+
+if [ -n "${LISPM_PACKAGE_USER_DIR:-}" ]; then
+  set -- --eval "(require 'package) (setq package-user-dir \"$LISPM_PACKAGE_USER_DIR\") (package-initialize)" "$@"
+fi
+
+exec "$EMACS" -Q --batch "$@"
