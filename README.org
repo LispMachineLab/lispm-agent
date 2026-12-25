@@ -17,7 +17,9 @@ editor and the system were one.  [[file:DESIGN.org][DESIGN.org]] explains the de
 | [[https://github.com/LispMachineLab/lispm][lispm]]         | top-level umbrella and release manifest (=components.eld=)        |
 | *lispm-agent*   | AI agents inside Emacs (this repository)                         |
 | [[https://github.com/LispMachineLab/lispm-desktop][lispm-desktop]] | Emacs as a classic-style desktop, set up as a workspace for agents |
-| [[https://github.com/LispMachineLab/lispm-kernel][lispm-kernel]]  | Common Lisp (SBCL) runtime kernel, =lispm-exec=, HTTP/WS, auth, and security |
+| [[https://github.com/LispMachineLab/lispm-kernel][lispm-kernel]]  | Common Lisp (SBCL) runtime kernel, =lispm-exec=, HTTP, and WebSocket |
+| [[https://github.com/LispMachineLab/lispm-auth][lispm-auth]]    | encrypted key store for LispM                                     |
+| [[https://github.com/LispMachineLab/lispm-security][lispm-security]] | static analysis, tool pinning, and OSV security checks for LispM  |
 | [[https://github.com/LispMachineLab/lispm-ui][lispm-ui]]      | pure UI & SDK layer (controls, forms, looks, =lispm-kit=, =lispm-prebuilt=) |
 | [[https://github.com/LispMachineLab/lispm-browser][lispm-browser]] | a WebKit browser in Emacs, with keyboard hints and Chrome extensions |
 | [[https://github.com/LispMachineLab/lispm-store][lispm-store]]   | the catalog LispM Desktop's App Store installs from               |
@@ -32,7 +34,8 @@ Emacs 30.1+, curl, and a model behind an OpenAI Chat Completions or Anthropic Me
 endpoint.  MELPA must be in ~package-archives~ for the dependencies,
 [[https://github.com/lizqwerscott/mcp.el][mcp.el]] and [[https://codeberg.org/akib/emacs-eat][Eat]], the terminals of Claude Code, Codex and other agents.
 [[https://github.com/LispMachineLab/lispm-ui][LispM UI]] (which includes LispM Kit),
-[[https://github.com/LispMachineLab/lispm-kernel][LispM Kernel]] (which provides runtime primitives ~lispm-exec~, ~lispm-local-http~, ~lispm-websocket~ and ~lispm-auth~),
+[[https://github.com/LispMachineLab/lispm-kernel][LispM Kernel]] (which provides runtime primitives ~lispm-exec~, ~lispm-local-http~, and ~lispm-websocket~),
+and [[https://github.com/LispMachineLab/lispm-auth][LispM Auth]]
 come from git as LispM does, for no archive holds them:
 
 #+begin_src emacs-lisp
@@ -44,7 +47,7 @@ come from git as LispM does, for no archive holds them:
 (use-package lispm-kernel
   :vc (:url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "lisp" :rev :newest))
 (use-package lispm-auth
-  :vc (:url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "runtime/auth" :rev :newest))
+  :vc (:url "https://github.com/LispMachineLab/lispm-auth" :rev :newest))
 (use-package lispm-agent
   :vc (:url "https://github.com/LispMachineLab/lispm-agent" :lisp-dir "lisp" :rev :newest)
   :config (lispm-mode-line-mode 1))     ; busy agents and pending approvals in the mode line
@@ -53,7 +56,7 @@ come from git as LispM does, for no archive holds them:
 The canonical feature is ~lispm-agent~ (~lispm~ remains a compatibility facade); without ~use-package~,
 ~(package-vc-install "https://github.com/LispMachineLab/lispm-ui")~,
 ~(package-vc-install '(lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "lisp"))~,
-~(package-vc-install '(lispm-auth :url "https://github.com/LispMachineLab/lispm-kernel" :lisp-dir "runtime/auth"))~ and then
+~(package-vc-install "https://github.com/LispMachineLab/lispm-auth")~ and then
 ~(package-vc-install '(lispm-agent :url "https://github.com/LispMachineLab/lispm-agent" :lisp-dir "lisp"))~.  With
 ~OPENAI_API_KEY~ or ~ANTHROPIC_API_KEY~ in Emacs's environment there is nothing more to set;
 otherwise add a backend in LispM's settings ([[*Backends][Backends]]).
@@ -206,7 +209,7 @@ and for a shell command that could reach Emacs, only that exact call again.  A c
 reach Emacs on another machine, or in the sandbox (below): there, approving one for good allows
 every later command, for as long as the sandbox is on.  Other packages can hold calls back
 through ~lispm-tool-action-functions~ (answer ~ask~ or ~deny~; the strictest answer wins), as
-[[https://github.com/LispMachineLab/lispm-kernel/tree/main/runtime/security][LispM Security]] (in =lispm-kernel=) does.
+[[https://github.com/LispMachineLab/lispm-security][LispM Security]] does.
 
 Shell comments and a ~cd~ before a read-only command do not make it ask.  Remembered exact
 calls ignore top-level argument order and ~why~; ~run_shell~ and ~run_program~ also ignore ~timeout~.
