@@ -37,7 +37,7 @@ ELS = $(addprefix lisp/, \
 DEPS = --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".deps\")) (package-initialize))" \
        -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp
 
-.PHONY: all deps compile check-layers test test-kernel i18n demo clean
+.PHONY: all deps compile check-layers test test-launcher test-kernel i18n demo clean
 
 all: compile check-layers test
 
@@ -58,9 +58,13 @@ compile: deps
 check-layers:
 	$(EMACS) -Q --batch -L test -l test/check-boundaries.el -f lispm-check-boundaries-batch-and-exit
 
+# Path resolution for bin/lispm-batch (dev sibling checkout vs install.sh).
+test-launcher:
+	$(SHELL) test/lispm-batch-launcher-test.sh
+
 # Hyperbole's tests run in an Emacs of their own: loading Hyperbole
 # changes syntax tables, keys and Org for the whole Emacs.
-test: deps
+test: deps test-launcher
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-test.el -l test/lispm-documents-test.el -l test/lispm-elisp-test.el \
 	  -l test/lispm-lisp-macros-test.el \
 	  -l test/lispm-stage-test.el -l test/lispm-spotlight-test.el -l test/lispm-shell-stage-test.el -l test/lispm-eval-stage-test.el \

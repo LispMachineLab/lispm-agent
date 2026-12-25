@@ -49,6 +49,8 @@ done
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
 parent_dir=$(CDPATH= cd -- "$root_dir/.." && pwd)
+# install.sh layout: ~/.lispm/sys/lispm-agent -> lispm_root is ~/.lispm
+lispm_root=$(CDPATH= cd -- "$parent_dir/.." && pwd)
 
 if [ -z "${EMACS:-}" ]; then
   if command -v emacs >/dev/null 2>&1; then
@@ -57,23 +59,75 @@ if [ -z "${EMACS:-}" ]; then
     EMACS=/opt/homebrew/bin/emacs
   elif [ -x /Applications/Emacs.app/Contents/MacOS/Emacs ]; then
     EMACS=/Applications/Emacs.app/Contents/MacOS/Emacs
+  elif [ -x /opt/lispm/emacs/bin/emacs ]; then
+    # install.sh Linux (and desktop) Emacs, not necessarily on PATH
+    EMACS=/opt/lispm/emacs/bin/emacs
   else
     EMACS=emacs
   fi
 fi
 
 UI_LISP=${UI_LISP:-$parent_dir/lispm-ui}
-AUTH_LISP=${AUTH_LISP:-$parent_dir/lispm-auth}
 AGENTS_LISP=${AGENTS_LISP:-$parent_dir/lispm-agents/lisp}
 KERNEL_DIR=${LISPM_KERNEL:-$parent_dir/lispm-kernel}
 KERNEL_LISP=${KERNEL_LISP:-$KERNEL_DIR/lisp}
+
+# Prefer a sibling checkout (developer layout), then install.sh component dirs.
+if [ -z "${AUTH_LISP:-}" ]; then
+  AUTH_LISP=$parent_dir/lispm-auth
+  if [ ! -d "$AUTH_LISP" ]; then
+    for components in \
+        "$lispm_root/user/lispm-desktop-components" \
+        ${LISPM_HOME:+"$LISPM_HOME/user/lispm-desktop-components"} \
+        "${HOME:-}/.lispm/user/lispm-desktop-components"
+    do
+      [ -n "$components" ] && [ -d "$components" ] || continue
+      latest=
+      # Directories only (trailing /); strip it. Prefer version sort when available.
+      if sorted=$(ls -1d "$components"/lispm-auth-*/ 2>/dev/null | sort -V 2>/dev/null); then
+        latest=$(printf '%s\n' "$sorted" | tail -n 1)
+        latest=${latest%/}
+      fi
+      if [ -z "$latest" ] || [ ! -d "$latest" ]; then
+        latest=
+        for d in "$components"/lispm-auth-*/; do
+          [ -d "$d" ] || continue
+          latest=${d%/}
+        done
+      fi
+      if [ -n "$latest" ] && [ -d "$latest" ]; then
+        AUTH_LISP=$latest
+        break
+      fi
+    done
+  fi
+fi
+
+# Prefer repo-local `make deps` (.deps), then install.sh ELPA tree.
+if [ -z "${LISPM_PACKAGE_USER_DIR:-}" ]; then
+  if [ -d "$root_dir/.deps" ]; then
+    LISPM_PACKAGE_USER_DIR=$root_dir/.deps
+  else
+    for elpa in \
+        "$lispm_root/user/elpa" \
+        ${LISPM_HOME:+"$LISPM_HOME/user/elpa"} \
+        "${HOME:-}/.lispm/user/elpa"
+    do
+      [ -n "$elpa" ] && [ -d "$elpa" ] || continue
+      LISPM_PACKAGE_USER_DIR=$elpa
+      break
+    done
+  fi
+fi
 
 if [ -z "${LISPM_KERNEL_PROGRAM:-}" ] && [ -x "$KERNEL_DIR/build/lispm-kernel" ]; then
   export LISPM_KERNEL_PROGRAM="$KERNEL_DIR/build/lispm-kernel"
 fi
 
-exec "$EMACS" -Q --batch \
-  --eval "(when (file-directory-p \"$root_dir/.deps\") (require 'package) (setq package-user-dir \"$root_dir/.deps\") (package-initialize))" \
+# Build argv so an empty LISPM_PACKAGE_USER_DIR does not reach Emacs:
+# (file-directory-p "") is t (default-directory / CWD), which would wrongly
+# package-initialize against the working directory.
+set -- \
   -L "$UI_LISP" \
   -L "$AUTH_LISP" \
   -L "$AGENTS_LISP" \
@@ -82,3 +136,9 @@ exec "$EMACS" -Q --batch \
   -l lispm \
   -f lispm-batch-main \
   -- "$@"
+
+if [ -n "${LISPM_PACKAGE_USER_DIR:-}" ]; then
+  set -- --eval "(require 'package) (setq package-user-dir \"$LISPM_PACKAGE_USER_DIR\") (package-initialize)" "$@"
+fi
+
+exec "$EMACS" -Q --batch "$@"
