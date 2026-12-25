@@ -5,7 +5,7 @@ EMACS ?= emacs
 LISPM_UI ?= ../lispm-ui
 # Optional kernel checkout for the real worker integration tests and bundled lispm-auth.
 LISPM_KERNEL ?= ../lispm-kernel
-LISPM_AUTH ?= $(LISPM_KERNEL)/runtime/auth
+LISPM_AUTH ?= ../lispm-auth
 # The sources, in lisp/, in strict dependency layer order (Layers 0 -> 4).
 ELS = $(addprefix lisp/, \
       lispm-i18n.el lispm-acp.el lispm-agents-context.el \
