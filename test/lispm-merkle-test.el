@@ -496,7 +496,8 @@
                                                                    (list live-buf))))
                       (should (equal (file-name-as-directory (plist-get wt :root)) origin))
                       (should (= (length groups) 1))
-                      (should (equal (file-name-as-directory (plist-get (car groups) :dir))
+                      (should (equal (file-name-as-directory
+                                      (expand-file-name (plist-get (car groups) :dir)))
                                      origin)))))
               (kill-buffer live-buf))))
       (delete-directory tmp t))))

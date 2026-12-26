@@ -363,6 +363,10 @@ POS into a hidden workspace for parallel edits.  Return the forked agent."
                         (t (with-current-buffer buffer (point-max)))))
          (agent (with-current-buffer buffer
                   (lispm-session-fork-at-point cut-pos isolate))))
+    (when (and (boundp 'lispm-agents-root-cache) (hash-table-p lispm-agents-root-cache))
+      (remhash (directory-file-name (expand-file-name (lispm-agent-root agent)))
+               lispm-agents-root-cache))
+    (lispm--agent-changed agent)
     (when (called-interactively-p 'any)
       (lispm-show agent))
     agent))
