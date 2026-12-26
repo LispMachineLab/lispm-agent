@@ -256,12 +256,25 @@ Return `(EXIT-CODE . OUTPUT)'."
               (push rel excluded)))))))
     (cons (sort included #'string<) (sort excluded #'string<))))
 
-(defun lispm-merkle--walk-non-git (top)
-  "Recursively scan non-git directory TOP and return `(INCLUDED . EXCLUDED)'."
+(defun lispm-merkle--walk-non-git (top &optional extra-paths)
+  "Recursively scan non-git directory TOP and return `(INCLUDED . EXCLUDED)'.
+When EXTRA-PATHS is a hash table of materialized base paths, also inspect
+those paths even when they live under ignored cache directories."
   (let ((runtime-dir (and (file-exists-p lispm-directory)
                           (directory-file-name (file-truename lispm-directory))))
+        (seen (make-hash-table :test #'equal))
         included excluded)
-    (cl-labels ((walk (dir prefix)
+    (cl-labels ((record-file (rel attrs)
+                  (puthash rel t seen)
+                  (let ((ftype (and attrs (file-attribute-type attrs))))
+                    (cond
+                     ((null attrs) nil)
+                     ((stringp ftype) (push rel excluded))
+                     ((<= (or (file-attribute-size attrs) 0)
+                          lispm-merkle-max-file-size)
+                      (push rel included))
+                     (t (push rel excluded)))))
+                (walk (dir prefix)
                   (dolist (entry (directory-files dir nil nil t))
                     (unless (or (member entry '("." ".." ".git"))
                                 (string-prefix-p ".#" entry))
@@ -278,23 +291,40 @@ Return `(EXIT-CODE . OUTPUT)'."
                                            (equal (directory-file-name (file-truename abs))
                                                   runtime-dir)))
                             (walk abs rel)))
-                         ((<= (or (file-attribute-size attrs) 0)
-                              lispm-merkle-max-file-size)
-                          (push rel included))
-                         (t (push rel excluded))))))))
-      (walk top nil))
+                         (t (record-file rel attrs))))))))
+      (walk top nil)
+      (when (hash-table-p extra-paths)
+        (maphash (lambda (rel _v)
+                   (when (and (not (gethash rel seen))
+                              (lispm-merkle--safe-rel-path-p rel))
+                     (let* ((abs (expand-file-name rel top))
+                            (attrs (file-attributes abs 'integer)))
+                       (when (and attrs (not (eq (file-attribute-type attrs) t)))
+                         (record-file rel attrs)))))
+                 extra-paths)))
     (cons (sort included #'string<) (sort excluded #'string<))))
 
-(defun lispm-merkle--collect-files (root)
+(defun lispm-merkle--collect-files (root &optional extra-paths)
   "Scan ROOT and return `(INCLUDED . EXCLUDED)' relative path lists.
 Uses `git ls-files --exclude-standard' in Git repos to honor `.gitignore'
 and avoid hashing secrets or build artifacts; falls back to directory walk
-for non-git directories."
+for non-git directories (preserving EXTRA-PATHS from materialized bases)."
   (let* ((top (file-name-as-directory (expand-file-name root)))
          (git-res (lispm-merkle--git-ls-files top)))
     (if git-res
         (lispm-merkle--classify-paths top (cdr git-res))
-      (lispm-merkle--walk-non-git top))))
+      (lispm-merkle--walk-non-git top extra-paths))))
+
+(defun lispm-merkle-pin-tree (store-dir tree-oid ref)
+  "Pin validated TREE-OID under REF in trusted STORE-DIR; return commit OID."
+  (unless (and (lispm-merkle-oid-p tree-oid) (lispm-merkle-ref-p ref))
+    (error "Invalid Merkle tree OID or ref"))
+  (when-let* ((store (lispm-merkle-ensure-store store-dir))
+              (commit (lispm-merkle--commit-tree store tree-oid "merkle pin")))
+    (pcase-let ((`(,exit . ,out) (lispm-merkle--git store nil nil "update-ref" ref commit)))
+      (unless (eql exit 0)
+        (error "Merkle update-ref %s failed: %s" ref (string-trim out)))
+      commit)))
 
 (defun lispm-merkle--commit-tree (store-dir tree-oid &optional message)
   "Create an unsigned commit object for validated TREE-OID in STORE-DIR."
@@ -352,16 +382,17 @@ for non-git directories."
 
 ;;; Pre: (and (file-directory-p root) (not (file-remote-p root)))
 ;;; Post: Returns a 40-char tree OID in STORE-DIR, or nil if git is unavailable.
-(defun lispm-merkle-snapshot (root &optional store-dir ref)
+(defun lispm-merkle-snapshot (root &optional store-dir ref extra-paths)
   "Snapshot directory ROOT into Merkle CAS STORE-DIR and return the tree OID.
 Reuses a persistent stat-cached index in STORE-DIR so unchanged files are
-not re-hashed.  When REF is non-nil, pin a commit object under REF."
+not re-hashed.  When REF is non-nil, pin a commit object under REF.
+Optional EXTRA-PATHS preserves tracked base paths in non-git forks."
   (when (and (stringp root) (not (file-remote-p root)) (file-directory-p root))
     (when (and ref (not (lispm-merkle-ref-p ref)))
       (error "Invalid Merkle ref: %s" ref))
     (when-let* ((store (lispm-merkle-ensure-store (or store-dir (lispm-merkle-store-directory root)))))
       (let* ((top (file-name-as-directory (expand-file-name root)))
-             (files (car (lispm-merkle--collect-files top)))
+             (files (car (lispm-merkle--collect-files top extra-paths)))
              (index (lispm-merkle--persistent-index store top))
              tree-oid)
         (if (null files)
@@ -371,8 +402,7 @@ not re-hashed.  When REF is non-nil, pin a commit object under REF."
               (when (eql exit 0)
                 (setq tree-oid (string-trim out))))))
         (when (and (lispm-merkle-oid-p tree-oid) ref)
-          (when-let* ((commit (lispm-merkle--commit-tree store tree-oid "merkle snapshot")))
-            (lispm-merkle--git store nil nil "update-ref" ref commit)))
+          (lispm-merkle-pin-tree store tree-oid ref))
         tree-oid))))
 
 ;;;; Asynchronous Turn-End Snapshots
@@ -380,32 +410,39 @@ not re-hashed.  When REF is non-nil, pin a commit object under REF."
 (defconst lispm-merkle--async-script
   "set -e
 GIT_SAFE='-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.symlinks=false -c core.autocrlf=false'
-if [ -d .git ] || [ -f .git ]; then
-  git $GIT_SAFE ls-files -z --cached --others --exclude-standard |
-    xargs -0 sh -c 'for p in \"$@\"; do
-      case \"$p\" in .git|.git/*|*/.git|*/.git/*|*..* ) continue ;; esac
-      if [ -f \"$p\" ] && [ ! -L \"$p\" ]; then
-        sz=$(wc -c < \"$p\" 2>/dev/null || echo 999999999)
-        if [ \"$sz\" -le \"$LISPM_MAX_BYTES\" ]; then printf \"%s\\0\" \"$p\"; fi
-      fi
-    done' sh > \"$LISPM_LIST\"
+if ([ -d .git ] || [ -f .git ]) && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git $GIT_SAFE ls-files -z --cached --others --exclude-standard > \"$LISPM_LIST.raw\" 2>/dev/null; then
+  python3 -c 'import os,sys; lim=int(sys.argv[1]); raw=open(sys.argv[2],\"rb\").read().split(b\"\\0\"); out=[]
+for b in raw:
+  if not b: continue
+  p=b.decode(\"utf-8\",\"surrogateescape\"); segs=p.split(\"/\")
+  if not p or p.startswith(\"/\") or any(s in (\"\",\".\",\"..\",\".git\") for s in segs): continue
+  if not os.path.islink(p) and os.path.isfile(p) and os.path.getsize(p)<=lim: out.append(p)
+sys.stdout.buffer.write((\"\\0\".join(sorted(set(out)))+(\"\\0\" if out else \"\")).encode(\"utf-8\",\"surrogateescape\"))' \"$LISPM_MAX_BYTES\" \"$LISPM_LIST.raw\" > \"$LISPM_LIST\"
+  rm -f \"$LISPM_LIST.raw\"
 else
-  find . \\( -name .git -o -name node_modules -o -name target -o -name .deps -o -name .venv -o -name venv -o -name __pycache__ -o -name .next -o -name dist -o -name build -o -name .cache \\) -prune -o -type f -size -\"$LISPM_LIMIT\"c -print0 |
-    sed -z 's|^\\./||' > \"$LISPM_LIST\" 2>/dev/null ||
+  rm -f \"$LISPM_LIST.raw\"
   python3 -c 'import os,sys; lim=int(sys.argv[1]); ign=set(sys.argv[2].split(\":\")); rt=os.path.realpath(sys.argv[3]) if sys.argv[3] else \"\"; out=[]
 for dp,dns,fns in os.walk(\".\"):
-  dns[:]=[d for d in dns if d not in ign and (not rt or os.path.realpath(os.path.join(dp,d))!=rt)]
+  dns[:]=[d for d in dns if d not in ign and d != \".git\" and (not rt or os.path.realpath(os.path.join(dp,d))!=rt)]
   for f in fns:
     if f == \".git\" or f.startswith(\".#\"): continue
     p=os.path.join(dp,f); rel=p[2:] if p.startswith(\"./\") else p
     if not os.path.islink(p) and os.path.isfile(p) and os.path.getsize(p)<=lim: out.append(rel)
-sys.stdout.buffer.write((\"\\0\".join(sorted(out))+(\"\\0\" if out else \"\")).encode())' \"$LISPM_MAX_BYTES\" \"$LISPM_IGN\" \"$LISPM_RT\" > \"$LISPM_LIST\"
+sys.stdout.buffer.write((\"\\0\".join(sorted(out))+(\"\\0\" if out else \"\")).encode(\"utf-8\",\"surrogateescape\"))' \"$LISPM_MAX_BYTES\" \"$LISPM_IGN\" \"$LISPM_RT\" > \"$LISPM_LIST\"
 fi
 if [ ! -s \"$LISPM_LIST\" ]; then
   echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904
   exit 0
 fi
-git $GIT_SAFE add -u >/dev/null 2>&1 || true
+if [ -f \"$GIT_INDEX_FILE\" ]; then
+  git $GIT_SAFE ls-files -z > \"$LISPM_LIST.idx\" 2>/dev/null || : > \"$LISPM_LIST.idx\"
+  python3 -c 'import sys; want=set(open(sys.argv[1],\"rb\").read().split(b\"\\0\"))-{b\"\"}; cur=open(sys.argv[2],\"rb\").read().split(b\"\\0\"); stale=[c for c in cur if c and c not in want]; sys.stdout.buffer.write(b\"\\0\".join(stale)+(b\"\\0\" if stale else b\"\"))' \"$LISPM_LIST\" \"$LISPM_LIST.idx\" > \"$LISPM_LIST.stale\"
+  rm -f \"$LISPM_LIST.idx\"
+  if [ -s \"$LISPM_LIST.stale\" ]; then
+    git $GIT_SAFE update-index --force-remove -z --stdin < \"$LISPM_LIST.stale\" >/dev/null
+  fi
+  rm -f \"$LISPM_LIST.stale\"
+fi
 git $GIT_SAFE add -f --pathspec-from-file=\"$LISPM_LIST\" --pathspec-file-nul >/dev/null
 tree=$(git $GIT_SAFE write-tree)
 if [ -n \"$LISPM_SAME\" ] && [ \"$tree\" = \"$LISPM_SAME\" ]; then
@@ -484,33 +521,38 @@ POS is an inclusive buffer position inside the desired prefix."
                 (setq last-tree tree))))
           last-tree)))))
 
-(defun lispm-merkle--record-on-current-assistant (buffer min-pos tree-oid)
-  "Record `:TREE: TREE-OID' on the finishing turn's `* Assistant' in BUFFER.
-Only matches an `* Assistant' heading at or after MIN-POS."
-  (when (and (buffer-live-p buffer) (lispm-merkle-oid-p tree-oid))
-    (with-current-buffer buffer
-      (save-excursion
-        (save-restriction
-          (widen)
-          (let ((last-asst (car (last (seq-filter
-                                       (lambda (s)
-                                         (and (eq (plist-get s :kind) 'assistant)
-                                              (>= (plist-get s :start) (or min-pos (point-min)))))
-                                       (lispm-transcript-sections))))))
-            (when last-asst
-              (let ((inhibit-read-only t))
-                (lispm-transcript-set-property (plist-get last-asst :start) "TREE" tree-oid))
-              (when (and (bound-and-true-p lispm-save-sessions)
-                         (buffer-file-name buffer))
-                (let ((inhibit-message t)
-                      (lispm-inhibit-triggers t)
-                      (select-safe-coding-system-function nil)
-                      (coding-system-for-write (or coding-system-for-write 'utf-8-unix)))
-                  (save-buffer))))))))))
+(defun lispm-merkle--record-on-marker (buffer heading-marker tree-oid)
+  "Record `:TREE: TREE-OID' on HEADING-MARKER in BUFFER.
+Avoids saving BUFFER if a live streaming region is currently active."
+  (unwind-protect
+      (when (and (buffer-live-p buffer)
+                 (markerp heading-marker)
+                 (marker-position heading-marker)
+                 (lispm-merkle-oid-p tree-oid))
+        (with-current-buffer buffer
+          (save-excursion
+            (save-restriction
+              (widen)
+              (let ((pos (marker-position heading-marker)))
+                (goto-char pos)
+                (when (looking-at "^\\* Assistant\\b")
+                  (let ((inhibit-read-only t))
+                    (lispm-transcript-set-property pos "TREE" tree-oid))
+                  (when (and (bound-and-true-p lispm-save-sessions)
+                             (buffer-file-name buffer)
+                             (not (text-property-not-all (point-min) (point-max) 'lispm-live nil)))
+                    (let ((inhibit-message t)
+                          (lispm-inhibit-triggers t)
+                          (select-safe-coding-system-function nil)
+                          (coding-system-for-write (or coding-system-for-write 'utf-8-unix)))
+                      (save-buffer)))))))))
+    (when (markerp heading-marker)
+      (set-marker heading-marker nil))))
 
 (defun lispm-merkle-record-turn (agent &optional _reply)
   "Auto-commit a Merkle snapshot of AGENT's root asynchronously at turn end.
-Records `:TREE:' on the finishing turn's `* Assistant' heading."
+Captures a marker on the completed `* Assistant' heading before launching
+Git so concurrent next turns cannot steal the snapshot."
   (when (and lispm-merkle-auto-snapshot
              (lispm-merkle--auto-eligible-p agent)
              (buffer-live-p (lispm-agent-buffer agent)))
@@ -522,31 +564,42 @@ Records `:TREE:' on the finishing turn's `* Assistant' heading."
              (store (if (and raw-store (lispm-merkle-store-path-p raw-store))
                         (expand-file-name raw-store)
                       (lispm-merkle-store-directory root)))
-             (turn-marker (with-current-buffer buf
-                            (and (boundp 'lispm-session-turn-start)
-                                 (consp lispm-session-turn-start)
-                                 (cdr lispm-session-turn-start))))
-             (min-pos (if (and (markerp turn-marker) (marker-position turn-marker))
-                          (marker-position turn-marker)
-                        (point-min)))
-             (prev-tree (lispm-merkle-tree-at buf (with-current-buffer buf (point-max))))
-             (ref (format "refs/merkle/%s/%s"
-                          (lispm-agent-id agent)
-                          (format-time-string "%Y%m%dT%H%M%S.%3N"))))
-        (puthash agent (1+ (or (gethash agent lispm-merkle--busy) 0)) lispm-merkle--busy)
-        (condition-case err
-            (lispm-merkle-snapshot-async
-             root store ref prev-tree
-             (lambda (tree-oid)
-               (let ((rem (max 0 (1- (or (gethash agent lispm-merkle--busy) 1)))))
-                 (if (zerop rem)
-                     (remhash agent lispm-merkle--busy)
-                   (puthash agent rem lispm-merkle--busy)))
-               (when tree-oid
-                 (lispm-merkle--record-on-current-assistant buf min-pos tree-oid))))
-          (error
-           (remhash agent lispm-merkle--busy)
-           (signal (car err) (cdr err))))))))
+             (heading-marker
+              (with-current-buffer buf
+                (save-excursion
+                  (save-restriction
+                    (widen)
+                    (let* ((turn-marker (and (boundp 'lispm-session-turn-start)
+                                             (consp lispm-session-turn-start)
+                                             (cdr lispm-session-turn-start)))
+                           (min-pos (if (and (markerp turn-marker) (marker-position turn-marker))
+                                        (marker-position turn-marker)
+                                      (point-min)))
+                           (last-asst (car (last (seq-filter
+                                                  (lambda (s)
+                                                    (and (eq (plist-get s :kind) 'assistant)
+                                                         (>= (plist-get s :start) min-pos)))
+                                                  (lispm-transcript-sections))))))
+                      (and last-asst (copy-marker (plist-get last-asst :start)))))))))
+        (when heading-marker
+          (let ((prev-tree (lispm-merkle-tree-at buf (with-current-buffer buf (point-max))))
+                (ref (format "refs/merkle/%s/%s"
+                             (lispm-agent-id agent)
+                             (format-time-string "%Y%m%dT%H%M%S.%3N"))))
+            (puthash agent (1+ (or (gethash agent lispm-merkle--busy) 0)) lispm-merkle--busy)
+            (condition-case err
+                (lispm-merkle-snapshot-async
+                 root store ref prev-tree
+                 (lambda (tree-oid)
+                   (let ((rem (max 0 (1- (or (gethash agent lispm-merkle--busy) 1)))))
+                     (if (zerop rem)
+                         (remhash agent lispm-merkle--busy)
+                       (puthash agent rem lispm-merkle--busy)))
+                   (lispm-merkle--record-on-marker buf heading-marker tree-oid)))
+              (error
+               (set-marker heading-marker nil)
+               (remhash agent lispm-merkle--busy)
+               (signal (car err) (cdr err))))))))))
 
 (add-hook 'lispm-turn-end-functions #'lispm-merkle-record-turn)
 
@@ -623,14 +676,17 @@ directories (excluding `.git') from ORIGIN-DIR into TARGET-DIR."
 ;;;; Diff & 3-Way Merge Back
 
 (defun lispm-merkle-diff (store-dir tree-a tree-b)
-  "Return unified diff string between validated TREE-A and TREE-B in STORE-DIR."
+  "Return unified diff string between validated TREE-A and TREE-B in STORE-DIR.
+Signals an error if Git fails (such as a missing object OID)."
   (unless (and (lispm-merkle-store-path-p store-dir)
                (lispm-merkle-oid-p tree-a)
                (lispm-merkle-oid-p tree-b))
     (error "Invalid Merkle diff arguments"))
   (pcase-let ((`(,exit . ,out)
                (lispm-merkle--git store-dir nil nil "diff" tree-a tree-b)))
-    (if (eql exit 0) out "")))
+    (unless (eql exit 0)
+      (error "Merkle diff failed: %s" (string-trim out)))
+    out))
 
 (defun lispm-merkle--tree-paths (store-dir tree-oid)
   "Return hash table mapping relative path -> blob OID for TREE-OID."
@@ -714,10 +770,26 @@ Also rejects unsafe paths and symlink escapes."
               (ignore-errors (revert-buffer t t t)))
           (ignore-errors (kill-buffer buf)))))))
 
+(defun lispm-merkle--rollback-delta (store-dir from-tree target-dir from-paths created-paths)
+  "Restore FROM-PATHS from FROM-TREE and remove CREATED-PATHS in TARGET-DIR."
+  (dolist (rel created-paths)
+    (let ((abs (expand-file-name rel target-dir)))
+      (when (and (file-exists-p abs) (not (file-symlink-p abs)))
+        (ignore-errors (delete-file abs)))))
+  (when from-paths
+    (let ((index (lispm-merkle--temp-index store-dir)))
+      (unwind-protect
+          (when (eql 0 (car (lispm-merkle--git store-dir target-dir index "read-tree" from-tree)))
+            (apply #'lispm-merkle--git store-dir target-dir index
+                   "checkout-index" "-f" "--" from-paths))
+        (when (file-exists-p index)
+          (ignore-errors (delete-file index)))))))
+
 (defun lispm-merkle--apply-tree-delta (store-dir from-tree to-tree target-dir)
   "Apply only the delta from FROM-TREE to TO-TREE onto TARGET-DIR.
-Validates every path against `.git`/symlink escapes and revalidates disk
-state against FROM-TREE in one batch before writing."
+Validates every path against `.git`/symlink escapes, revalidates disk
+state against FROM-TREE in one batch, stages TO-TREE before touching disk,
+and rolls back affected paths if application fails mid-way."
   (pcase-let ((`(,exit . ,out)
                (lispm-merkle--git store-dir nil nil
                                   "diff-tree" "-r" "-z" "--name-status"
@@ -731,27 +803,37 @@ state against FROM-TREE in one batch before writing."
       (if drifted
           (list :status 'conflict :conflicts drifted
                 :message "Origin files changed concurrently during merge")
-        (dolist (rel to-delete)
-          (let ((abs (expand-file-name rel target-dir)))
-            (when (and (file-exists-p abs) (not (file-symlink-p abs)))
-              (delete-file abs))))
-        (when to-write
-          (let ((index (lispm-merkle--temp-index store-dir)))
-            (unwind-protect
-                (progn
+        (let* ((from-table (lispm-merkle--tree-paths store-dir from-tree))
+               (restore-paths (seq-filter (lambda (p) (gethash p from-table)) all-paths))
+               (created-paths (seq-remove (lambda (p) (gethash p from-table)) to-write))
+               (index (and to-write (lispm-merkle--temp-index store-dir))))
+          (unwind-protect
+              (progn
+                (when to-write
                   (pcase-let ((`(,re . ,ro)
                                (lispm-merkle--git store-dir target-dir index "read-tree" to-tree)))
                     (unless (eql re 0)
-                      (error "Merkle read-tree %s failed: %s" to-tree (string-trim ro))))
-                  (pcase-let ((`(,ce . ,co)
-                               (apply #'lispm-merkle--git store-dir target-dir index
-                                      "checkout-index" "-f" "--" to-write)))
-                    (unless (eql ce 0)
-                      (error "Merkle checkout-index failed: %s" (string-trim co)))))
-              (when (file-exists-p index)
-                (ignore-errors (delete-file index))))))
-        (lispm-merkle--refresh-buffers target-dir all-paths)
-        (list :status 'merged :written to-write :deleted to-delete)))))
+                      (error "Merkle read-tree %s failed: %s" to-tree (string-trim ro)))))
+                (condition-case err
+                    (progn
+                      (when to-write
+                        (pcase-let ((`(,ce . ,co)
+                                     (apply #'lispm-merkle--git store-dir target-dir index
+                                            "checkout-index" "-f" "--" to-write)))
+                          (unless (eql ce 0)
+                            (error "Merkle checkout-index failed: %s" (string-trim co)))))
+                      (dolist (rel to-delete)
+                        (let ((abs (expand-file-name rel target-dir)))
+                          (when (and (file-exists-p abs) (not (file-symlink-p abs)))
+                            (delete-file abs)))))
+                  (error
+                   (lispm-merkle--rollback-delta
+                    store-dir from-tree target-dir restore-paths created-paths)
+                   (signal (car err) (cdr err)))))
+            (when (and index (file-exists-p index))
+              (ignore-errors (delete-file index))))
+          (lispm-merkle--refresh-buffers target-dir all-paths)
+          (list :status 'merged :written to-write :deleted to-delete))))))
 
 (defun lispm-merkle--parse-conflicts (output)
   "Extract conflicting file paths from `git merge-tree --write-tree' OUTPUT."
@@ -772,16 +854,15 @@ Returns a plist with `:status' one of `no-changes', `merged', `conflict', or
                (lispm-merkle-oid-p base-tree))
     (error "Invalid Merkle store or base tree OID"))
   (let* ((store (expand-file-name store-dir))
-         (fork-scan (lispm-merkle--collect-files fork-dir))
-         (fork-excluded (cdr fork-scan))
          (base-paths (lispm-merkle--tree-paths store base-tree))
-         (dropped-excluded (seq-filter (lambda (p) (gethash p base-paths)) fork-excluded)))
-    (if dropped-excluded
+         (fork-scan (lispm-merkle--collect-files fork-dir base-paths))
+         (fork-excluded (cdr fork-scan)))
+    (if fork-excluded
         (list :status 'error
-              :excluded dropped-excluded
-              :message (format "Fork files exceed snapshot limits or became symlinks: %s"
-                               (string-join dropped-excluded ", ")))
-      (let* ((fork-tree (lispm-merkle-snapshot fork-dir store))
+              :excluded fork-excluded
+              :message (format "Fork contains unmerged oversized files or symlinks: %s"
+                               (string-join fork-excluded ", ")))
+      (let* ((fork-tree (lispm-merkle-snapshot fork-dir store nil base-paths))
              (current-tree (lispm-merkle-snapshot origin-dir store)))
         (cond
          ((or (null fork-tree) (null current-tree))

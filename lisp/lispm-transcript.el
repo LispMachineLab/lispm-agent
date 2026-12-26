@@ -564,10 +564,16 @@ IMAGES are files the result holds besides TEXT."
 
 (defun lispm-transcript--parts (beg end)
   "The parts of an assistant section whose body is between BEG and END.
+Skips any leading `:PROPERTIES:' drawer (such as `:TREE:').
 See `lispm-transcript-parts'."
-  (let* ((children (lispm-transcript--sections 2 beg end))
+  (let* ((body-beg (if (save-excursion
+                         (goto-char beg)
+                         (looking-at "[ \t]*:PROPERTIES:[ \t]*$"))
+                       (lispm-transcript--after-drawer beg end)
+                     beg))
+         (children (lispm-transcript--sections 2 body-beg end))
          (lead (string-trim (buffer-substring-no-properties
-                             beg (if children (caar children) end))))
+                             body-beg (if children (caar children) end))))
          parts)
     (unless (string-empty-p lead)
       (push (list :kind 'text :text (org-unescape-code-in-string lead)) parts))
@@ -737,8 +743,15 @@ first top-level heading, include the first top-level section (typically
   (save-excursion
     (save-restriction
       (widen)
-      (let ((stable-end (or (text-property-any (point-min) (point-max) 'lispm-live t)
-                            (point-max))))
+      (let* ((live-pos (text-property-not-all (point-min) (point-max) 'lispm-live nil))
+             (stable-end
+              (if live-pos
+                  (save-excursion
+                    (goto-char live-pos)
+                    (if (re-search-backward "^\\* " nil t)
+                        (point)
+                      live-pos))
+                (point-max))))
         (when-let* ((sections (lispm-transcript-sections (point-min) stable-end)))
           (let* ((target (min (or pos (point)) stable-end))
                  (first (car sections))

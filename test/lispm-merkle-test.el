@@ -141,7 +141,9 @@
                            "fork-c\n"))
             (should (equal (lispm-merkle-test--read (expand-file-name "new.txt" project))
                            "brand-new\n"))
-            (should-not (file-exists-p fork-root))))))))
+            (should-not (file-exists-p fork-root))
+            ;; Second merge is rejected after isolation metadata is cleared.
+            (should-error (lispm-fork-merge fork) :type 'user-error)))))))
 
 (ert-deftest lispm-merkle-test-3way-merge-conflict ()
   "Conflicting edits report conflict without modifying origin or deleting fork workspace."
@@ -222,12 +224,23 @@
                (fork-root (lispm-agent-root fork)))
           (should (equal (lispm-merkle-test--read (expand-file-name "f.txt" fork-root))
                          "v1\n")))
-        ;; Transient `lispm-live' text is excluded from `lispm-transcript-prefix-at'.
+        ;; Transient `lispm-live' text (real 'text value under unmarked * Assistant) is excluded.
         (with-temp-buffer
-          (insert "* System\nS\n* User\nU\n"
-                  (propertize "* Assistant\npartial stream" 'lispm-live t))
+          (insert "* System\nS\n* User\nU\n* Assistant\n"
+                  (propertize "partial stream" 'lispm-live 'text))
           (let ((prefix (lispm-transcript-prefix-at (point-max))))
-            (should-not (string-match-p "partial stream" (plist-get prefix :text)))))
+            (should-not (string-match-p "partial stream" (plist-get prefix :text)))
+            (should-not (string-match-p "\\* Assistant" (plist-get prefix :text)))))
+        ;; Leading `:PROPERTIES:' drawer under `* Assistant' is NOT parsed as assistant text.
+        (with-temp-buffer
+          (org-mode)
+          (insert "* System\nS\n* User\nHi\n* Assistant\n:PROPERTIES:\n:TREE: "
+                  lispm-merkle-empty-tree "\n:END:\n** Reply\nHello.\n")
+          (let* ((parsed (lispm-transcript-parse))
+                 (asst (nth 1 (plist-get parsed :messages)))
+                 (blocks (alist-get 'content asst)))
+            (should (= (length blocks) 1))
+            (should (equal (alist-get 'text (aref blocks 0)) "Hello."))))
         ;; Home directory and system agents are ineligible for auto-snapshots.
         (let ((home-agent (lispm-make-agent 'assistant (expand-file-name "~"))))
           (should-not (lispm-merkle--auto-eligible-p home-agent)))))))
@@ -289,6 +302,39 @@
       (goto-char end)
       (should (looking-at "\\* User")))))
 
+(ert-deftest lispm-merkle-test-tracked-dist-and-editable-tail ()
+  "Tracked files under ignored dirs survive merge; isolated forks end with `* User'."
+  (lispm-test-env
+    (let* ((lispm-merkle-auto-snapshot t)
+           (lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+           (repo (file-name-as-directory (expand-file-name "repo" tmp)))
+           (process-environment (lispm-git-environment))
+           (default-directory repo))
+      (make-directory repo t)
+      (should (zerop (call-process "git" nil nil nil "init" "-q" repo)))
+      (lispm-merkle-test--write (expand-file-name "dist/index.js" repo) "tracked-dist\n")
+      (lispm-merkle-test--write (expand-file-name "app.txt" repo) "v1\n")
+      (let ((orig (lispm-start nil repo)))
+        (setq lispm-test--scripts
+              `((assistant@repo ,(lispm-test--msg "end_turn" (lispm-test--text "Done.")))))
+        (lispm-tell orig "Init")
+        (lispm-merkle-test--wait-idle orig)
+        (let* ((fork (with-current-buffer (lispm-agent-buffer orig)
+                       (goto-char (point-max))
+                       (lispm-fork-at-point nil t)))
+               (fork-root (lispm-agent-root fork)))
+          ;; Fork buffer ends with an editable `* User` heading after `* From LispM`.
+          (with-current-buffer (lispm-agent-buffer fork)
+            (should (lispm-session-input-heading-p)))
+          (lispm-merkle-test--write (expand-file-name "app.txt" fork-root) "v2\n")
+          (let ((res (lispm-fork-merge fork)))
+            (should (eq (plist-get res :status) 'merged))
+            ;; Tracked `dist/index.js` was NOT deleted on merge!
+            (should (equal (lispm-merkle-test--read (expand-file-name "dist/index.js" repo))
+                           "tracked-dist\n"))
+            (should (equal (lispm-merkle-test--read (expand-file-name "app.txt" repo))
+                           "v2\n"))))))))
+
 (ert-deftest lispm-test-fork-at-point-middle-turn ()
   "Forking at an earlier turn copies the verbatim prefix into a parallel session."
   (lispm-test-env
@@ -314,11 +360,11 @@
         (should-not (eq (lispm-agent-name fork) (lispm-agent-name orig)))
         (should (eq (lispm-agent-role fork) (lispm-agent-role orig)))
         (should (equal (lispm-agent-root fork) (lispm-agent-root orig)))
-        (should (equal (lispm-agent-parent fork) (lispm-agent-id orig)))
+        (should-not (lispm-agent-parent fork))
         (with-current-buffer (lispm-agent-buffer fork)
           (let ((kw (lispm-transcript-keywords))
                 (text (buffer-string)))
-            (should (equal (cdr (assoc "parent" kw)) (lispm-agent-id orig)))
+            (should (equal (cdr (assoc "forked_from_id" kw)) (lispm-agent-id orig)))
             (should (equal (cdr (assoc "forked_from" kw)) (format "[[file:%s]]" orig-file)))
             (should (string-match-p "First question" text))
             (should (string-match-p "First answer\\." text))

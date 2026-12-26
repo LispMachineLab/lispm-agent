@@ -443,6 +443,15 @@ no ceiling at all."
           (while (looking-at "#\\+") (forward-line 1))
           (insert line "\n"))))))
 
+(defun lispm--delete-keyword (name)
+  "Remove the #+lispm_NAME keyword line from the current session buffer."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (when (re-search-forward (format "^#\\+lispm_%s:.*\n" (regexp-quote name)) 4000 t)
+        (replace-match "" t t)))))
+
 (defun lispm-set-ceiling (agent ceiling)
   "Bound what AGENT may do by CEILING, a policy, for the rest of its life.
 AGENT's session records it (#+lispm_ceiling:), so that the session
@@ -797,6 +806,7 @@ hidden workspace and record `#+lispm_merkle_*' keywords in the header."
                            (expand-file-name (or (cdr (assoc "merkle_origin" keywords)) root))))
              (dir (lispm--sessions-directory origin-root))
              (source-id (cdr (assoc "id" keywords)))
+             (source-parent (cdr (assoc "parent" keywords)))
              (source-file (buffer-file-name source-buffer))
              (source-title (cdr (assoc "title" keywords)))
              (ceiling (cdr (assoc "ceiling" keywords)))
@@ -825,13 +835,15 @@ hidden workspace and record `#+lispm_merkle_*' keywords in the header."
                   (if (and raw-store (lispm-merkle-store-path-p raw-store))
                       (expand-file-name raw-store)
                     (lispm-merkle-store-directory origin-root))))
+          (setq merkle-base-ref (format "refs/merkle/forks/%s" new-id))
           (let* ((inclusive-end (max (plist-get prefix :start)
                                      (1- (plist-get prefix :end))))
                  (hist-tree (lispm-merkle-tree-at source-buffer inclusive-end)))
             (if hist-tree
-                (setq merkle-base hist-tree)
-              (setq merkle-base-ref (format "refs/merkle/forks/%s" new-id)
-                    merkle-base (lispm-merkle-snapshot root merkle-store merkle-base-ref))))
+                (progn
+                  (setq merkle-base hist-tree)
+                  (lispm-merkle-pin-tree merkle-store merkle-base merkle-base-ref))
+              (setq merkle-base (lispm-merkle-snapshot root merkle-store merkle-base-ref))))
           (unless merkle-base
             (user-error "Cannot create Merkle snapshot for isolated fork"))
           (setq fork-root (lispm-merkle-materialize
@@ -845,7 +857,12 @@ hidden workspace and record `#+lispm_merkle_*' keywords in the header."
                                  "Operate on files under %s instead of %s.")
                          (abbreviate-file-name fork-root)
                          (abbreviate-file-name fork-root)
-                         (abbreviate-file-name origin-root)))))
+                         (abbreviate-file-name origin-root))))
+          ;; Keep an editable `* User` heading after the isolation notice.
+          (when (string-match "\\* User[ \t]*\n?[ \t\n]*\\'" body)
+            (setq body (substring body 0 (match-beginning 0))
+                  sep (if (or (string-empty-p body) (string-suffix-p "\n" body)) "" "\n")))
+          (setq tail (lispm-transcript-heading 'user)))
         (while (file-exists-p file)
           (setq file (expand-file-name (format "%s-%d.org" new-id (cl-incf n)) dir)))
         (write-region
@@ -855,7 +872,8 @@ hidden workspace and record `#+lispm_merkle_*' keywords in the header."
                     ("id" . ,new-id)
                     ("role" . ,role-name)
                     ("root" . ,(abbreviate-file-name fork-root))
-                    ,@(and source-id `(("parent" . ,source-id)))
+                    ,@(and source-parent `(("parent" . ,source-parent)))
+                    ,@(and source-id `(("forked_from_id" . ,source-id)))
                     ,@(and source-file `(("forked_from" . ,(format "[[file:%s]]" source-file))))
                     ,@(and system-kw `(("system" . ,system-kw)))
                     ,@(and character-kw `(("character" . ,character-kw)))
@@ -917,6 +935,11 @@ to origin unless KEEP-WORKSPACE is non-nil."
          (origin (plist-get info :origin))
          (store (plist-get info :store))
          (dirty (seq-filter #'buffer-modified-p (lispm-workspace-buffers fork-root))))
+    (unless (and (file-directory-p fork-root)
+                 (file-directory-p (lispm-merkle-forks-root))
+                 (file-in-directory-p (file-truename fork-root)
+                                      (file-truename (lispm-merkle-forks-root))))
+      (user-error "Fork %s is not rooted in an active Merkle workspace" (lispm-agent-name agent)))
     (when dirty
       (user-error "Unsaved buffers in fork workspace: %s"
                   (mapconcat #'buffer-name dirty ", ")))
@@ -933,7 +956,9 @@ to origin unless KEEP-WORKSPACE is non-nil."
         (when (buffer-live-p (lispm-agent-buffer agent))
           (with-current-buffer (lispm-agent-buffer agent)
             (setq default-directory origin)
-            (lispm--set-keyword "root" (abbreviate-file-name origin))))
+            (lispm--set-keyword "root" (abbreviate-file-name origin))
+            (dolist (kw '("merkle_base" "merkle_origin" "merkle_store" "merkle_base_ref"))
+              (lispm--delete-keyword kw))))
         (lispm-save-session agent)
         (lispm-merkle-gc store))
       res)))
