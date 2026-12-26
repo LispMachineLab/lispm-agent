@@ -413,6 +413,47 @@ workspace directory after a clean merge.  Return the merge result plist."
 
 (keymap-set lispm-session-mode-map "C-c C-x f" #'lispm-fork-at-point)
 
+;;;; Native Org Link Types
+
+(defun lispm--org-follow-buffer (name &optional _arg)
+  "Follow a `buffer:' Org link by displaying buffer NAME."
+  (let ((buf (get-buffer name)))
+    (if (buffer-live-p buf)
+        (pop-to-buffer buf)
+      (user-error "Buffer %s is not open" name))))
+
+(defun lispm--org-follow-agent (name &optional _arg)
+  "Follow an `agent:' Org link by showing live agent NAME."
+  (let ((agent (lispm-get-agent (intern name) t)))
+    (if agent
+        (lispm-show agent)
+      (user-error "Agent %s is not running" name))))
+
+(defun lispm--org-follow-merkle (oid &optional _arg)
+  "Follow a `merkle:' Org link by diffing OID against the session's root."
+  (unless (lispm-merkle-oid-p oid)
+    (user-error "Invalid Merkle tree OID: %s" oid))
+  (let* ((agent (lispm-buffer-agent))
+         (root (lispm-agent-root agent))
+         (store (lispm-merkle-store-directory root))
+         (cur (lispm-merkle-snapshot root store))
+         (diff (if cur (lispm-merkle-diff store oid cur) "")))
+    (if (string-empty-p diff)
+        (message "LispM: working tree matches %s" (substring oid 0 8))
+      (let ((buf (get-buffer-create (format "*LispM merkle diff: %s*" (substring oid 0 8)))))
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert diff)
+            (diff-mode)
+            (goto-char (point-min))))
+        (pop-to-buffer buf)))))
+
+(with-eval-after-load 'ol
+  (org-link-set-parameters "buffer" :follow #'lispm--org-follow-buffer)
+  (org-link-set-parameters "agent" :follow #'lispm--org-follow-agent)
+  (org-link-set-parameters "merkle" :follow #'lispm--org-follow-merkle))
+
 (defun lispm-new-session ()
   "Start a fresh session like the current one: same role, same project.
 A standing agent starts a new conversation; otherwise a new agent starts."

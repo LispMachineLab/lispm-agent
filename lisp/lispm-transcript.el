@@ -370,40 +370,57 @@ Return an alist (TOOL-ID . MARKER) locating each tool-call heading."
 
 (defun lispm-transcript-set-property (pos name value)
   "Set the property NAME of the heading at POS to VALUE; nil removes it.
-The property goes in the drawer right under the heading, if it has one."
+Delegates to `org-entry-put' / `org-entry-delete' in `org-mode' buffers
+(creating a `:PROPERTIES:' drawer when absent), with a plain-buffer
+fallback for non-org buffers."
   (save-excursion
     (goto-char pos)
-    (forward-line 1)
-    (when (looking-at "[ \t]*:PROPERTIES:[ \t]*$")
-      (let ((end (save-excursion
-                   (and (re-search-forward "^[ \t]*:END:[ \t]*$" nil t)
-                        (copy-marker (match-beginning 0))))))
-        (when end
-          (if (re-search-forward (format "^[ \t]*:%s:.*\n" (regexp-quote name)) end t)
-              (replace-match (if value (format ":%s: %s\n" name value) "") t t)
-            (when value
-              (goto-char end)
-              (insert (format ":%s: %s\n" name value))))
-          (set-marker end nil))))))
+    (if (derived-mode-p 'org-mode)
+        (if value
+            (org-entry-put pos name (format "%s" value))
+          (org-entry-delete pos name))
+      (forward-line 1)
+      (when (looking-at "[ \t]*:PROPERTIES:[ \t]*$")
+        (let ((end (save-excursion
+                     (and (re-search-forward "^[ \t]*:END:[ \t]*$" nil t)
+                          (copy-marker (match-beginning 0))))))
+          (when end
+            (if (re-search-forward (format "^[ \t]*:%s:.*\n" (regexp-quote name)) end t)
+                (replace-match (if value (format ":%s: %s\n" name value) "") t t)
+              (when value
+                (goto-char end)
+                (insert (format ":%s: %s\n" name value))))
+            (set-marker end nil)))))))
 
 (defun lispm-transcript-tag (pos tag)
-  "Add TAG to the heading at POS, unless it has it."
-  (let ((tags (plist-get (lispm-transcript--heading pos) :tags)))
-    (unless (member tag tags)
-      (save-excursion
-        (goto-char pos)
-        (end-of-line)
-        (skip-chars-backward " \t")
-        (insert (if tags (concat tag ":") (concat " :" tag ":")))))))
-
-(defun lispm-transcript-subtree-end (pos level)
-  "End of the LEVEL subtree whose heading starts at POS."
+  "Add TAG to the heading at POS, unless it has it.
+Delegates to `org-set-tags' in `org-mode' buffers."
   (save-excursion
     (goto-char pos)
-    (forward-line 1)
-    (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t)
-        (match-beginning 0)
-      (point-max))))
+    (if (derived-mode-p 'org-mode)
+        (let ((tags (org-get-tags nil t)))
+          (unless (member tag tags)
+            (let ((org-tags-column 0))
+              (org-set-tags (append tags (list tag))))))
+      (let ((tags (plist-get (lispm-transcript--heading pos) :tags)))
+        (unless (member tag tags)
+          (end-of-line)
+          (skip-chars-backward " \t")
+          (insert (if tags (concat tag ":") (concat " :" tag ":"))))))))
+
+(defun lispm-transcript-subtree-end (pos level)
+  "End of the LEVEL subtree whose heading starts at POS.
+Delegates to `org-end-of-subtree' in `org-mode' buffers."
+  (save-excursion
+    (goto-char pos)
+    (if (derived-mode-p 'org-mode)
+        (progn
+          (org-end-of-subtree t t)
+          (point))
+      (forward-line 1)
+      (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t)
+          (match-beginning 0)
+        (point-max)))))
 
 ;;;; Parsing
 

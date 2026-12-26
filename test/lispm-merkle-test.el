@@ -271,5 +271,23 @@
             (should (eq (plist-get res :status) 'error))
             (should (equal (lispm-merkle-test--read escape) "untouched\n"))))))))
 
+(ert-deftest lispm-merkle-test-org-mode-delegation ()
+  "Property writes, tags, subtree ends, and Org links delegate to native `org-mode'."
+  (require 'ol)
+  (should (eq (org-link-get-parameter "buffer" :follow) #'lispm--org-follow-buffer))
+  (should (eq (org-link-get-parameter "agent" :follow) #'lispm--org-follow-agent))
+  (should (eq (org-link-get-parameter "merkle" :follow) #'lispm--org-follow-merkle))
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Assistant\n** Reply\nHello\n* User\nNext\n")
+    (lispm-transcript-set-property (point-min) "TREE" lispm-merkle-empty-tree)
+    (should (equal (org-entry-get (point-min) "TREE") lispm-merkle-empty-tree))
+    (should (equal (lispm-merkle-tree-at (current-buffer) (point-min)) lispm-merkle-empty-tree))
+    (lispm-transcript-tag (point-min) "ignore")
+    (should (member "ignore" (org-get-tags (point-min) t)))
+    (let ((end (lispm-transcript-subtree-end (point-min) 1)))
+      (goto-char end)
+      (should (looking-at "\\* User")))))
+
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here

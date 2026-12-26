@@ -470,13 +470,16 @@ POS is an inclusive buffer position inside the desired prefix."
       (save-restriction
         (widen)
         (let* ((target (or pos (point)))
+               (org-p (derived-mode-p 'org-mode))
                (sections (lispm-transcript-sections))
                (last-tree nil))
           (dolist (s sections)
             (when (<= (plist-get s :start) target)
-              (when-let* ((tree (cdr (assoc "TREE" (lispm-transcript-properties
-                                                    (plist-get s :body)
-                                                    (plist-get s :end)))))
+              (when-let* ((tree (if org-p
+                                    (org-entry-get (plist-get s :start) "TREE")
+                                  (cdr (assoc "TREE" (lispm-transcript-properties
+                                                      (plist-get s :body)
+                                                      (plist-get s :end))))))
                           ((lispm-merkle-oid-p tree)))
                 (setq last-tree tree))))
           last-tree)))))
@@ -495,13 +498,8 @@ Only matches an `* Assistant' heading at or after MIN-POS."
                                               (>= (plist-get s :start) (or min-pos (point-min)))))
                                        (lispm-transcript-sections))))))
             (when last-asst
-              (let ((inhibit-read-only t)
-                    (pos (plist-get last-asst :start)))
-                (goto-char pos)
-                (forward-line 1)
-                (if (looking-at "[ \t]*:PROPERTIES:[ \t]*$")
-                    (lispm-transcript-set-property pos "TREE" tree-oid)
-                  (insert ":PROPERTIES:\n:TREE: " tree-oid "\n:END:\n")))
+              (let ((inhibit-read-only t))
+                (lispm-transcript-set-property (plist-get last-asst :start) "TREE" tree-oid))
               (when (and (bound-and-true-p lispm-save-sessions)
                          (buffer-file-name buffer))
                 (let ((inhibit-message t)
