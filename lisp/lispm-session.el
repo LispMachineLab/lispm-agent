@@ -522,6 +522,77 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
                             (lispm-agent-name agent)))
       t)))
 
+(defvar-local lispm-session--merkle-overlays nil
+  "Inline Merkle `:TREE:' badge overlays on `* Assistant' headings.")
+
+(defvar-local lispm-session--folded-once nil
+  "Non-nil after initial clean folding has run in this Org transcript.")
+
+(defun lispm-session--clear-merkle-badges ()
+  "Remove all inline Merkle `:TREE:' badge overlays in the current buffer."
+  (mapc #'delete-overlay lispm-session--merkle-overlays)
+  (setq lispm-session--merkle-overlays nil))
+
+(defun lispm-session--refresh-merkle-badges ()
+  "Render inline `◈ <oid>' badges on `* Assistant' headings with `:TREE:'."
+  (when (and (bound-and-true-p lispm-session-mode) (derived-mode-p 'org-mode))
+    (lispm-session--clear-merkle-badges)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (dolist (sec (lispm-transcript-sections))
+          (when (eq (plist-get sec :kind) 'assistant)
+            (let* ((start (plist-get sec :start))
+                   (tree (org-entry-get start "TREE")))
+              (when (and (stringp tree) (>= (length tree) 8))
+                (goto-char start)
+                (let* ((eol (line-end-position))
+                       (ov (make-overlay eol eol nil t nil))
+                       (short (substring tree 0 8)))
+                  (overlay-put ov 'lispm-merkle-badge t)
+                  (overlay-put ov 'after-string
+                               (propertize (format "  ◈ %s" short)
+                                           'face '(:inherit font-lock-type-face :weight semi-bold)
+                                           'help-echo (format "Merkle tree %s (C-u C-c C-x f to fork isolated)" tree)))
+                  (push ov lispm-session--merkle-overlays))))))))))
+
+(defun lispm-session--configure-org-display ()
+  "Apply clean, readable Org-mode presentation settings for transcripts."
+  (when (derived-mode-p 'org-mode)
+    (setq-local org-hide-emphasis-markers t
+                org-hide-leading-stars t
+                org-pretty-entities t
+                org-ellipsis " ▾"
+                org-src-fontify-natively t
+                org-fontify-quote-and-verse-blocks t
+                line-spacing 0.15)
+    (visual-line-mode 1)
+    (when (bound-and-true-p display-line-numbers-mode)
+      (display-line-numbers-mode -1))
+    (unless noninteractive
+      (when (require 'org-indent nil t)
+        (org-indent-mode 1))
+      (when (fboundp 'font-lock-ensure)
+        (font-lock-flush)))
+    (lispm-session--refresh-merkle-badges)))
+
+(defun lispm-session-refresh-display ()
+  "Refresh inline Merkle badges and apply clean initial folding on Transcript view."
+  (when (and (bound-and-true-p lispm-session-mode) (derived-mode-p 'org-mode))
+    (lispm-session--refresh-merkle-badges)
+    (when (and (not noninteractive) (not lispm-session--folded-once))
+      (setq lispm-session--folded-once t)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (dolist (sec (lispm-transcript-sections))
+            (when (eq (plist-get sec :kind) 'system)
+              (goto-char (plist-get sec :start))
+              (ignore-errors (org-fold-hide-subtree)))))))))
+
+(defconst lispm-session-default-header-line '(:eval (lispm--header-line))
+  "Default `header-line-format' installed by `lispm-session-mode'.")
+
 (define-minor-mode lispm-session-mode
   "Minor mode of agent session transcripts.
 Write under the last \"* User\" heading and press \\[lispm-send].
@@ -537,8 +608,10 @@ Tool calls awaiting approval are WAITING headings: review them with
         (add-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query nil t)
         (add-hook 'kill-buffer-hook #'lispm--session-killed nil t)
         (add-hook 'after-change-functions #'lispm--update-placeholder nil t)
+        (add-hook 'after-save-hook #'lispm-session--refresh-merkle-badges nil t)
         (lispm--update-placeholder)
-        (setq-local header-line-format '(:eval (lispm--header-line)))
+        (lispm-session--configure-org-display)
+        (setq-local header-line-format lispm-session-default-header-line)
         (let ((agent lispm-session-agent))
           (when agent
             ;; The session lives in the project: commands run from it, and
@@ -552,6 +625,8 @@ Tool calls awaiting approval are WAITING headings: review them with
     (remove-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query t)
     (remove-hook 'kill-buffer-hook #'lispm--session-killed t)
     (remove-hook 'after-change-functions #'lispm--update-placeholder t)
+    (remove-hook 'after-save-hook #'lispm-session--refresh-merkle-badges t)
+    (lispm-session--clear-merkle-badges)
     (when (overlayp lispm--placeholder) (delete-overlay lispm--placeholder))
     (kill-local-variable 'header-line-format)))
 

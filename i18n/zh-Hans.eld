@@ -831,4 +831,6 @@
   ("Permissions: %s: %s" . "权限：%s：%s")
   ("Permissions: %s (auto-approve-all: %s, sandbox: %s)" . "权限：%s（全部自动批准：%s，沙盒：%s）")
   ("on" . "开")
+  ("No Org transcript for this session" . "当前会话没有 Org 记录")
+  ("View Org transcript (C-c C-x f to fork at point)" . "查看 Org 记录（光标处按 C-c C-x f 分叉）")
   ("off" . "关")))

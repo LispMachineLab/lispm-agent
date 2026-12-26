@@ -721,13 +721,21 @@ ARGUMENT edit edits the rules of the level Custom instead."
   (funcall lispm-open-dashboard-function))
 
 (defun lispm-chat-transcript (agent &optional _argument)
-  "Show the org transcript of AGENT's conversation."
+  "Show the org transcript of AGENT's conversation.
+When called from a chat buffer with header tabs active, switch in-place
+so Transcript behaves as a peer tab alongside Conversation and Office."
   (interactive (list lispm-chat-agent))
   (let ((buffer (lispm-session-buffer agent)))
     (with-current-buffer buffer
       (when buffer-file-name
-        (rename-buffer (file-name-nondirectory buffer-file-name) t)))
-    (pop-to-buffer buffer)))
+        (rename-buffer (file-name-nondirectory buffer-file-name) t))
+      (when (fboundp 'lispm-session-refresh-display)
+        (lispm-session-refresh-display)))
+    (if (and (derived-mode-p 'lispm-chat-mode)
+             (bound-and-true-p lispm-office-enabled)
+             (bound-and-true-p lispm-office-show-tabs))
+        (switch-to-buffer buffer)
+      (pop-to-buffer buffer))))
 
 (defun lispm-chat-review ()
   "Show the call awaiting approval in the org transcript, and decide."

@@ -831,4 +831,6 @@
   ("Permissions: %s: %s" . "Berechtigungen: %s: %s")
   ("Permissions: %s (auto-approve-all: %s, sandbox: %s)" . "Berechtigungen: %s (Alle automatisch erlauben: %s, Sandbox: %s)")
   ("on" . "ein")
+  ("No Org transcript for this session" . "Kein Org-Protokoll für diese Sitzung")
+  ("View Org transcript (C-c C-x f to fork at point)" . "Org-Protokoll anzeigen (C-c C-x f zum Verzweigen am Punkt)")
   ("off" . "aus")))

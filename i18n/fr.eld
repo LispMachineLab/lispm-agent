@@ -831,4 +831,6 @@
   ("Permissions: %s: %s" . "Permissions : %s : %s")
   ("Permissions: %s (auto-approve-all: %s, sandbox: %s)" . "Permissions : %s (tout approuver automatiquement : %s, bac à sable : %s)")
   ("on" . "activé")
+  ("No Org transcript for this session" . "Aucune transcription Org pour cette session")
+  ("View Org transcript (C-c C-x f to fork at point)" . "Afficher la transcription Org (C-c C-x f pour bifurquer au point)")
   ("off" . "désactivé")))

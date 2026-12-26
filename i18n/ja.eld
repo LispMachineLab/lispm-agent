@@ -831,4 +831,6 @@
   ("Permissions: %s: %s" . "権限：%s：%s")
   ("Permissions: %s (auto-approve-all: %s, sandbox: %s)" . "権限：%s（すべて自動承認：%s、サンドボックス：%s）")
   ("on" . "オン")
+  ("No Org transcript for this session" . "このセッションには Org トランスクリプトがありません")
+  ("View Org transcript (C-c C-x f to fork at point)" . "Org トランスクリプトを表示（ポイント位置で分岐: C-c C-x f）")
   ("off" . "オフ")))

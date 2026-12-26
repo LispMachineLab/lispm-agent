@@ -502,5 +502,35 @@
               (kill-buffer live-buf))))
       (delete-directory tmp t))))
 
+(ert-deftest lispm-merkle-test-transcript-tab-and-org-display ()
+  "Conversation | Transcript | Office tabs switch in-place and show Org Merkle badges."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (lispm-office-enabled t)
+           (lispm-office-show-tabs t)
+           (orig (lispm-start))
+           (chat (lispm-chat orig))
+           (sbuf (lispm-agent-buffer orig)))
+      ;; Chat buffer shows Conversation | Transcript | Office tabs.
+      (with-current-buffer chat
+        (let ((row (lispm-office--header-line)))
+          (should (text-property-any 0 (length row) 'lispm-office-tab 'conversation row))
+          (should (text-property-any 0 (length row) 'lispm-office-tab 'transcript row))
+          (should (text-property-any 0 (length row) 'lispm-office-tab 'office row))))
+      ;; Transcript buffer has Org display polish + Merkle badge + 3-tab header.
+      (with-current-buffer sbuf
+        (should org-hide-emphasis-markers)
+        (should org-hide-leading-stars)
+        (should (equal org-ellipsis " ▾"))
+        (let ((row (lispm-office--header-line)))
+          (should (text-property-any 0 (length row) 'lispm-office-tab 'transcript row)))
+        (goto-char (point-max))
+        (insert "\n* Assistant\n:PROPERTIES:\n:TREE: 113970c5fdb604d34de905c5e90638854812f3b2\n:END:\n** Reply\nDone.\n")
+        (lispm-session-refresh-display)
+        (should (seq-some (lambda (ov)
+                            (and (overlay-get ov 'lispm-merkle-badge)
+                                 (string-match-p "113970c5" (overlay-get ov 'after-string))))
+                          (overlays-in (point-min) (point-max))))))))
+
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here
