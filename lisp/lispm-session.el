@@ -854,10 +854,11 @@ hidden workspace and record `#+lispm_merkle_*' keywords in the header."
                 (lispm-transcript-section
                  (lispm-transcript-title 'from-lispm)
                  (format (concat "This session was forked into an isolated workspace at %s. "
-                                 "Operate on files under %s instead of %s.")
-                         (abbreviate-file-name fork-root)
-                         (abbreviate-file-name fork-root)
-                         (abbreviate-file-name origin-root))))
+                                 "Relative paths resolve inside this workspace; operate on files "
+                                 "under %s instead of %s.")
+                         (expand-file-name fork-root)
+                         (expand-file-name fork-root)
+                         (expand-file-name origin-root))))
           ;; Keep an editable `* User` heading after the isolation notice.
           (when (string-match "\\* User[ \t]*\n?[ \t\n]*\\'" body)
             (setq body (substring body 0 (match-beginning 0))

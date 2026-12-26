@@ -460,22 +460,45 @@
             (should-not (string-match-p "Second chat reply\\." text))))))))
 
 (ert-deftest lispm-merkle-test-fork-session-groups-under-origin ()
-  "Isolated Merkle forks report their origin project as :cwd in session lists."
+  "Isolated Merkle forks group under their origin project in session lists and live buffers."
   (let* ((tmp (make-temp-file "lispm-merkle-origin-" t))
+         (lispm-directory (file-name-as-directory (expand-file-name "lispm" tmp)))
          (origin (file-name-as-directory (expand-file-name "app" tmp)))
-         (ws (file-name-as-directory (expand-file-name "forks/f1" tmp)))
+         (fork-id "20261226-000001-abcd")
+         (ws (file-name-as-directory (lispm-merkle-workspace-path fork-id)))
          (file (expand-file-name "fork.org" tmp)))
     (unwind-protect
         (progn
           (make-directory origin t)
           (make-directory ws t)
           (with-temp-file file
-            (insert (format "#+lispm_id: 20261226-000001-abcd\n#+lispm_root: %s\n#+lispm_merkle_origin: %s\n#+lispm_title: app (fork)\n* User\nhi\n"
-                            ws origin)))
+            (insert (format "#+lispm_id: %s\n#+lispm_root: %s\n#+lispm_merkle_origin: %s\n#+lispm_title: app (fork)\n* User\nhi\n"
+                            fork-id ws origin)))
           (let* ((desc (lispm-session-description file))
-                 (asess (lispm--agent-session desc)))
-            (should (equal (file-name-as-directory (plist-get desc :origin)) origin))
-            (should (equal (file-name-as-directory (plist-get asess :cwd)) origin))))
+                 (asess (lispm--agent-session desc))
+                 (orig-sess (list :agent 'lispm :id "20261226-000000-0000"
+                                  :cwd origin :title "app (main)"
+                                  :started 1.0 :time 1.0 :file file))
+                 (live-buf (generate-new-buffer " *test-fork-live*")))
+            (unwind-protect
+                (progn
+                  (should (equal (file-name-as-directory (plist-get desc :origin)) origin))
+                  (should (equal (file-name-as-directory (plist-get asess :cwd)) origin))
+                  ;; Live buffer rooted in the hidden fork workspace resolves to origin via :worktree.
+                  (with-current-buffer live-buf
+                    (setq default-directory ws
+                          lispm-agents-buffer-agent 'lispm
+                          lispm-agents-buffer-session-id fork-id))
+                  (cl-letf (((symbol-function 'lispm-sessions) (lambda () (list desc))))
+                    (clrhash lispm-agents-root-cache)
+                    (let ((wt (lispm--merkle-worktree ws))
+                          (groups (lispm-agents-group-by-directory (list orig-sess asess)
+                                                                   (list live-buf))))
+                      (should (equal (file-name-as-directory (plist-get wt :root)) origin))
+                      (should (= (length groups) 1))
+                      (should (equal (file-name-as-directory (plist-get (car groups) :dir))
+                                     origin)))))
+              (kill-buffer live-buf))))
       (delete-directory tmp t))))
 
 (provide 'lispm-merkle-test)

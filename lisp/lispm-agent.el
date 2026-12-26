@@ -761,6 +761,37 @@ its session transcript so every live agent appears once."
       (lispm-agents-user-wrote 'lispm (lispm-agent-id agent)))
     (run-hooks 'lispm-agents-changed-hook)))
 
+(defun lispm--merkle-worktree (directory)
+  "Resolve an isolated Merkle fork workspace DIRECTORY to its origin project.
+Returns `(:root ORIGIN :label LABEL)' when DIRECTORY sits inside
+`lispm-merkle-forks-root' and its origin project is known, else nil."
+  (let* ((dir (file-name-as-directory (expand-file-name directory)))
+         (forks-root (file-name-as-directory (expand-file-name (lispm-merkle-forks-root)))))
+    (when (and (string-prefix-p forks-root dir)
+               (not (equal dir forks-root)))
+      (let* ((rel (directory-file-name (substring dir (length forks-root))))
+             (fork-id (car (split-string rel "/" t)))
+             (short-id (car (last (split-string fork-id "-"))))
+             (origin
+              (or (cl-some (lambda (agent)
+                             (when (equal (file-name-as-directory
+                                           (expand-file-name (lispm-agent-root agent)))
+                                          dir)
+                               (when-let* ((buf (lispm-agent-buffer agent))
+                                           ((buffer-live-p buf))
+                                           (o (with-current-buffer buf
+                                                (cdr (assoc "merkle_origin"
+                                                            (lispm-transcript-keywords))))))
+                                 (directory-file-name (expand-file-name o)))))
+                           (lispm-agents))
+                  (cl-some (lambda (s)
+                             (when (and (equal (plist-get s :id) fork-id)
+                                        (plist-get s :origin))
+                               (directory-file-name (expand-file-name (plist-get s :origin)))))
+                           (lispm-sessions)))))
+        (when origin
+          (list :root origin :label (format "fork %s" short-id)))))))
+
 (unless (assq 'lispm lispm-agents-defined)
   (lispm-agents-define
    'lispm
@@ -778,6 +809,7 @@ its session transcript so every live agent appears once."
    :submit #'lispm-agent-submit
    :rename #'lispm-agent-rename
    :files #'lispm-agent-files
+   :worktree #'lispm--merkle-worktree
    :short-id (lambda (id) (car (last (split-string id "-")))))
   (when-let* ((entry (assq 'lispm lispm-agents-defined)))
     (setq lispm-agents-defined
