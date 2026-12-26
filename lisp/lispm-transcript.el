@@ -377,7 +377,8 @@ fallback for non-org buffers."
     (goto-char pos)
     (if (derived-mode-p 'org-mode)
         (if value
-            (org-entry-put pos name (format "%s" value))
+            (let ((org-property-format "%s %s"))
+              (org-entry-put pos name (format "%s" value)))
           (org-entry-delete pos name))
       (forward-line 1)
       (when (looking-at "[ \t]*:PROPERTIES:[ \t]*$")
