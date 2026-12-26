@@ -566,8 +566,6 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
                 org-src-fontify-natively t
                 org-fontify-quote-and-verse-blocks t
                 line-spacing 0.15)
-    ;; Keep Org transcripts clean in-place without popping a side *Preview:* split.
-    (setq-local lispm-desktop-preview-auto nil)
     (visual-line-mode 1)
     (when (bound-and-true-p display-line-numbers-mode)
       (display-line-numbers-mode -1))
