@@ -286,7 +286,7 @@ say whether to go on, others go on.  Return the agents resumed."
   "Convert native SESSION description into a `lispm-agents' session plist."
   (list :agent 'lispm
         :id (plist-get session :id)
-        :cwd (plist-get session :root)
+        :cwd (or (plist-get session :origin) (plist-get session :root))
         :title (plist-get session :title)
         :started (plist-get session :started)
         :time (plist-get session :time)
@@ -394,6 +394,8 @@ workspace directory after a clean merge.  Return the merge result plist."
   (interactive (list nil current-prefix-arg))
   (let* ((target (or agent (lispm-buffer-agent)))
          (res (lispm-session-fork-merge target keep-workspace)))
+    (when (eq (plist-get res :status) 'merged)
+      (lispm--agent-changed target))
     (when (called-interactively-p 'any)
       (pcase (plist-get res :status)
         ('no-changes

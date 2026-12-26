@@ -459,5 +459,24 @@
             (should-not (string-match-p "Chat prompt two" text))
             (should-not (string-match-p "Second chat reply\\." text))))))))
 
+(ert-deftest lispm-merkle-test-fork-session-groups-under-origin ()
+  "Isolated Merkle forks report their origin project as :cwd in session lists."
+  (let* ((tmp (make-temp-file "lispm-merkle-origin-" t))
+         (origin (file-name-as-directory (expand-file-name "app" tmp)))
+         (ws (file-name-as-directory (expand-file-name "forks/f1" tmp)))
+         (file (expand-file-name "fork.org" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory origin t)
+          (make-directory ws t)
+          (with-temp-file file
+            (insert (format "#+lispm_id: 20261226-000001-abcd\n#+lispm_root: %s\n#+lispm_merkle_origin: %s\n#+lispm_title: app (fork)\n* User\nhi\n"
+                            ws origin)))
+          (let* ((desc (lispm-session-description file))
+                 (asess (lispm--agent-session desc)))
+            (should (equal (file-name-as-directory (plist-get desc :origin)) origin))
+            (should (equal (file-name-as-directory (plist-get asess :cwd)) origin))))
+      (delete-directory tmp t))))
+
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here

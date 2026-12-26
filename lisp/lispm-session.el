@@ -1116,6 +1116,8 @@ Descriptions are remembered until FILE changes."
                          :character (cdr (assoc "character" keywords))
                          :role (cdr (assoc "role" keywords))
                          :root (expand-file-name (or (cdr (assoc "root" keywords)) "~"))
+                         :origin (when-let* ((o (cdr (assoc "merkle_origin" keywords))))
+                                   (expand-file-name o))
                          :title title
                          :started (lispm-session-started (cdr (assoc "id" keywords)))
                          :time time

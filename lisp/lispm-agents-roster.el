@@ -254,8 +254,9 @@ builds a fresh index so settled requests never remain cached."
              :name (if agent (symbol-name (lispm-agent-name agent))
                      (lispm-agents-buffer-label buffer))
              :kind kind
-             :root (if agent (lispm-agent-root agent)
-                     (or (plist-get session :cwd) (buffer-local-value 'default-directory buffer)))
+             :root (or (plist-get session :cwd)
+                       (if agent (lispm-agent-root agent)
+                         (buffer-local-value 'default-directory buffer)))
              :parent (if parent-proxy (lispm-agents-roster-key parent-proxy)
                        (and parent (list kind parent)))
              :alive (and (lispm-agents-alive-p buffer) t)
