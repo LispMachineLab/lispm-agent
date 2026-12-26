@@ -532,5 +532,98 @@
                                  (string-match-p "113970c5" (overlay-get ov 'after-string))))
                           (overlays-in (point-min) (point-max))))))))
 
+(ert-deftest lispm-merkle-test-dag-parallel-nested-and-crisscross ()
+  "Commit DAG handles parallel branches, nested forks, criss-cross syncs, and Org * Merge."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (lispm-merkle-auto-snapshot t)
+           (app (expand-file-name "app.py" project)))
+      (with-temp-file app
+        (insert "def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 3\n"))
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Base ready.")))))
+        (lispm-tell orig "Inspect app.py")
+        (should (lispm-test--wait (lambda ()
+                                    (and (funcall (lispm-test--idle-p orig))
+                                         (not (lispm-merkle-busy-p orig))))))
+        ;; 1. Parallel forks A and B from main's Turn 1.
+        (let* ((fork-a (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-max))
+                         (lispm-fork-at-point nil t)))
+               (fork-b (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-max))
+                         (lispm-fork-at-point nil t))))
+          ;; Edit a() in fork-a, b() in fork-b.
+          (with-temp-file (expand-file-name "app.py" (lispm-agent-root fork-a))
+            (insert "def a():\n    return 10\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 3\n"))
+          (with-temp-file (expand-file-name "app.py" (lispm-agent-root fork-b))
+            (insert "def a():\n    return 1\n\n\ndef b():\n    return 20\n\n\ndef c():\n    return 3\n"))
+          ;; 2. Nested fork C branched from fork-a (main -> fork-a -> fork-c) edits c().
+          (let* ((fork-c (with-current-buffer (lispm-agent-buffer fork-a)
+                           (goto-char (point-max))
+                           (lispm-fork-at-point nil t))))
+            (with-temp-file (expand-file-name "app.py" (lispm-agent-root fork-c))
+              (insert "def a():\n    return 10\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 30\n"))
+            ;; Merge nested fork-c -> fork-a (branch-to-branch DAG merge).
+            (let ((r-ca (lispm-fork-merge fork-c nil fork-a)))
+              (should (eq (plist-get r-ca :status) 'merged))
+              (should (= (length (plist-get r-ca :parents)) 2)))
+            ;; 3. Criss-cross sync: fork-a -> fork-b (keep workspace), then fork-b -> fork-a!
+            (let ((r-ab (lispm-fork-merge fork-a t fork-b)))
+              (should (eq (plist-get r-ab :status) 'merged))
+              (should (= (length (plist-get r-ab :parents)) 2)))
+            (let ((r-ba (lispm-fork-merge fork-b t fork-a)))
+              (should (memq (plist-get r-ba :status) '(merged no-changes))))
+            ;; 4. Final merge of fork-a back into main: main gets a=10, b=20, c=30 AND * Merge Org node!
+            (let ((r-am (lispm-fork-merge fork-a)))
+              (should (eq (plist-get r-am :status) 'merged))
+              (should (= (length (plist-get r-am :parents)) 2))
+              (let ((final-text (with-temp-buffer (insert-file-contents app) (buffer-string))))
+                (should (string-match-p "return 10" final-text))
+                (should (string-match-p "return 20" final-text))
+                (should (string-match-p "return 30" final-text)))
+              (with-current-buffer (lispm-agent-buffer orig)
+                (should (string-match-p "^\\* Merge$" (buffer-string)))
+                (should (string-match-p ":PARENTS:" (buffer-string))))
+              ;; Graph visualizes the multi-branch DAG.
+              (let ((graph (lispm-fork-graph orig)))
+                (should (stringp graph))
+                (should (string-match-p "merkle merge" graph))))))))))
+
+(ert-deftest lispm-merkle-test-dag-conflict-markers-and-finalize ()
+  "DAG merge can write conflict markers and finalize a 2-parent merge commit once resolved."
+  (lispm-test-env
+    (let* ((store (lispm-merkle-store-directory project))
+           (dir-a (expand-file-name "a" tmp))
+           (dir-b (expand-file-name "b" tmp)))
+      (make-directory dir-a t)
+      (make-directory dir-b t)
+      (with-temp-file (expand-file-name "x.txt" dir-a) (insert "base\n"))
+      (with-temp-file (expand-file-name "x.txt" dir-b) (insert "base\n"))
+      (let* ((base-tree (lispm-merkle-snapshot dir-a store))
+             (base-commit (lispm-merkle-dag-commit store base-tree nil "refs/merkle/heads/base" "base")))
+        (with-temp-file (expand-file-name "x.txt" dir-a) (insert "from-a\n"))
+        (with-temp-file (expand-file-name "x.txt" dir-b) (insert "from-b\n"))
+        (let ((res (lispm-merkle-dag-merge store dir-b dir-a
+                                           base-commit base-commit
+                                           "refs/merkle/heads/b" "refs/merkle/heads/a"
+                                           t)))
+          (should (eq (plist-get res :status) 'conflict-markers))
+          (should (member "x.txt" (plist-get res :conflicts)))
+          (let ((marked (with-temp-buffer
+                          (insert-file-contents (expand-file-name "x.txt" dir-a))
+                          (buffer-string))))
+            (should (string-match-p "<<<<<<<" marked))
+            (should (string-match-p "from-a" marked))
+            (should (string-match-p "from-b" marked)))
+          ;; Resolve conflict and finalize 2-parent merge commit.
+          (with-temp-file (expand-file-name "x.txt" dir-a) (insert "from-a + from-b\n"))
+          (let ((fin (lispm-merkle-dag-finalize-merge
+                      store dir-a (plist-get res :parents) "refs/merkle/heads/a")))
+            (should (eq (plist-get fin :status) 'merged))
+            (should (= (length (lispm-merkle-dag-parents store (plist-get fin :commit))) 2))))))))
+
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here

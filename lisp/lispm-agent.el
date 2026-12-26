@@ -391,24 +391,30 @@ POS into a hidden workspace for parallel edits.  Return the forked agent."
       diff)))
 
 ;;;###autoload
-(defun lispm-fork-merge (&optional agent keep-workspace)
-  "3-way merge isolated fork AGENT back into its origin directory.
+(defun lispm-fork-merge (&optional agent keep-workspace target write-conflicts)
+  "DAG-merge isolated fork AGENT into TARGET (default: origin directory).
 With KEEP-WORKSPACE (or prefix arg interactively), keep the hidden
-workspace directory after a clean merge.  Return the merge result plist."
-  (interactive (list nil current-prefix-arg))
-  (let* ((target (or agent (lispm-buffer-agent)))
-         (res (lispm-session-fork-merge target keep-workspace)))
+workspace directory after a clean merge for further DAG syncs.
+When WRITE-CONFLICTS is non-nil, materialize conflict markers on overlap.
+Return the merge result plist."
+  (interactive (list nil current-prefix-arg nil nil))
+  (let* ((source (or agent (lispm-buffer-agent)))
+         (res (lispm-session-fork-merge source keep-workspace target write-conflicts)))
     (when (eq (plist-get res :status) 'merged)
-      (lispm--agent-changed target))
+      (lispm--agent-changed source)
+      (when target (lispm--agent-changed target)))
     (when (called-interactively-p 'any)
       (pcase (plist-get res :status)
         ('no-changes
-         (message "LispM: fork %s has no file changes to merge" (lispm-agent-name target)))
+         (message "LispM: fork %s has no file changes to merge" (lispm-agent-name source)))
         ('merged
          (message "LispM: merged fork %s (%d written, %d deleted)"
-                  (lispm-agent-name target)
+                  (lispm-agent-name source)
                   (length (plist-get res :written))
                   (length (plist-get res :deleted))))
+        ('conflict-markers
+         (message "LispM: conflict markers written in %s"
+                  (string-join (plist-get res :conflicts) ", ")))
         ('conflict
          (message "LispM: merge conflict in %s"
                   (string-join (plist-get res :conflicts) ", ")))
@@ -416,6 +422,29 @@ workspace directory after a clean merge.  Return the merge result plist."
          (message "LispM: merge failed: %s" (or (plist-get res :message)
                                                 (plist-get res :output))))))
     res))
+
+;;;###autoload
+(defun lispm-fork-graph (&optional agent)
+  "Display the Merkle Commit DAG for AGENT's project in `*LispM Merkle DAG*'."
+  (interactive)
+  (let* ((target (or agent (lispm-buffer-agent)))
+         (buf (lispm-agent-buffer target))
+         (kw (and (buffer-live-p buf) (with-current-buffer buf (lispm-transcript-keywords))))
+         (raw-store (cdr (assoc "merkle_store" kw)))
+         (store (if (and raw-store (lispm-merkle-store-path-p raw-store))
+                    (expand-file-name raw-store)
+                  (lispm-merkle-store-directory (lispm-agent-root target))))
+         (graph (lispm-merkle-dag-graph store)))
+    (when (called-interactively-p 'any)
+      (let ((gbuf (get-buffer-create "*LispM Merkle DAG*")))
+        (with-current-buffer gbuf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert graph)
+            (special-mode)
+            (goto-char (point-min))))
+        (pop-to-buffer gbuf)))
+    graph))
 
 (keymap-set lispm-session-mode-map "C-c C-x f" #'lispm-fork-at-point)
 

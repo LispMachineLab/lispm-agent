@@ -521,7 +521,11 @@ POS is an inclusive buffer position inside the desired prefix."
                 (setq last-tree tree))))
           last-tree)))))
 
-(defun lispm-merkle--record-on-marker (buffer heading-marker tree-oid)
+(defvar lispm-merkle-after-record-functions nil
+  "Hook run after a turn's `:TREE:' is recorded on `* Assistant'.
+Called with `(AGENT BUFFER POS STORE TREE-OID)'.")
+
+(defun lispm-merkle--record-on-marker (agent buffer heading-marker store tree-oid)
   "Record `:TREE: TREE-OID' on HEADING-MARKER in BUFFER.
 Avoids saving BUFFER if a live streaming region is currently active."
   (unwind-protect
@@ -537,7 +541,9 @@ Avoids saving BUFFER if a live streaming region is currently active."
                 (goto-char pos)
                 (when (looking-at "^\\* Assistant\\b")
                   (let ((inhibit-read-only t))
-                    (lispm-transcript-set-property pos "TREE" tree-oid))
+                    (lispm-transcript-set-property pos "TREE" tree-oid)
+                    (run-hook-with-args 'lispm-merkle-after-record-functions
+                                        agent buffer pos store tree-oid))
                   (when (and (bound-and-true-p lispm-save-sessions)
                              (buffer-file-name buffer)
                              (not (text-property-not-all (point-min) (point-max) 'lispm-live nil)))
@@ -595,7 +601,7 @@ Git so concurrent next turns cannot steal the snapshot."
                      (if (zerop rem)
                          (remhash agent lispm-merkle--busy)
                        (puthash agent rem lispm-merkle--busy)))
-                   (lispm-merkle--record-on-marker buf heading-marker tree-oid)))
+                   (lispm-merkle--record-on-marker agent buf heading-marker store tree-oid)))
               (error
                (set-marker heading-marker nil)
                (remhash agent lispm-merkle--busy)
@@ -906,6 +912,26 @@ Returns a plist with `:status' one of `no-changes', `merged', `conflict', or
   (when (and (lispm-merkle-store-path-p store-dir)
              (file-exists-p (expand-file-name "HEAD" (expand-file-name store-dir))))
     (car (lispm-merkle--git store-dir nil nil "gc" "--auto" "--quiet"))))
+
+(defun lispm-merkle-git (store-dir work-tree index-file &rest args)
+  "Public entrypoint for hardened Git calls inside STORE-DIR."
+  (apply #'lispm-merkle--git store-dir work-tree index-file args))
+
+(defun lispm-merkle-collect-files (root &optional extra-paths)
+  "Public entrypoint returning `(INCLUDED . EXCLUDED)' relative paths in ROOT."
+  (lispm-merkle--collect-files root extra-paths))
+
+(defun lispm-merkle-tree-paths (store-dir tree-oid)
+  "Public entrypoint returning all tracked paths in TREE-OID."
+  (lispm-merkle--tree-paths store-dir tree-oid))
+
+(defun lispm-merkle-apply-tree-delta (store-dir from-tree to-tree target-dir)
+  "Public entrypoint applying FROM-TREE -> TO-TREE delta onto TARGET-DIR."
+  (lispm-merkle--apply-tree-delta store-dir from-tree to-tree target-dir))
+
+(defun lispm-merkle-parse-conflicts (output)
+  "Public entrypoint extracting conflict file paths from `git merge-tree' OUTPUT."
+  (lispm-merkle--parse-conflicts output))
 
 (provide 'lispm-merkle)
 ;;; lispm-merkle.el ends here
