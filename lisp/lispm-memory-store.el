@@ -1091,7 +1091,7 @@ Optional DELAY overrides the batching delay (default `lispm-git-debounce')."
               :command
               (list "sh" "-c"
                     (concat "{ [ -d .git ] || git init -q; } && "
-                            "for p in '*.images/' 'journal.git/' 'inbox/' 'inbox.org' 'inbox.org.migrated' 'sandbox/' '.rag-index.eld'; do"
+                            "for p in '*.images/' 'journal.git/' 'merkle.git/' 'inbox/' 'inbox.org' 'inbox.org.migrated' 'sandbox/' '.rag-index.eld'; do"
                             " grep -qxF \"$p\" .git/info/exclude 2>/dev/null"
                             " || { mkdir -p .git/info && echo \"$p\" >> .git/info/exclude; }; done && "
                             "if [ -e .git/index.lock ]; then exit 75; fi && "

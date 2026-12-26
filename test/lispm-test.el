@@ -99,6 +99,7 @@ BODY can use `project', a scratch directory for agents to work in."
           (lispm-agents--archived 'unloaded)
           (project (expand-file-name "project/" tmp))
           (lispm-git nil)
+          (lispm-merkle-auto-snapshot nil)
           ;; Titles are asked for in tests of their own.
           (lispm-auto-title nil)
           ;; Scripted responses are matched against Messages-shape requests.
@@ -4573,6 +4574,132 @@ already running, unless the agent's tools grow on purpose
                                               (lispm-sessions))
                                     :title)
                          "Pond poems")))))))
+
+(ert-deftest lispm-test-fork-at-point-middle-turn ()
+  "Forking at an earlier turn copies the verbatim prefix into a parallel session."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (orig (lispm-start)))
+      (setq lispm-test--scripts
+            `((assistant@project
+               ,(lispm-test--msg "end_turn" (lispm-test--text "First answer."))
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Second answer.")))))
+      (lispm-tell orig "First question")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      (lispm-tell orig "Second question")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      (let* ((orig-buf (lispm-agent-buffer orig))
+             (orig-file (buffer-file-name orig-buf))
+             (orig-sys (alist-get 'system (car lispm-test--requests)))
+             (fork (with-current-buffer orig-buf
+                     (goto-char (point-min))
+                     (should (search-forward "First answer." nil t))
+                     (lispm-fork-at-point))))
+        (should-not (eq fork orig))
+        (should-not (equal (lispm-agent-id fork) (lispm-agent-id orig)))
+        (should-not (eq (lispm-agent-name fork) (lispm-agent-name orig)))
+        (should (eq (lispm-agent-role fork) (lispm-agent-role orig)))
+        (should (equal (lispm-agent-root fork) (lispm-agent-root orig)))
+        (should (equal (lispm-agent-parent fork) (lispm-agent-id orig)))
+        (with-current-buffer (lispm-agent-buffer fork)
+          (let ((kw (lispm-transcript-keywords))
+                (text (buffer-string)))
+            (should (equal (cdr (assoc "parent" kw)) (lispm-agent-id orig)))
+            (should (equal (cdr (assoc "forked_from" kw)) (format "[[file:%s]]" orig-file)))
+            (should (string-match-p "First question" text))
+            (should (string-match-p "First answer\\." text))
+            (should-not (string-match-p "Second question" text))
+            (should-not (string-match-p "Second answer\\." text))
+            (should (lispm-session-input-heading-p))))
+        ;; Original session buffer is untouched.
+        (with-current-buffer orig-buf
+          (should (string-match-p "Second answer\\." (buffer-string))))
+        ;; Fork runs independently with the exact shared prefix and system prompt.
+        ;; The frozen system prompt stays byte-for-byte identical, so the mock
+        ;; API identifies the request by the original prompt's agent name.
+        (setq lispm-test--requests nil)
+        (push `(assistant@project
+                ,(lispm-test--msg "end_turn" (lispm-test--text "Alternative answer.")))
+              lispm-test--scripts)
+        (lispm-tell fork "Alternative second question")
+        (should (lispm-test--wait (lispm-test--idle-p fork)))
+        (let* ((req (car lispm-test--requests))
+               (msgs (alist-get 'messages req)))
+          (should (equal (alist-get 'system req) orig-sys))
+          (should (equal (mapcar (lambda (m) (alist-get 'role m)) msgs)
+                         '("user" "assistant" "user")))
+          (should (equal (alist-get 'text (aref (alist-get 'content (aref msgs 0)) 0))
+                         "First question"))
+          (should (equal (alist-get 'text (aref (alist-get 'content (aref msgs 2)) 0))
+                         "Alternative second question")))))))
+
+(ert-deftest lispm-test-fork-at-point-boundaries-and-ceiling ()
+  "Forking handles header/User boundaries, preserves ceilings, and rejects non-sessions."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (orig (lispm-start))
+           (ceiling '((read . auto) (write . deny) (shell . deny) (exec . deny))))
+      (lispm-set-ceiling orig ceiling)
+      (setq lispm-test--scripts
+            `((assistant@project
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Reply one.")))))
+      (lispm-tell orig "Prompt one")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      ;; Forking from the header before `* System' keeps `* System' and preserves ceiling.
+      (let ((header-fork (with-current-buffer (lispm-agent-buffer orig)
+                           (goto-char (point-min))
+                           (lispm-fork-at-point))))
+        (should (equal (lispm-agent-ceiling header-fork) ceiling))
+        (with-current-buffer (lispm-agent-buffer header-fork)
+          (should (equal (mapcar (lambda (s) (plist-get s :kind))
+                                 (lispm-transcript-sections))
+                         '(system user)))
+          (should-not (string-match-p "Prompt one" (buffer-string)))))
+      ;; Forking on a `* User' section does not append a duplicate `* User'.
+      (let ((user-fork (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-min))
+                         (should (search-forward "Prompt one" nil t))
+                         (lispm-fork-at-point))))
+        (with-current-buffer (lispm-agent-buffer user-fork)
+          (should (equal (mapcar (lambda (s) (plist-get s :kind))
+                                 (lispm-transcript-sections))
+                         '(system user)))
+          (should (string-match-p "Prompt one" (buffer-string)))
+          (should-not (string-match-p "Reply one" (buffer-string)))))
+      ;; Non-session buffers signal `user-error'.
+      (with-temp-buffer
+        (insert "* Not a session\nhello\n")
+        (should-error (lispm-fork-at-point) :type 'user-error)))))
+
+(ert-deftest lispm-test-fork-at-point-chat-ui ()
+  "Forking from the chat buffer cuts at the message at point and exposes UI bindings."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (orig (lispm-start)))
+      (should (assoc "fork" lispm-chat-commands))
+      (should (eq (keymap-lookup lispm-chat-mode-map "C-c C-f") #'lispm-chat-fork-command))
+      (should (eq (keymap-lookup lispm-session-mode-map "C-c C-x f") #'lispm-fork-at-point))
+      (setq lispm-test--scripts
+            `((assistant@project
+               ,(lispm-test--msg "end_turn" (lispm-test--text "First chat reply."))
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Second chat reply.")))))
+      (lispm-tell orig "Chat prompt one")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      (lispm-tell orig "Chat prompt two")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      (let* ((chat (lispm-chat orig))
+             (fork (with-current-buffer chat
+                     (lispm-chat-redraw-now)
+                     (goto-char (point-min))
+                     (should (search-forward "First chat reply." nil t))
+                     (should (integerp (get-text-property (1- (point)) 'lispm-section-pos)))
+                     (lispm-fork-at-point))))
+        (with-current-buffer (lispm-agent-buffer fork)
+          (let ((text (buffer-string)))
+            (should (string-match-p "Chat prompt one" text))
+            (should (string-match-p "First chat reply\\." text))
+            (should-not (string-match-p "Chat prompt two" text))
+            (should-not (string-match-p "Second chat reply\\." text))))))))
 
 (defun lispm-test--crash (agent)
   "Save AGENT's session, then end it as an Emacs crash would.

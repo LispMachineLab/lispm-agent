@@ -1,0 +1,275 @@
+;;; lispm-merkle-test.el --- Tests for internal Merkle CAS, hidden forks, and 3-way merge  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+
+;; ERT tests for `lispm-merkle.el':
+;;   1. Content-addressed Merkle snapshots on non-git directories.
+;;   2. Per-turn `:TREE:' recording and historical time-travel materialization.
+;;   3. Fork diff and clean 3-way merge back into origin with workspace cleanup.
+;;   4. Conflict detection leaving origin untouched.
+
+;;; Code:
+
+(require 'ert)
+(require 'lispm-test)
+
+(defun lispm-merkle-test--read (file)
+  "Return the full string contents of FILE."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (buffer-string)))
+
+(defun lispm-merkle-test--write (file content)
+  "Write CONTENT to FILE, creating parent directories as needed."
+  (make-directory (file-name-directory file) t)
+  (with-temp-file file
+    (insert content)))
+
+(ert-deftest lispm-merkle-test-cas-content-addressed ()
+  "Merkle snapshots are content-addressed, work without git, and skip ignored dirs."
+  (lispm-test-env
+    (let* ((dir (file-name-as-directory (expand-file-name "plain-dir" tmp)))
+           (store (lispm-merkle-store-directory dir)))
+      (make-directory dir t)
+      (lispm-merkle-test--write (expand-file-name "a.txt" dir) "hello\n")
+      (lispm-merkle-test--write (expand-file-name "node_modules/pkg/index.js" dir) "ignored\n")
+      (let ((t1 (lispm-merkle-snapshot dir store)))
+        (should (stringp t1))
+        (should (= (length t1) 40))
+        (should-not (file-exists-p (expand-file-name ".git" dir)))
+        ;; Mutating an ignored directory does not change the Merkle root.
+        (lispm-merkle-test--write (expand-file-name "node_modules/pkg/index.js" dir) "changed\n")
+        (should (equal (lispm-merkle-snapshot dir store) t1))
+        ;; Mutating a tracked file changes the root; restoring yields the exact same OID.
+        (lispm-merkle-test--write (expand-file-name "a.txt" dir) "world\n")
+        (let ((t2 (lispm-merkle-snapshot dir store)))
+          (should-not (equal t2 t1))
+          (lispm-merkle-test--write (expand-file-name "a.txt" dir) "hello\n")
+          (should (equal (lispm-merkle-snapshot dir store) t1)))))))
+
+(defun lispm-merkle-test--wait-idle (agent)
+  "Wait until AGENT is idle and any async Merkle snapshot has finished."
+  (should (lispm-test--wait (lambda ()
+                              (and (funcall (lispm-test--idle-p agent))
+                                   (not (lispm-merkle-busy-p agent)))))))
+
+(ert-deftest lispm-merkle-test-time-travel-fork ()
+  "Isolated fork at turn 1 materializes turn 1's Merkle tree without touching origin."
+  (lispm-test-env
+    (let ((lispm-merkle-auto-snapshot t)
+          (lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+          (default-directory project))
+      (lispm-merkle-test--write (expand-file-name "a.txt" project) "version-1\n")
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Turn one done."))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Turn two done.")))))
+        (lispm-tell orig "Do turn one")
+        (lispm-merkle-test--wait-idle orig)
+        ;; Mutate origin before turn two.
+        (lispm-merkle-test--write (expand-file-name "a.txt" project) "version-2\n")
+        (lispm-merkle-test--write (expand-file-name "b.txt" project) "from-turn-2\n")
+        (lispm-tell orig "Do turn two")
+        (lispm-merkle-test--wait-idle orig)
+        ;; Both assistant turns recorded distinct `:TREE:' OIDs.
+        (let* ((orig-buf (lispm-agent-buffer orig))
+               (trees (with-current-buffer orig-buf
+                        (mapcar (lambda (s)
+                                  (cdr (assoc "TREE" (lispm-transcript-properties
+                                                      (plist-get s :body)
+                                                      (plist-get s :end)))))
+                                (seq-filter (lambda (s) (eq (plist-get s :kind) 'assistant))
+                                            (lispm-transcript-sections)))))
+               (fork (with-current-buffer orig-buf
+                       (goto-char (point-min))
+                       (should (search-forward "Turn one done." nil t))
+                       (lispm-fork-at-point nil t))))
+          (should (= (length trees) 2))
+          (should (cl-every #'stringp trees))
+          (should-not (equal (nth 0 trees) (nth 1 trees)))
+          ;; Fork root is a hidden materialized workspace holding turn 1's state.
+          (let ((fork-root (lispm-agent-root fork)))
+            (should-not (equal (file-truename fork-root) (file-truename project)))
+            (should (file-in-directory-p (file-truename fork-root)
+                                         (file-truename (lispm-merkle-forks-root))))
+            (should (equal (lispm-merkle-test--read (expand-file-name "a.txt" fork-root))
+                           "version-1\n"))
+            (should-not (file-exists-p (expand-file-name "b.txt" fork-root))))
+          ;; Origin still has turn 2's state untouched and no `.git' created.
+          (should (equal (lispm-merkle-test--read (expand-file-name "a.txt" project))
+                         "version-2\n"))
+          (should (equal (lispm-merkle-test--read (expand-file-name "b.txt" project))
+                         "from-turn-2\n"))
+          (should-not (file-exists-p (expand-file-name ".git" project))))))))
+
+(ert-deftest lispm-merkle-test-3way-merge-clean ()
+  "3-way merge combines concurrent origin and fork edits and removes the hidden workspace."
+  (lispm-test-env
+    (let ((lispm-merkle-auto-snapshot t)
+          (lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+          (default-directory project))
+      (lispm-merkle-test--write (expand-file-name "a.txt" project) "orig-a\n")
+      (lispm-merkle-test--write (expand-file-name "c.txt" project) "orig-c\n")
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Ready.")))))
+        (lispm-tell orig "Start")
+        (lispm-merkle-test--wait-idle orig)
+        (let* ((fork (with-current-buffer (lispm-agent-buffer orig)
+                       (goto-char (point-max))
+                       (lispm-fork-at-point nil t)))
+               (fork-root (lispm-agent-root fork)))
+          ;; Fork edits c.txt and adds new.txt; user concurrently edits a.txt in origin.
+          (lispm-merkle-test--write (expand-file-name "c.txt" fork-root) "fork-c\n")
+          (lispm-merkle-test--write (expand-file-name "new.txt" fork-root) "brand-new\n")
+          (lispm-merkle-test--write (expand-file-name "a.txt" project) "user-a\n")
+          ;; Diff shows fork's changes against base.
+          (let ((diff (lispm-fork-diff fork)))
+            (should (string-match-p "fork-c" diff))
+            (should (string-match-p "brand-new" diff)))
+          ;; 3-way merge preserves both user-a and fork-c + new.txt, then cleans up workspace.
+          (let ((res (lispm-fork-merge fork)))
+            (should (eq (plist-get res :status) 'merged))
+            (should (equal (lispm-merkle-test--read (expand-file-name "a.txt" project))
+                           "user-a\n"))
+            (should (equal (lispm-merkle-test--read (expand-file-name "c.txt" project))
+                           "fork-c\n"))
+            (should (equal (lispm-merkle-test--read (expand-file-name "new.txt" project))
+                           "brand-new\n"))
+            (should-not (file-exists-p fork-root))))))))
+
+(ert-deftest lispm-merkle-test-3way-merge-conflict ()
+  "Conflicting edits report conflict without modifying origin or deleting fork workspace."
+  (lispm-test-env
+    (let ((lispm-merkle-auto-snapshot t)
+          (lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+          (default-directory project))
+      (lispm-merkle-test--write (expand-file-name "shared.txt" project) "base-line\n")
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Ready.")))))
+        (lispm-tell orig "Start")
+        (lispm-merkle-test--wait-idle orig)
+        (let* ((fork (with-current-buffer (lispm-agent-buffer orig)
+                       (goto-char (point-max))
+                       (lispm-fork-at-point nil t)))
+               (fork-root (lispm-agent-root fork)))
+          (lispm-merkle-test--write (expand-file-name "shared.txt" fork-root) "fork-line\n")
+          (lispm-merkle-test--write (expand-file-name "shared.txt" project) "user-line\n")
+          (let ((res (lispm-fork-merge fork)))
+            (should (eq (plist-get res :status) 'conflict))
+            (should (member "shared.txt" (plist-get res :conflicts)))
+            ;; Origin is untouched and fork workspace stays intact for inspection.
+            (should (equal (lispm-merkle-test--read (expand-file-name "shared.txt" project))
+                           "user-line\n"))
+            (should (file-directory-p fork-root))))))))
+
+(ert-deftest lispm-merkle-test-oversized-file-not-deleted ()
+  "A base file that grows past `lispm-merkle-max-file-size' in a fork is not deleted."
+  (lispm-test-env
+    (let ((lispm-merkle-auto-snapshot t)
+          (lispm-merkle-max-file-size 64)
+          (lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+          (default-directory project))
+      (lispm-merkle-test--write (expand-file-name "data.txt" project) "small\n")
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Ready.")))))
+        (lispm-tell orig "Start")
+        (lispm-merkle-test--wait-idle orig)
+        (let* ((fork (with-current-buffer (lispm-agent-buffer orig)
+                       (goto-char (point-max))
+                       (lispm-fork-at-point nil t)))
+               (fork-root (lispm-agent-root fork)))
+          (lispm-merkle-test--write (expand-file-name "data.txt" fork-root)
+                                    (make-string 128 ?x))
+          (let ((res (lispm-fork-merge fork)))
+            (should (eq (plist-get res :status) 'error))
+            (should (member "data.txt" (plist-get res :excluded)))
+            (should (equal (lispm-merkle-test--read (expand-file-name "data.txt" project))
+                           "small\n"))
+            (should (file-directory-p fork-root))))))))
+
+(ert-deftest lispm-merkle-test-off-by-one-and-live-clamp ()
+  "Forking on `* User' does not pick the next `* Assistant' tree, and skips live regions."
+  (lispm-test-env
+    (let ((lispm-merkle-auto-snapshot t)
+          (lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+          (default-directory project))
+      (lispm-merkle-test--write (expand-file-name "f.txt" project) "v1\n")
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Reply one."))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Reply two.")))))
+        (lispm-tell orig "Prompt one")
+        (lispm-merkle-test--wait-idle orig)
+        (lispm-merkle-test--write (expand-file-name "f.txt" project) "v2\n")
+        (lispm-tell orig "Prompt two")
+        (lispm-merkle-test--wait-idle orig)
+        ;; Forking on `* User` (Prompt two) must get turn 1's tree (v1), NOT turn 2's (v2).
+        (let* ((fork (with-current-buffer (lispm-agent-buffer orig)
+                       (goto-char (point-min))
+                       (should (search-forward "Prompt two" nil t))
+                       (lispm-fork-at-point nil t)))
+               (fork-root (lispm-agent-root fork)))
+          (should (equal (lispm-merkle-test--read (expand-file-name "f.txt" fork-root))
+                         "v1\n")))
+        ;; Transient `lispm-live' text is excluded from `lispm-transcript-prefix-at'.
+        (with-temp-buffer
+          (insert "* System\nS\n* User\nU\n"
+                  (propertize "* Assistant\npartial stream" 'lispm-live t))
+          (let ((prefix (lispm-transcript-prefix-at (point-max))))
+            (should-not (string-match-p "partial stream" (plist-get prefix :text)))))
+        ;; Home directory and system agents are ineligible for auto-snapshots.
+        (let ((home-agent (lispm-make-agent 'assistant (expand-file-name "~"))))
+          (should-not (lispm-merkle--auto-eligible-p home-agent)))))))
+
+(ert-deftest lispm-merkle-test-git-compat-and-security ()
+  "Git repos honor .gitignore; untrusted stores, bad OIDs, .git files, and symlinks are blocked."
+  (lispm-test-env
+    (let* ((lispm-workspace-directory (file-name-as-directory (expand-file-name "ws" tmp)))
+           (repo (file-name-as-directory (expand-file-name "git-repo" tmp)))
+           (store (lispm-merkle-store-directory repo))
+           (process-environment (lispm-git-environment)))
+      (make-directory repo t)
+      (should (zerop (call-process "git" nil nil nil "init" "-q" repo)))
+      (lispm-merkle-test--write (expand-file-name ".gitignore" repo) ".env\n*.log\n")
+      (lispm-merkle-test--write (expand-file-name "src.txt" repo) "tracked\n")
+      (lispm-merkle-test--write (expand-file-name ".env" repo) "SECRET=123\n")
+      (lispm-merkle-test--write (expand-file-name "debug.log" repo) "noisy\n")
+      (let* ((base (lispm-merkle-snapshot repo store))
+             (fork-dir (lispm-merkle-materialize store base
+                                                 (lispm-merkle-workspace-path "sec-fork")
+                                                 repo)))
+        ;; .gitignore excluded .env and debug.log; materialized workspace is 0700.
+        (should (file-exists-p (expand-file-name "src.txt" fork-dir)))
+        (should-not (file-exists-p (expand-file-name ".env" fork-dir)))
+        (should-not (file-exists-p (expand-file-name "debug.log" fork-dir)))
+        (should (= (logand (file-modes fork-dir) #o777) #o700))
+        ;; A regular file named `.git' inside the fork is excluded from snapshots.
+        (lispm-merkle-test--write (expand-file-name ".git" fork-dir) "gitdir: /evil\n")
+        (should-not (member ".git" (car (lispm-merkle--collect-files fork-dir))))
+        ;; Untrusted store paths and option-injection OIDs are rejected.
+        (should-error (lispm-merkle-ensure-store (expand-file-name "evil.git" tmp)))
+        (should-error (lispm-merkle-diff store "--upload-pack=evil" base))
+        (should-not (lispm-merkle-ref-p "refs/heads/main"))
+        (should-not (lispm-merkle-ref-p "refs/merkle/../heads/main"))
+        ;; Symlink target in origin is rejected before writing.
+        (let ((escape (expand-file-name "escape.txt" tmp)))
+          (lispm-merkle-test--write escape "untouched\n")
+          (make-symbolic-link escape (expand-file-name "link.txt" repo))
+          (lispm-merkle-test--write (expand-file-name "link.txt" fork-dir) "pwned\n")
+          (let ((res (lispm-merkle-merge-back store base fork-dir repo)))
+            (should (eq (plist-get res :status) 'error))
+            (should (equal (lispm-merkle-test--read escape) "untouched\n"))))))))
+
+(provide 'lispm-merkle-test)
+;;; lispm-merkle-test.el ends here

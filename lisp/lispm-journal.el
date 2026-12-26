@@ -330,6 +330,10 @@ a short session-id suffix so repeated spawns never collide."
        (not (and (lispm-agent-workspace agent)
                  (lispm-workspace-path (lispm-agent-workspace agent))
                  (file-directory-p (lispm-workspace-path (lispm-agent-workspace agent)))))
+       (not (let ((forks-dir (expand-file-name "forks/" lispm-workspace-directory)))
+              (and (file-directory-p forks-dir)
+                   (file-in-directory-p (file-truename (lispm-agent-root agent))
+                                        (file-truename forks-dir)))))
        (memq (lispm-agent-workspace-policy agent) '(isolated git-worktree cow-clone))
        t))
 

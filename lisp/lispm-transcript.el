@@ -709,6 +709,35 @@ heading and its body start and where it ends."
                          :ignore (and (member "ignore" (plist-get heading :tags)) t)
                          :start start :body body :end end)))
 
+(defun lispm-transcript-prefix-at (&optional pos)
+  "Return the verbatim transcript prefix through the top-level section at POS.
+POS defaults to point.  Any transient `lispm-live' streaming region is
+excluded so forks never capture partial responses.  If POS is before the
+first top-level heading, include the first top-level section (typically
+`* System').  Return a plist `(:start START :end END :text TEXT
+:last-kind KIND)', or nil when the buffer has no stable top-level headings."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (let ((stable-end (or (text-property-any (point-min) (point-max) 'lispm-live t)
+                            (point-max))))
+        (when-let* ((sections (lispm-transcript-sections (point-min) stable-end)))
+          (let* ((target (min (or pos (point)) stable-end))
+                 (first (car sections))
+                 (chosen (or (seq-find (lambda (s)
+                                         (and (<= (plist-get s :start) target)
+                                              (< target (plist-get s :end))))
+                                       sections)
+                             (if (< target (plist-get first :start))
+                                 first
+                               (car (last sections)))))
+                 (start (plist-get first :start))
+                 (end (plist-get chosen :end)))
+            (list :start start
+                  :end end
+                  :text (buffer-substring-no-properties start end)
+                  :last-kind (plist-get chosen :kind))))))))
+
 (defun lispm-transcript-section-text (section)
   "The text of SECTION's body, as it was written, trimmed.
 An input's leading property drawer records delivery receipts, not

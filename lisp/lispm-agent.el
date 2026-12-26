@@ -337,6 +337,82 @@ Archived sessions are omitted unless INCLUDE-ARCHIVED or `current-prefix-arg'."
   (interactive (list (lispm--read-agent (lispm-tr "Switch to agent: "))))
   (lispm-show agent))
 
+;;;###autoload
+(defun lispm-fork-at-point (&optional pos isolate)
+  "Fork the current org session transcript at POS (default: point).
+Copies the transcript verbatim from the start through the end of the
+top-level section containing POS into a new session file with a fresh
+session id, resumes it as a new agent, and shows it when called
+interactively.  When invoked from a chat buffer, forks at the message
+at point (or the end of the transcript).  With ISOLATE (or a prefix
+argument interactively), materialize the Merkle `:TREE:' snapshot at
+POS into a hidden workspace for parallel edits.  Return the forked agent."
+  (interactive (list nil current-prefix-arg))
+  (let* ((buffer (cond (lispm-session-mode (current-buffer))
+                       ((and (bound-and-true-p lispm-chat-agent)
+                             (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
+                        (lispm-agent-buffer lispm-chat-agent))
+                       (t (current-buffer))))
+         (chat-pos (and (not (eq buffer (current-buffer)))
+                        (or (get-text-property (point) 'lispm-section-pos)
+                            (and (> (point) (point-min))
+                                 (get-text-property (1- (point)) 'lispm-section-pos)))))
+         (cut-pos (cond (pos pos)
+                        ((eq buffer (current-buffer)) (point))
+                        (chat-pos chat-pos)
+                        (t (with-current-buffer buffer (point-max)))))
+         (agent (with-current-buffer buffer
+                  (lispm-session-fork-at-point cut-pos isolate))))
+    (when (called-interactively-p 'any)
+      (lispm-show agent))
+    agent))
+
+;;;###autoload
+(defun lispm-fork-diff (&optional agent)
+  "Show the unified diff of isolated fork AGENT against its Merkle base."
+  (interactive)
+  (let* ((target (or agent (lispm-buffer-agent)))
+         (diff (lispm-session-fork-diff target)))
+    (if (called-interactively-p 'any)
+        (if (string-empty-p diff)
+            (message "LispM: no changes in fork %s" (lispm-agent-name target))
+          (let ((buf (get-buffer-create (format "*LispM fork diff: %s*" (lispm-agent-name target)))))
+            (with-current-buffer buf
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (insert diff)
+                (diff-mode)
+                (goto-char (point-min))))
+            (pop-to-buffer buf)))
+      diff)))
+
+;;;###autoload
+(defun lispm-fork-merge (&optional agent keep-workspace)
+  "3-way merge isolated fork AGENT back into its origin directory.
+With KEEP-WORKSPACE (or prefix arg interactively), keep the hidden
+workspace directory after a clean merge.  Return the merge result plist."
+  (interactive (list nil current-prefix-arg))
+  (let* ((target (or agent (lispm-buffer-agent)))
+         (res (lispm-session-fork-merge target keep-workspace)))
+    (when (called-interactively-p 'any)
+      (pcase (plist-get res :status)
+        ('no-changes
+         (message "LispM: fork %s has no file changes to merge" (lispm-agent-name target)))
+        ('merged
+         (message "LispM: merged fork %s (%d written, %d deleted)"
+                  (lispm-agent-name target)
+                  (length (plist-get res :written))
+                  (length (plist-get res :deleted))))
+        ('conflict
+         (message "LispM: merge conflict in %s"
+                  (string-join (plist-get res :conflicts) ", ")))
+        (_
+         (message "LispM: merge failed: %s" (or (plist-get res :message)
+                                                (plist-get res :output))))))
+    res))
+
+(keymap-set lispm-session-mode-map "C-c C-x f" #'lispm-fork-at-point)
+
 (defun lispm-new-session ()
   "Start a fresh session like the current one: same role, same project.
 A standing agent starts a new conversation; otherwise a new agent starts."

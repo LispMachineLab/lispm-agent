@@ -169,7 +169,9 @@ A condition still waiting is the prompt below the chat, not an item."
   "Items of the top-level sections of the current buffer between BEG and END."
   (let (items)
     (dolist (section (lispm-transcript-sections beg end))
-      (let ((kind (plist-get section :kind)))
+      (let ((kind (plist-get section :kind))
+            (section-pos (plist-get section :start))
+            section-items)
         (if (plist-get section :ignore)
             ;; A response left out of the conversation, after it was cut
             ;; short or refused: say it was there.
@@ -183,7 +185,7 @@ A condition still waiting is the prompt below the chat, not an item."
                                       (lispm-tr "A response, left out of the conversation.")
                                     (lispm-tr "Left out of the conversation: %s"
                                               (lispm-oneline text 70))))
-                      items)))
+                      section-items)))
           (pcase kind
             ('user
              (let ((text (lispm-transcript-section-text section)))
@@ -191,31 +193,33 @@ A condition still waiting is the prompt below the chat, not an item."
                  (push (list :kind 'user :text text
                              :images (lispm-transcript-images (plist-get section :body)
                                                                (plist-get section :end)))
-                       items))))
+                       section-items))))
             ('message
              (push (list :kind 'user :from (plist-get section :arg)
                          :text (lispm-transcript-section-text section)
                          :images (lispm-transcript-images (plist-get section :body)
                                                            (plist-get section :end)))
-                   items))
+                   section-items))
             ('event
              (push (list :kind 'event :name (plist-get section :arg)
                          :text (lispm-transcript-section-text section))
-                   items))
+                   section-items))
             ('from-lispm
              (push (list :kind 'user :from "LispM" :text (lispm-transcript-section-text section))
-                   items))
+                   section-items))
             ('summary
-             (push (list :kind 'summary :key (format "summary@%d" (plist-get section :start))
+             (push (list :kind 'summary :key (format "summary@%d" section-pos)
                          :text (lispm-transcript-section-text section))
-                   items))
+                   section-items))
             ('note
-             (push (list :kind 'note :text (lispm-transcript-section-text section)) items))
+             (push (list :kind 'note :text (lispm-transcript-section-text section)) section-items))
             ('condition
              (when-let* ((note (lispm-chat--condition-note section)))
-               (push note items)))
+               (push note section-items)))
             ('assistant
-             (setq items (append (reverse (lispm-chat--assistant-items section)) items)))))))
+             (setq section-items (lispm-chat--assistant-items section)))))
+        (dolist (item section-items)
+          (push (append item (list :section-pos section-pos)) items))))
     (nreverse items)))
 
 (defun lispm-chat--read (buffer &optional stable)

@@ -516,6 +516,7 @@ while the menu of / commands shows, to the command chosen there."
   `(("help" lispm-chat-help ,(lispm-tr-noop "List commands and keys"))
     ("clear" lispm-chat-clear ,(lispm-tr-noop "Start a new conversation (this one stays on record)"))
     ("compact" lispm-chat-compact ,(lispm-tr-noop "Summarize the conversation and continue from the summary"))
+    ("fork" lispm-chat-fork ,(lispm-tr-noop "Fork this conversation into a new session"))
     ("resume" lispm-chat-resume ,(lispm-tr-noop "Resume a recorded conversation here"))
     ("model" lispm-chat-model ,(lispm-tr-noop "Show the model, or switch with /model NAME"))
     ("sandbox" lispm-chat-sandbox ,(lispm-tr-noop "Choose the sandbox level; /sandbox edit, the Custom one's rules"))
@@ -543,6 +544,7 @@ The descriptions are English, translated where shown.")
     ("C-c M-w" ,(lispm-tr-noop "copy the code block at or before point without indentation"))
     ("C-c C-a" ,(lispm-tr-noop "attach a file: an image or a video the agent sees (pasting or dropping one attaches it too)"))
     ("C-c C-y" ,(lispm-tr-noop "review the call awaiting approval, in full, in the org transcript"))
+    ("C-c C-f" ,(lispm-tr-noop "fork the conversation at the message at point, or the end"))
     ("C-c C-t" ,(lispm-tr-noop "the org transcript")))
   "The keys /help lists: (KEYS DESCRIPTION), the description English,
 translated where shown.")
@@ -604,6 +606,33 @@ Return the chat of the new conversation."
   "Hand AGENT's conversation over to a summary of it."
   (lispm-stop-at-condition agent)
   (lispm-compact agent))
+
+(defun lispm-chat-fork (agent &optional argument)
+  "Fork AGENT's conversation at the message at point (or its end).
+With ARGUMENT \"isolated\" / \"--isolated\" (or a prefix arg), materialize
+an isolated hidden Merkle workspace for the fork.  Opens the forked
+session's chat in a window and returns the forked agent."
+  (let* ((isolate (or current-prefix-arg
+                      (and (stringp argument)
+                           (member (downcase (string-trim argument))
+                                   '("isolated" "--isolated" "isolate")))))
+         (section-pos (and (eq lispm-chat-agent agent)
+                           (or (get-text-property (point) 'lispm-section-pos)
+                               (and (> (point) (point-min))
+                                    (get-text-property (1- (point)) 'lispm-section-pos)))))
+         (buffer (lispm-agent-buffer agent))
+         (forked (with-current-buffer buffer
+                   (lispm-session-fork-at-point (or section-pos (point-max)) isolate))))
+    (pop-to-buffer (lispm-chat forked))
+    forked))
+
+(defun lispm-chat-fork-command ()
+  "Fork the current chat conversation at the message at point, or at the end.
+With a prefix argument, isolate the fork in a hidden Merkle workspace."
+  (interactive)
+  (unless lispm-chat-agent
+    (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)")))
+  (lispm-chat-fork lispm-chat-agent))
 
 (defun lispm-chat-resume (agent _argument)
   "Resume a recorded conversation where AGENT's chat is."
@@ -897,6 +926,7 @@ When invoked by mouse EVENT, select the clicked window first."
   "C-c C-c" #'lispm-chat-interrupt
   "C-c C-k" #'lispm-chat-interrupt
   "C-c C-t" #'lispm-chat-transcript
+  "C-c C-f" #'lispm-chat-fork-command
   "C-c C-y" #'lispm-chat-review
   "C-c C-a" #'lispm-chat-attach
   "C-c M-w" #'lispm-chat-copy-code-block)
