@@ -633,20 +633,67 @@ Return the chat of the new conversation."
   (lispm-stop-at-condition agent)
   (lispm-compact agent))
 
+(defun lispm-chat--resolve-fork-target (buffer token)
+  "Resolve turn-number or commit/tree-prefix TOKEN to a position in BUFFER."
+  (with-current-buffer buffer
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let* ((org-p (derived-mode-p 'org-mode))
+               (sections (lispm-transcript-sections))
+               (turns (seq-filter (lambda (s) (eq (plist-get s :kind) 'assistant))
+                                  sections)))
+          (cond
+           ((string-match-p "\\`[0-9]+\\'" token)
+            (let* ((n (string-to-number token))
+                   (sec (and (> n 0) (nth (1- n) turns))))
+              (unless sec
+                (user-error "Turn %d not found (%d assistant turns in session)"
+                            n (length turns)))
+              (plist-get sec :start)))
+           ((string-match-p "\\`[0-9a-fA-F]\\{4,40\\}\\'" token)
+            (let* ((prefix (downcase token))
+                   (match (seq-find
+                           (lambda (s)
+                             (let* ((start (plist-get s :start))
+                                    (commit (if org-p
+                                                (org-entry-get start "COMMIT")
+                                              (cdr (assoc "COMMIT" (lispm-transcript-properties
+                                                                    (plist-get s :body)
+                                                                    (plist-get s :end))))))
+                                    (tree (if org-p
+                                              (org-entry-get start "TREE")
+                                            (cdr (assoc "TREE" (lispm-transcript-properties
+                                                                (plist-get s :body)
+                                                                (plist-get s :end)))))))
+                               (or (and (stringp commit) (string-prefix-p prefix (downcase commit)))
+                                   (and (stringp tree) (string-prefix-p prefix (downcase tree))))))
+                           sections)))
+              (unless match
+                (user-error "No turn matching commit or tree prefix %s" token))
+              (plist-get match :start)))
+           (t
+            (user-error "Unknown /fork argument: %s (use turn number, commit prefix, or isolated)"
+                        token))))))))
+
 (defun lispm-chat-fork (agent &optional argument)
-  "Fork AGENT's conversation at the message at point (or its end).
-With ARGUMENT \"isolated\" / \"--isolated\" (or a prefix arg), materialize
-an isolated hidden Merkle workspace for the fork.  Opens the forked
-session's chat in a window and returns the forked agent."
-  (let* ((isolate (or current-prefix-arg
-                      (and (stringp argument)
-                           (member (downcase (string-trim argument))
-                                   '("isolated" "--isolated" "isolate")))))
-         (section-pos (and (eq lispm-chat-agent agent)
-                           (or (get-text-property (point) 'lispm-section-pos)
-                               (and (> (point) (point-min))
-                                    (get-text-property (1- (point)) 'lispm-section-pos)))))
+  "Fork AGENT's conversation at the message at point, turn number, or end.
+ARGUMENT may combine a 1-based turn number or commit/tree prefix with
+\"isolated\" / \"--isolated\" (for example `/fork 1 isolated').  Opens the
+forked session's chat in a window and returns the forked agent."
+  (let* ((tokens (and (stringp argument) (split-string (string-trim argument) "[ \t]+" t)))
+         (iso-words '("isolated" "--isolated" "isolate"))
+         (isolate (or current-prefix-arg
+                      (cl-some (lambda (tok) (member (downcase tok) iso-words)) tokens)))
+         (target-tok (cl-find-if-not (lambda (tok) (member (downcase tok) iso-words)) tokens))
          (buffer (lispm-agent-buffer agent))
+         (section-pos (cond
+                       (target-tok
+                        (lispm-chat--resolve-fork-target buffer target-tok))
+                       ((eq lispm-chat-agent agent)
+                        (or (get-text-property (point) 'lispm-section-pos)
+                            (and (> (point) (point-min))
+                                 (get-text-property (1- (point)) 'lispm-section-pos))))))
          (forked (with-current-buffer buffer
                    (lispm-session-fork-at-point (or section-pos (point-max)) isolate))))
     (pop-to-buffer (lispm-chat forked))

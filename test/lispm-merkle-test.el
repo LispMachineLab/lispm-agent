@@ -723,7 +723,14 @@
         (let* ((click (list 'mouse-3 (list (selected-window) (point) '(0 . 0) 0)))
                (menu (lispm-session-context-menu (make-sparse-keymap) click)))
           (should (lookup-key menu [lispm-session-fork-here]))
-          (should (lookup-key menu [lispm-session-fork-here-isolated])))))))
+          (should (lookup-key menu [lispm-session-fork-here-isolated]))))
+      ;; `/fork 1' and `/fork 1 isolated' slice precisely to Turn 1 even from bottom prompt.
+      (let* ((fork1 (with-current-buffer (lispm-chat orig)
+                      (goto-char (point-max))
+                      (lispm-chat-fork orig "1"))))
+        (with-current-buffer (lispm-agent-buffer fork1)
+          (should (string-match-p "First reply\\." (buffer-string)))
+          (should-not (string-match-p "Second reply\\." (buffer-string))))))))
 
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here
