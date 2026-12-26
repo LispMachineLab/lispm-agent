@@ -694,5 +694,36 @@
             (should-not (file-exists-p ws-d))
             (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/heads/%s" id-d)))))))))
 
+(ert-deftest lispm-merkle-test-context-menu-fork ()
+  "Right-click context menu in Conversation and Transcript exposes fork-from-here actions."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (orig (lispm-start)))
+      (setq lispm-test--scripts
+            `((assistant@project
+               ,(lispm-test--msg "end_turn" (lispm-test--text "First reply."))
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Second reply.")))))
+      (lispm-tell orig "Prompt one")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      (lispm-tell orig "Prompt two")
+      (should (lispm-test--wait (lispm-test--idle-p orig)))
+      ;; Conversation context menu on first reply.
+      (with-current-buffer (lispm-chat orig)
+        (lispm-chat-redraw-now)
+        (goto-char (point-min))
+        (should (search-forward "First reply." nil t))
+        (let* ((click (list 'mouse-3 (list (selected-window) (1- (point)) '(0 . 0) 0)))
+               (menu (lispm-chat-context-menu (make-sparse-keymap) click)))
+          (should (lookup-key menu [lispm-chat-fork-here]))
+          (should (lookup-key menu [lispm-chat-fork-here-isolated]))))
+      ;; Transcript context menu on first Assistant heading.
+      (with-current-buffer (lispm-agent-buffer orig)
+        (goto-char (point-min))
+        (should (search-forward "First reply." nil t))
+        (let* ((click (list 'mouse-3 (list (selected-window) (point) '(0 . 0) 0)))
+               (menu (lispm-session-context-menu (make-sparse-keymap) click)))
+          (should (lookup-key menu [lispm-session-fork-here]))
+          (should (lookup-key menu [lispm-session-fork-here-isolated])))))))
+
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here

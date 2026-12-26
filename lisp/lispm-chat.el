@@ -272,10 +272,36 @@ or show the item at point in full, or act as one of
         (lispm-tell agent text)
         (lispm-chat-schedule agent)))))
 
-(defun lispm-chat-context-menu (menu _click)
-  "Add the attachment command to the chat's context MENU."
+(defun lispm-chat--fork-at-section (agent section-pos isolate)
+  "Fork AGENT at transcript SECTION-POS (isolated when ISOLATE) and show chat."
+  (let* ((buffer (lispm-agent-buffer agent))
+         (forked (with-current-buffer buffer
+                   (lispm-session-fork-at-point section-pos isolate))))
+    (pop-to-buffer (lispm-chat forked))
+    forked))
+
+(defun lispm-chat-context-menu (menu click)
+  "Add attachment and message-fork commands to the chat's context MENU."
   (define-key-after menu [lispm-chat-attach]
     `(menu-item ,(lispm-tr "Attach file…") lispm-chat-attach))
+  (when (and lispm-chat-agent
+             (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
+    (let* ((pos (or (and (consp click) (posn-point (event-start click))) (point)))
+           (sec-pos (and (integerp pos)
+                         (or (get-text-property pos 'lispm-section-pos)
+                             (and (> pos (point-min))
+                                  (get-text-property (1- pos) 'lispm-section-pos)))))
+           (agent lispm-chat-agent))
+      (when (integerp sec-pos)
+        (define-key-after menu [lispm-chat-fork-sep] '(menu-item "--"))
+        (define-key-after menu [lispm-chat-fork-here]
+          `(menu-item ,(lispm-tr "Fork from here")
+                      ,(lambda () (interactive)
+                         (lispm-chat--fork-at-section agent sec-pos nil))))
+        (define-key-after menu [lispm-chat-fork-here-isolated]
+          `(menu-item ,(lispm-tr "Fork from here (isolated)")
+                      ,(lambda () (interactive)
+                         (lispm-chat--fork-at-section agent sec-pos t)))))))
   menu)
 
 (defun lispm-chat-attach (file)

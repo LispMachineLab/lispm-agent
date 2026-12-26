@@ -601,6 +601,30 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
               (goto-char (plist-get sec :start))
               (ignore-errors (org-fold-hide-subtree)))))))))
 
+(defun lispm-session-context-menu (menu click)
+  "Add fork-at-point commands to the Org transcript context MENU at CLICK."
+  (when (bound-and-true-p lispm-session-mode)
+    (let* ((pos (or (and (consp click) (posn-point (event-start click))) (point)))
+           (buf (current-buffer))
+           (show (lambda (fork)
+                   (pop-to-buffer
+                    (or (and (fboundp 'lispm-agent-display-buffer)
+                             (funcall #'lispm-agent-display-buffer fork))
+                        (lispm-agent-buffer fork))))))
+      (when (integerp pos)
+        (define-key-after menu [lispm-session-fork-sep] '(menu-item "--"))
+        (define-key-after menu [lispm-session-fork-here]
+          `(menu-item ,(lispm-tr "Fork from here")
+                      ,(lambda () (interactive)
+                         (funcall show (with-current-buffer buf
+                                         (lispm-session-fork-at-point pos nil))))))
+        (define-key-after menu [lispm-session-fork-here-isolated]
+          `(menu-item ,(lispm-tr "Fork from here (isolated)")
+                      ,(lambda () (interactive)
+                         (funcall show (with-current-buffer buf
+                                         (lispm-session-fork-at-point pos t)))))))))
+  menu)
+
 (defconst lispm-session-default-header-line '(:eval (lispm--header-line))
   "Default `header-line-format' installed by `lispm-session-mode'.")
 
@@ -620,6 +644,7 @@ Tool calls awaiting approval are WAITING headings: review them with
         (add-hook 'kill-buffer-hook #'lispm--session-killed nil t)
         (add-hook 'after-change-functions #'lispm--update-placeholder nil t)
         (add-hook 'after-save-hook #'lispm-session--refresh-merkle-badges nil t)
+        (add-hook 'context-menu-functions #'lispm-session-context-menu nil t)
         (lispm--update-placeholder)
         (lispm-session--configure-org-display)
         (setq-local header-line-format lispm-session-default-header-line)
@@ -637,6 +662,7 @@ Tool calls awaiting approval are WAITING headings: review them with
     (remove-hook 'kill-buffer-hook #'lispm--session-killed t)
     (remove-hook 'after-change-functions #'lispm--update-placeholder t)
     (remove-hook 'after-save-hook #'lispm-session--refresh-merkle-badges t)
+    (remove-hook 'context-menu-functions #'lispm-session-context-menu t)
     (lispm-session--clear-merkle-badges)
     (when (overlayp lispm--placeholder) (delete-overlay lispm--placeholder))
     (kill-local-variable 'header-line-format)))

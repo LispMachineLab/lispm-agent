@@ -833,4 +833,6 @@
   ("on" . "ein")
   ("No Org transcript for this session" . "Kein Org-Protokoll für diese Sitzung")
   ("View Org transcript (C-c C-x f to fork at point)" . "Org-Protokoll anzeigen (C-c C-x f zum Verzweigen am Punkt)")
+  ("Fork from here" . "Ab hier verzweigen")
+  ("Fork from here (isolated)" . "Ab hier verzweigen (isoliert)")
   ("off" . "aus")))

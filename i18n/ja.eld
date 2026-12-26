@@ -833,4 +833,6 @@
   ("on" . "オン")
   ("No Org transcript for this session" . "このセッションには Org トランスクリプトがありません")
   ("View Org transcript (C-c C-x f to fork at point)" . "Org トランスクリプトを表示（ポイント位置で分岐: C-c C-x f）")
+  ("Fork from here" . "ここから分岐")
+  ("Fork from here (isolated)" . "ここから分岐（隔離ワークスペース）")
   ("off" . "オフ")))

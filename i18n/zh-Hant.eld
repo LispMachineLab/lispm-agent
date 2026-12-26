@@ -833,4 +833,6 @@
   ("on" . "開")
   ("No Org transcript for this session" . "目前工作階段沒有 Org 紀錄")
   ("View Org transcript (C-c C-x f to fork at point)" . "檢視 Org 紀錄（游標處按 C-c C-x f 分叉）")
+  ("Fork from here" . "從此處分叉")
+  ("Fork from here (isolated)" . "從此處分叉（隔離工作區）")
   ("off" . "關")))
