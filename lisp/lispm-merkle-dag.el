@@ -301,6 +301,79 @@ Used after resolving conflict markers from `lispm-merkle-dag-merge'."
 
 (add-hook 'lispm-merkle-after-record-functions #'lispm-merkle-dag--on-turn-recorded)
 
+;;;; Garbage Collection & Lifecycle Cleanup
+
+(defcustom lispm-merkle-orphan-ttl-days 7
+  "Days before an inactive hidden fork workspace is eligible for pruning."
+  :type 'integer
+  :group 'lispm-merkle)
+
+(defun lispm-merkle-dag--delete-refs-with-prefix (store-dir prefix)
+  "Delete all refs under PREFIX in STORE-DIR; return count deleted."
+  (let ((deleted 0))
+    (when (file-directory-p store-dir)
+      (pcase-let ((`(,exit . ,out)
+                   (lispm-merkle-git store-dir nil nil
+                                     "for-each-ref" "--format=%(refname)" prefix)))
+        (when (eql exit 0)
+          (dolist (ref (split-string out "\n" t))
+            (when (lispm-merkle-ref-p ref)
+              (lispm-merkle-unpin-ref store-dir ref)
+              (cl-incf deleted))))))
+    deleted))
+
+(defun lispm-merkle-dag-release-session (store-dir session-id &optional remove-workspace)
+  "Release Merkle DAG refs owned by SESSION-ID in STORE-DIR and run GC.
+Removes `refs/merkle/heads/<id>', `refs/merkle/forks/<id>', and all
+`refs/merkle/<id>/*' turn refs.  When REMOVE-WORKSPACE is non-nil, also
+removes SESSION-ID's hidden fork workspace if present.
+Return plist `(:refs-removed N :workspace-removed BOOL)'."
+  (let ((refs 0)
+        (ws-removed nil))
+    (when (and (stringp session-id) (not (string-empty-p session-id)))
+      (when (and store-dir (lispm-merkle-store-path-p store-dir) (file-directory-p store-dir))
+        (dolist (ref (list (format "refs/merkle/heads/%s" session-id)
+                           (format "refs/merkle/forks/%s" session-id)))
+          (when (and (lispm-merkle-ref-p ref)
+                     (lispm-merkle-dag-resolve-ref store-dir ref))
+            (lispm-merkle-unpin-ref store-dir ref)
+            (cl-incf refs)))
+        (let ((turn-prefix (format "refs/merkle/%s" session-id)))
+          (when (lispm-merkle-ref-p (concat turn-prefix "/t"))
+            (cl-incf refs (lispm-merkle-dag--delete-refs-with-prefix store-dir turn-prefix)))))
+      (when remove-workspace
+        (let ((ws (lispm-merkle-workspace-path session-id)))
+          (when (file-directory-p ws)
+            (ignore-errors (lispm-merkle-remove-workspace ws))
+            (setq ws-removed (not (file-exists-p ws))))))
+      (when (and store-dir (lispm-merkle-store-path-p store-dir) (file-directory-p store-dir))
+        (lispm-merkle-gc store-dir)))
+    (list :refs-removed refs :workspace-removed ws-removed)))
+
+(defun lispm-merkle-dag-prune (store-dir live-ids &optional ttl-days)
+  "Remove orphan hidden fork workspaces and unpin their refs in STORE-DIR.
+Skips any fork id in LIVE-IDS or modified within TTL-DAYS (default
+`lispm-merkle-orphan-ttl-days'; pass 0 to prune all inactive orphans).
+Return plist `(:workspaces-removed N :refs-removed M)'."
+  (let* ((forks-root (lispm-merkle-forks-root))
+         (cutoff (- (float-time) (* (or ttl-days lispm-merkle-orphan-ttl-days) 86400.0)))
+         (ws-count 0)
+         (ref-count 0))
+    (when (file-directory-p forks-root)
+      (dolist (entry (directory-files forks-root nil "\\`[^.]"))
+        (let* ((path (expand-file-name entry forks-root))
+               (attrs (file-attributes path))
+               (mtime (and attrs (float-time (file-attribute-modification-time attrs)))))
+          (when (and (file-directory-p path)
+                     (not (member entry live-ids))
+                     (or (null mtime) (<= mtime cutoff)))
+            (let ((res (lispm-merkle-dag-release-session store-dir entry t)))
+              (when (plist-get res :workspace-removed) (cl-incf ws-count))
+              (cl-incf ref-count (or (plist-get res :refs-removed) 0)))))))
+    (when (and store-dir (lispm-merkle-store-path-p store-dir) (file-directory-p store-dir))
+      (lispm-merkle-gc store-dir))
+    (list :workspaces-removed ws-count :refs-removed ref-count)))
+
 ;;;; Visualization
 
 (defun lispm-merkle-dag-graph (store-dir &optional max-count)

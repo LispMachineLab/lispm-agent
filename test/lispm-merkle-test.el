@@ -625,5 +625,74 @@
             (should (eq (plist-get fin :status) 'merged))
             (should (= (length (lispm-merkle-dag-parents store (plist-get fin :commit))) 2))))))))
 
+(ert-deftest lispm-merkle-test-gc-on-archive-delete-merge-and-prune ()
+  "Merkle refs and hidden workspaces are cleaned up on merge, archive, delete, and prune."
+  (lispm-test-env
+    (let* ((default-directory project)
+           (lispm-merkle-auto-snapshot t)
+           (app (expand-file-name "app.py" project)))
+      (with-temp-file app (insert "def f():\n    return 1\n"))
+      (let ((orig (lispm-start)))
+        (setq lispm-test--scripts
+              `((assistant@project
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Initial.")))))
+        (lispm-tell orig "Read app.py")
+        (should (lispm-test--wait (lambda ()
+                                    (and (funcall (lispm-test--idle-p orig))
+                                         (not (lispm-merkle-busy-p orig))))))
+        (let* ((store (lispm-merkle-store-directory project))
+               ;; 1. Fork A: merged back -> heads/ and forks/ unpinned, workspace deleted.
+               (fork-a (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-max))
+                         (lispm-fork-at-point nil t)))
+               (id-a (lispm-agent-id fork-a))
+               (ws-a (lispm-agent-root fork-a))
+               ;; 2. Fork B: archived when not live -> refs & workspace cleaned up.
+               (fork-b (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-max))
+                         (lispm-fork-at-point nil t)))
+               (id-b (lispm-agent-id fork-b))
+               (ws-b (lispm-agent-root fork-b))
+               (file-b (buffer-file-name (lispm-agent-buffer fork-b)))
+               ;; 3. Fork C: deleted -> refs & workspace cleaned up.
+               (fork-c (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-max))
+                         (lispm-fork-at-point nil t)))
+               (id-c (lispm-agent-id fork-c))
+               (ws-c (lispm-agent-root fork-c))
+               (file-c (buffer-file-name (lispm-agent-buffer fork-c)))
+               ;; 4. Fork D: abandoned orphan workspace -> cleaned by prune(0).
+               (fork-d (with-current-buffer (lispm-agent-buffer orig)
+                         (goto-char (point-max))
+                         (lispm-fork-at-point nil t)))
+               (id-d (lispm-agent-id fork-d))
+               (ws-d (lispm-agent-root fork-d)))
+          ;; Merge A into main.
+          (with-temp-file (expand-file-name "app.py" ws-a) (insert "def f():\n    return 2\n"))
+          (should (eq (plist-get (lispm-fork-merge fork-a) :status) 'merged))
+          (should-not (file-exists-p ws-a))
+          (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/heads/%s" id-a)))
+          (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/forks/%s" id-a)))
+          ;; Archive B (after closing live session buffer).
+          (kill-buffer (lispm-agent-buffer fork-b))
+          (lispm--merkle-on-session-archived
+           (list :agent 'lispm :id id-b :cwd project :file file-b) t)
+          (should-not (file-exists-p ws-b))
+          (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/heads/%s" id-b)))
+          (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/forks/%s" id-b)))
+          ;; Delete C.
+          (kill-buffer (lispm-agent-buffer fork-c))
+          (lispm--merkle-on-session-deleted
+           (list :agent 'lispm :id id-c :cwd project :file file-c))
+          (should-not (file-exists-p ws-c))
+          (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/heads/%s" id-c)))
+          (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/forks/%s" id-c)))
+          ;; Prune orphan D (not in live-ids).
+          (kill-buffer (lispm-agent-buffer fork-d))
+          (let ((pres (lispm-merkle-dag-prune store (list (lispm-agent-id orig)) 0)))
+            (should (>= (plist-get pres :workspaces-removed) 1))
+            (should-not (file-exists-p ws-d))
+            (should-not (lispm-merkle-dag-resolve-ref store (format "refs/merkle/heads/%s" id-d)))))))))
+
 (provide 'lispm-merkle-test)
 ;;; lispm-merkle-test.el ends here

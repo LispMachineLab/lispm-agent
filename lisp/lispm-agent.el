@@ -446,6 +446,60 @@ Return the merge result plist."
         (pop-to-buffer gbuf)))
     graph))
 
+;;;###autoload
+(defun lispm-fork-prune (&optional all)
+  "Prune inactive orphan Merkle fork workspaces and run Merkle GC.
+With prefix argument ALL, prune all inactive orphan workspaces regardless
+of `lispm-merkle-orphan-ttl-days'."
+  (interactive "P")
+  (let* ((agent (ignore-errors (lispm-buffer-agent)))
+         (root (if agent (lispm-agent-root agent) default-directory))
+         (store (lispm-merkle-store-directory root))
+         (live-ids (delq nil (mapcar #'lispm-agent-id (lispm-agents))))
+         (res (lispm-merkle-dag-prune store live-ids (if all 0 nil))))
+    (when (called-interactively-p 'any)
+      (message "LispM: pruned %d orphan fork workspaces and %d refs"
+               (plist-get res :workspaces-removed)
+               (plist-get res :refs-removed)))
+    res))
+
+(defun lispm--merkle-session-store (session)
+  "Resolve the trusted Merkle store directory for recorded LispM SESSION, or nil."
+  (let* ((file (plist-get session :file))
+         (kw (and file (file-readable-p file)
+                  (with-temp-buffer
+                    (insert-file-contents file nil 0 8192)
+                    (lispm-transcript-keywords))))
+         (raw-store (cdr (assoc "merkle_store" kw)))
+         (origin (or (cdr (assoc "merkle_origin" kw))
+                     (plist-get session :cwd))))
+    (cond
+     ((and raw-store (lispm-merkle-store-path-p raw-store))
+      (expand-file-name raw-store))
+     ((and (stringp origin) (not (file-remote-p origin)))
+      (let ((candidate (lispm-merkle-store-directory origin)))
+        (and (file-directory-p candidate) candidate))))))
+
+(defun lispm--merkle-on-session-archived (session archived)
+  "Release Merkle refs and inactive workspace when LispM SESSION is ARCHIVED."
+  (when (and archived (eq (plist-get session :agent) 'lispm))
+    (let* ((id (plist-get session :id))
+           (live (cl-some (lambda (a) (equal (lispm-agent-id a) id)) (lispm-agents)))
+           (store (lispm--merkle-session-store session)))
+      (when (and id (not live))
+        (lispm-merkle-dag-release-session store id t)))))
+
+(defun lispm--merkle-on-session-deleted (session)
+  "Release Merkle refs and hidden workspace when LispM SESSION is deleted."
+  (when (eq (plist-get session :agent) 'lispm)
+    (let ((id (plist-get session :id))
+          (store (lispm--merkle-session-store session)))
+      (when id
+        (lispm-merkle-dag-release-session store id t)))))
+
+(add-hook 'lispm-agents-archive-functions #'lispm--merkle-on-session-archived)
+(add-hook 'lispm-agents-delete-functions #'lispm--merkle-on-session-deleted)
+
 (keymap-set lispm-session-mode-map "C-c C-x f" #'lispm-fork-at-point)
 
 ;;;; Native Org Link Types

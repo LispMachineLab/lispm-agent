@@ -335,6 +335,14 @@ running or idle, see `lispm-agents-session-buffer'."
     (lispm-agents--rename session title)
     (run-hooks 'lispm-agents-sessions-changed-hook)))
 
+(defvar lispm-agents-archive-functions nil
+  "Hook run when a session's archive state is toggled.
+Each function is called with `(SESSION ARCHIVED)'.")
+
+(defvar lispm-agents-delete-functions nil
+  "Hook run after a session is deleted.
+Each function is called with `(SESSION)'.")
+
 (defun lispm-agents-toggle-archive-session (session)
   "Archive SESSION's subtree, or undo its own explicit archive choice.
 A session inheriting its archive state must be restored through its parent."
@@ -342,7 +350,8 @@ A session inheriting its archive state must be restored through its parent."
          (explicit (member key (lispm-agents-archived-keys))))
     (when (remove key (lispm-agents-archived-ancestors session))
       (user-error (lispm-tr "This session is archived with its parent; unarchive the parent first")))
-    (lispm-agents-set-archived session (not explicit)))
+    (lispm-agents-set-archived session (not explicit))
+    (run-hook-with-args 'lispm-agents-archive-functions session (not explicit)))
   (run-hooks 'lispm-agents-sessions-changed-hook))
 
 (defun lispm-agents-user-wrote (agent id)
@@ -387,6 +396,7 @@ cannot be deleted.  `lispm-agents-confirm-function' asks."
           (move-file-to-trash file)
           (remhash file lispm-agents-session-cache)))
       (lispm-agents-set-archived session nil)
+      (run-hook-with-args 'lispm-agents-delete-functions session)
       (run-hooks 'lispm-agents-sessions-changed-hook))))
 
 (defun lispm-agents--in-main-window (function &rest args)

@@ -1161,6 +1161,7 @@ KEEP-WORKSPACE is non-nil or TARGET-AGENT is another live branch."
               (ignore-errors (kill-buffer buf))))
           (when-let* ((base-ref (plist-get info :base-ref)))
             (lispm-merkle-unpin-ref store base-ref))
+          (lispm-merkle-dag-release-session store (lispm-agent-id agent) t)
           (ignore-errors (lispm-merkle-remove-workspace source-root))
           (setf (lispm-agent-root agent) origin)
           (when (buffer-live-p (lispm-agent-buffer agent))
