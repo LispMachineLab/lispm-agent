@@ -36,6 +36,7 @@
 (require 'lispm-tasks)
 (require 'lispm-inbox)
 (require 'lispm-journal)
+(require 'lispm-merkle)
 
 (defcustom lispm-save-sessions t
   "Whether to save session files at the end of every turn."
@@ -442,6 +443,15 @@ no ceiling at all."
           (while (looking-at "#\\+") (forward-line 1))
           (insert line "\n"))))))
 
+(defun lispm--delete-keyword (name)
+  "Remove the #+lispm_NAME keyword line from the current session buffer."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (when (re-search-forward (format "^#\\+lispm_%s:.*\n" (regexp-quote name)) 4000 t)
+        (replace-match "" t t)))))
+
 (defun lispm-set-ceiling (agent ceiling)
   "Bound what AGENT may do by CEILING, a policy, for the rest of its life.
 AGENT's session records it (#+lispm_ceiling:), so that the session
@@ -592,7 +602,7 @@ Tool calls awaiting approval are WAITING headings: review them with
                     (concat ": " (lispm-agent-status agent))
                   "")
                 "    "
-                (propertize (cond ((eq state 'idle) (lispm-tr "C-c RET send"))
+                (propertize (cond ((eq state 'idle) (lispm-tr "C-c RET send · C-c C-x f fork"))
                                   ((lispm-agent-condition agent)
                                    (lispm-tr "C-c C-y choose · a new * User and C-c RET stops here and sends"))
                                   ((eq state 'waiting) (lispm-tr "C-c C-y review · C-c C-k abort"))
@@ -643,32 +653,41 @@ the continuation keeps the title the conversation is listed under."
          (coding-system-for-write 'utf-8))
     (while (file-exists-p file)
       (setq file (expand-file-name (format "%s-%d.org" id (cl-incf n)) dir)))
-    (write-region
-     (concat (lispm-transcript-header
-              (format "%s %s" (lispm-agent-name agent) (format-time-string "%Y-%m-%d %H:%M"))
-              `(("agent" . ,(lispm-agent-name agent))
-                ("id" . ,id)
-                ("role" . ,(lispm-agent-role agent))
-                ("root" . ,(abbreviate-file-name (lispm-agent-root agent)))
-                ,@(and previous `(("previous" . ,(format "[[file:%s]]" previous))))
-                ,@(and (lispm-agent-system agent) '(("system" . "t")))
-                ,@(when-let* ((character (lispm-agent-character agent)))
-                    `(("character" . ,character)))
-                ,@(when-let* ((parent (lispm-agent-parent agent)))
-                    `(("parent" . ,parent)))
-                ,@(when-let* ((ws (lispm-agent-workspace agent)))
-                    `(("workspace" . ,(lispm-workspace-id ws))))
-                ,@(when-let* ((ceiling (lispm-agent-ceiling agent)))
-                    `(("ceiling" . ,(let ((print-length nil) (print-level nil))
-                                      (prin1-to-string ceiling)))))
-                ,@(when-let* ((title (and previous
-                                          (plist-get (lispm-session-description previous) :title))))
-                    `(("title" . ,(lispm-oneline title 200))))))
-             (lispm-transcript-section (lispm-transcript-title 'system) (lispm-system-prompt agent))
-             (if summary (lispm-transcript-section (lispm-transcript-title 'summary) summary) "")
-             (or kept "")
-             (lispm-transcript-heading 'user))
-     nil file nil 'silent)
+    (let ((prev-kw (and previous (lispm--file-keywords previous))))
+      (write-region
+       (concat (lispm-transcript-header
+                (format "%s %s" (lispm-agent-name agent) (format-time-string "%Y-%m-%d %H:%M"))
+                `(("agent" . ,(lispm-agent-name agent))
+                  ("id" . ,id)
+                  ("role" . ,(lispm-agent-role agent))
+                  ("root" . ,(abbreviate-file-name (lispm-agent-root agent)))
+                  ,@(and previous `(("previous" . ,(format "[[file:%s]]" previous))))
+                  ,@(and (lispm-agent-system agent) '(("system" . "t")))
+                  ,@(when-let* ((character (lispm-agent-character agent)))
+                      `(("character" . ,character)))
+                  ,@(when-let* ((parent (lispm-agent-parent agent)))
+                      `(("parent" . ,parent)))
+                  ,@(when-let* ((ws (lispm-agent-workspace agent)))
+                      `(("workspace" . ,(lispm-workspace-id ws))))
+                  ,@(when-let* ((mb (cdr (assoc "merkle_base" prev-kw)))
+                                (mo (cdr (assoc "merkle_origin" prev-kw)))
+                                (ms (cdr (assoc "merkle_store" prev-kw))))
+                      `(("merkle_base" . ,mb)
+                        ("merkle_origin" . ,mo)
+                        ("merkle_store" . ,ms)
+                        ,@(when-let* ((mr (cdr (assoc "merkle_base_ref" prev-kw))))
+                            `(("merkle_base_ref" . ,mr)))))
+                  ,@(when-let* ((ceiling (lispm-agent-ceiling agent)))
+                      `(("ceiling" . ,(let ((print-length nil) (print-level nil))
+                                        (prin1-to-string ceiling)))))
+                  ,@(when-let* ((title (and previous
+                                            (plist-get (lispm-session-description previous) :title))))
+                      `(("title" . ,(lispm-oneline title 200))))))
+               (lispm-transcript-section (lispm-transcript-title 'system) (lispm-system-prompt agent))
+               (if summary (lispm-transcript-section (lispm-transcript-title 'summary) summary) "")
+               (or kept "")
+               (lispm-transcript-heading 'user))
+       nil file nil 'silent))
     file))
 
 (defun lispm-session-visit (agent file)
@@ -764,6 +783,185 @@ ROLE defaults to `lispm-default-role', ROOT to the current project."
                                  (or root (lispm-project-root)))))
     (lispm-session-buffer agent)
     agent))
+
+(defun lispm-session-fork-file (source-buffer &optional pos isolate)
+  "Write a forked session file from SOURCE-BUFFER at POS and return its path.
+Copies the transcript verbatim from the first top-level heading through
+the end of the top-level section containing POS (default: point in
+SOURCE-BUFFER), preserving role, root, scope, and ceiling while assigning
+a fresh session id and agent name and recording `#+lispm_parent:'.
+When ISOLATE is non-nil, fail closed if the Merkle workspace cannot be
+materialized; otherwise materialize the `:TREE:' snapshot at POS into a
+hidden workspace and record `#+lispm_merkle_*' keywords in the header."
+  (with-current-buffer source-buffer
+    (let* ((keywords (lispm-transcript-keywords))
+           (role-name (cdr (assoc "role" keywords)))
+           (agent-name (or (cdr (assoc "agent" keywords)) role-name))
+           (prefix (and (or role-name agent-name) (lispm-transcript-prefix-at pos))))
+      (unless (and role-name prefix)
+        (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)")))
+      (let* ((root (file-name-as-directory
+                    (expand-file-name (or (cdr (assoc "root" keywords)) default-directory))))
+             (origin-root (file-name-as-directory
+                           (expand-file-name (or (cdr (assoc "merkle_origin" keywords)) root))))
+             (dir (lispm--sessions-directory origin-root))
+             (source-id (cdr (assoc "id" keywords)))
+             (source-parent (cdr (assoc "parent" keywords)))
+             (source-file (buffer-file-name source-buffer))
+             (source-title (cdr (assoc "title" keywords)))
+             (ceiling (cdr (assoc "ceiling" keywords)))
+             (system-kw (cdr (assoc "system" keywords)))
+             (character-kw (cdr (assoc "character" keywords)))
+             (new-id (lispm-new-id))
+             (new-name (symbol-name (lispm-free-name agent-name)))
+             (file (expand-file-name (concat new-id ".org") dir))
+             (n 1)
+             (merkle-store nil)
+             (merkle-base nil)
+             (merkle-base-ref nil)
+             (fork-root root)
+             (body (plist-get prefix :text))
+             (sep (if (or (string-empty-p body) (string-suffix-p "\n" body)) "" "\n"))
+             (iso-note "")
+             (tail (if (eq (plist-get prefix :last-kind) 'user)
+                       ""
+                     (lispm-transcript-heading 'user)))
+             (coding-system-for-write 'utf-8))
+        (when isolate
+          (when (or (file-remote-p root) (not (file-directory-p root)))
+            (user-error "Cannot isolate fork for remote or missing directory: %s" root))
+          (let ((raw-store (cdr (assoc "merkle_store" keywords))))
+            (setq merkle-store
+                  (if (and raw-store (lispm-merkle-store-path-p raw-store))
+                      (expand-file-name raw-store)
+                    (lispm-merkle-store-directory origin-root))))
+          (setq merkle-base-ref (format "refs/merkle/forks/%s" new-id))
+          (let* ((inclusive-end (max (plist-get prefix :start)
+                                     (1- (plist-get prefix :end))))
+                 (hist-tree (lispm-merkle-tree-at source-buffer inclusive-end)))
+            (if hist-tree
+                (progn
+                  (setq merkle-base hist-tree)
+                  (lispm-merkle-pin-tree merkle-store merkle-base merkle-base-ref))
+              (setq merkle-base (lispm-merkle-snapshot root merkle-store merkle-base-ref))))
+          (unless merkle-base
+            (user-error "Cannot create Merkle snapshot for isolated fork"))
+          (setq fork-root (lispm-merkle-materialize
+                           merkle-store merkle-base
+                           (lispm-merkle-workspace-path new-id)
+                           root))
+          (setq iso-note
+                (lispm-transcript-section
+                 (lispm-transcript-title 'from-lispm)
+                 (format (concat "This session was forked into an isolated workspace at %s. "
+                                 "Operate on files under %s instead of %s.")
+                         (abbreviate-file-name fork-root)
+                         (abbreviate-file-name fork-root)
+                         (abbreviate-file-name origin-root))))
+          ;; Keep an editable `* User` heading after the isolation notice.
+          (when (string-match "\\* User[ \t]*\n?[ \t\n]*\\'" body)
+            (setq body (substring body 0 (match-beginning 0))
+                  sep (if (or (string-empty-p body) (string-suffix-p "\n" body)) "" "\n")))
+          (setq tail (lispm-transcript-heading 'user)))
+        (while (file-exists-p file)
+          (setq file (expand-file-name (format "%s-%d.org" new-id (cl-incf n)) dir)))
+        (write-region
+         (concat (lispm-transcript-header
+                  (format "%s %s" new-name (format-time-string "%Y-%m-%d %H:%M"))
+                  `(("agent" . ,new-name)
+                    ("id" . ,new-id)
+                    ("role" . ,role-name)
+                    ("root" . ,(abbreviate-file-name fork-root))
+                    ,@(and source-parent `(("parent" . ,source-parent)))
+                    ,@(and source-id `(("forked_from_id" . ,source-id)))
+                    ,@(and source-file `(("forked_from" . ,(format "[[file:%s]]" source-file))))
+                    ,@(and system-kw `(("system" . ,system-kw)))
+                    ,@(and character-kw `(("character" . ,character-kw)))
+                    ,@(and merkle-base `(("merkle_base" . ,merkle-base)
+                                         ("merkle_origin" . ,(abbreviate-file-name origin-root))
+                                         ("merkle_store" . ,(abbreviate-file-name merkle-store))
+                                         ,@(and merkle-base-ref
+                                                `(("merkle_base_ref" . ,merkle-base-ref)))))
+                    ,@(and ceiling `(("ceiling" . ,ceiling)))
+                    ,@(and source-title `(("title" . ,(lispm-oneline source-title 200))))))
+                 body sep iso-note tail)
+         nil file nil 'silent)
+        file))))
+
+(defun lispm-session-fork-at-point (&optional pos isolate)
+  "Fork the current org session buffer at POS (default: point).
+Writes a new session file holding the verbatim prefix through the
+top-level section at POS and resumes it as a new agent; return the agent.
+When ISOLATE is non-nil, materialize a hidden Merkle workspace for the fork."
+  (lispm-resume-file (lispm-session-fork-file (current-buffer) pos isolate)))
+
+(defun lispm-session--fork-merkle-info (agent)
+  "Return validated plist `(:store :base :origin :root :base-ref)' for AGENT."
+  (when-let* ((buf (lispm-agent-buffer agent))
+              ((buffer-live-p buf))
+              (kw (with-current-buffer buf (lispm-transcript-keywords)))
+              (base (cdr (assoc "merkle_base" kw)))
+              ((lispm-merkle-oid-p base))
+              (origin (cdr (assoc "merkle_origin" kw)))
+              (store (cdr (assoc "merkle_store" kw)))
+              ((lispm-merkle-store-path-p store)))
+    (let ((base-ref (cdr (assoc "merkle_base_ref" kw))))
+      (list :store (expand-file-name store)
+            :base base
+            :base-ref (and base-ref (lispm-merkle-ref-p base-ref) base-ref)
+            :origin (file-name-as-directory (expand-file-name origin))
+            :root (file-name-as-directory (expand-file-name (lispm-agent-root agent)))))))
+
+(defun lispm-session-fork-diff (agent)
+  "Return unified diff of isolated fork AGENT against its Merkle base tree."
+  (let ((info (or (lispm-session--fork-merkle-info agent)
+                  (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)")))))
+    (let* ((store (plist-get info :store))
+           (base (plist-get info :base))
+           (cur (lispm-merkle-snapshot (plist-get info :root) store)))
+      (if cur (lispm-merkle-diff store base cur) ""))))
+
+(defun lispm-session-fork-merge (agent &optional keep-workspace)
+  "3-way merge isolated fork AGENT back into its origin directory.
+Rejects active/suspended forks or forks with unsaved visiting buffers.
+Returns the result plist from `lispm-merkle-merge-back'.  On a clean
+merge, removes the hidden workspace and transitions AGENT's root back
+to origin unless KEEP-WORKSPACE is non-nil."
+  (when (or (lispm-agent-busy-p agent) (lispm-agent-suspended agent))
+    (user-error "%s" (lispm-tr "%s is busy" (lispm-agent-name agent))))
+  (let* ((info (or (lispm-session--fork-merkle-info agent)
+                   (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)"))))
+         (fork-root (plist-get info :root))
+         (origin (plist-get info :origin))
+         (store (plist-get info :store))
+         (dirty (seq-filter #'buffer-modified-p (lispm-workspace-buffers fork-root))))
+    (unless (and (file-directory-p fork-root)
+                 (file-directory-p (lispm-merkle-forks-root))
+                 (file-in-directory-p (file-truename fork-root)
+                                      (file-truename (lispm-merkle-forks-root))))
+      (user-error "Fork %s is not rooted in an active Merkle workspace" (lispm-agent-name agent)))
+    (when dirty
+      (user-error "Unsaved buffers in fork workspace: %s"
+                  (mapconcat #'buffer-name dirty ", ")))
+    (let ((res (lispm-merkle-merge-back store (plist-get info :base) fork-root origin)))
+      (when (and (eq (plist-get res :status) 'merged)
+                 (not keep-workspace))
+        (dolist (buf (lispm-workspace-buffers fork-root))
+          (unless (buffer-modified-p buf)
+            (ignore-errors (kill-buffer buf))))
+        (when-let* ((base-ref (plist-get info :base-ref)))
+          (lispm-merkle-unpin-ref store base-ref))
+        (ignore-errors (lispm-merkle-remove-workspace fork-root))
+        (setf (lispm-agent-root agent) origin)
+        (when (buffer-live-p (lispm-agent-buffer agent))
+          (with-current-buffer (lispm-agent-buffer agent)
+            (setq default-directory origin)
+            (lispm--set-keyword "root" (abbreviate-file-name origin))
+            (dolist (kw '("merkle_base" "merkle_origin" "merkle_store" "merkle_base_ref"))
+              (lispm--delete-keyword kw))))
+        (lispm-save-session agent)
+        (lispm-merkle-gc store))
+      res)))
 
 (defun lispm-resume-file (file)
   "Resume the session recorded in FILE; return its agent."

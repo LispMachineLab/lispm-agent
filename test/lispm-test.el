@@ -99,6 +99,7 @@ BODY can use `project', a scratch directory for agents to work in."
           (lispm-agents--archived 'unloaded)
           (project (expand-file-name "project/" tmp))
           (lispm-git nil)
+          (lispm-merkle-auto-snapshot nil)
           ;; Titles are asked for in tests of their own.
           (lispm-auto-title nil)
           ;; Scripted responses are matched against Messages-shape requests.

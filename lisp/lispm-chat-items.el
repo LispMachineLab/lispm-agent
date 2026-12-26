@@ -776,6 +776,8 @@ same, and put in the hash table DRAWN."
                  (let ((string (lispm-chat--item item)))
                    (when-let* ((key (plist-get item :key)))
                      (setq string (propertize string 'lispm-chat-key key)))
+                   (when-let* ((section-pos (plist-get item :section-pos)))
+                     (setq string (propertize string 'lispm-section-pos section-pos)))
                    (lispm-chat-read-only string)))
              drawn)))
 
