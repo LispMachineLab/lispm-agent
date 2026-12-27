@@ -86,7 +86,10 @@ Use this short diagnostic checklist to verify your setup without changing global
      plist including ~:jobs~ (check for ~:exec~ and ~:llm-stream~) and ~:features~.
 2. *Distinguish control plane, streaming decoder, and worker modes:*
    - Control plane: ~lispm-control-plane-mode~ (~auto~, ~kernel~, or ~elisp~);
-     ~(lispm-control-plane-active-p)~ reports whether turns are owned by the kernel or Elisp.
+     ~(lispm-control-plane-active-p)~ checks whether mode and runtime are eligible for
+     kernel turns (TRAMP projects, for example, still route to Elisp). To verify actual
+     turn ownership for the current session, check
+     ~(lispm-control-session-turns-owned (lispm-control-plane-session (lispm-buffer-agent) nil))~.
    - Streaming decoder: ~lispm-api-stream~ uses the kernel's ~:llm-stream~ job when a live
      kernel runtime advertises it, and falls back to local Emacs ~curl~ streaming
      (~lispm-api--stream-locally~) when no kernel runtime is available.
@@ -519,12 +522,14 @@ Mentioning a deferred tool (such as ~session_read~ or ~session_search~) in a rol
 does not add its schema to the model's initial tool list. Roles use ~#+tools:~ to control
 which tools are available:
 
-- Omitting ~#+tools:~ (or writing ~#+tools: t~) grants access to every registered tool,
-  but deferred tools still stay unloaded until the model calls ~search_tools~ (for example
-  ~search_tools~ with query ~"select:session_search"~ or ~"session history"~).
-- Listing explicit names in ~#+tools:~ narrows the role to that set and includes those
-  tools in the initial schema of new sessions, while preserving all policy and path access
-  checks (raw transcript directories are never exposed by bypassing policy).
+- Omitting ~#+tools:~ (or writing ~#+tools: t~) allows every tool that passes per-agent
+  ~:for~ eligibility checks in ~lispm-tools-allowed-p~, while keeping deferred tools
+  unloaded until the model calls ~search_tools~ (for example ~search_tools~ with query
+  ~"select:session_search"~ or ~"session history"~).
+- Listing explicit names in ~#+tools:~ narrows the role to that set and includes eligible
+  listed tools in the initial schema of new sessions, while preserving all policy, ~:for~
+  eligibility (for example ~revise_self~ or ~run_plan~ without an eligible kernel), and
+  path access checks (raw transcript directories are never exposed by bypassing policy).
 - Note that once a conversation has made a request, ~lispm-session-tools~ caches its
   schemas in ~lispm-session-agent-tools~ for prompt-cache stability. Reloading a role
   updates capabilities for initial schema construction, a fresh session (~/clear~), or a

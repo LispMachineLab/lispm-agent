@@ -297,7 +297,7 @@ agents, and `lispm-effort' unchanged."
           (user-error "%s"
                       (lispm-tr "Unknown effort %s (expected one of: %s)"
                                 arg (mapconcat #'car lispm-efforts ", "))))
-        (setf (lispm-agent-session-effort agent) level)
+        (lispm-set-agent-session-effort agent level)
         (when (buffer-live-p (lispm-agent-view agent))
           (with-current-buffer (lispm-agent-view agent)
             (lispm-chat-redraw-now)))

@@ -271,8 +271,7 @@ Each is called with the character's name and `defined' or `removed'.")
   system                     ; non-nil for an agent of the whole system, in no project
   parent                     ; session id of the agent that started it, for a helper or an agent started for another
   workspace                  ; `lispm-workspace' attached to this agent, or nil
-  workspace-policy           ; declarative workspace policy (`shared', `isolated', etc.)
-  session-effort)            ; session-scoped effort override set via `/effort', or nil
+  workspace-policy)          ; declarative workspace policy (`shared', `isolated', etc.)
 
 (defvar lispm--agents nil
   "Alist of (NAME . AGENT) of the live agents, oldest first.")
@@ -796,6 +795,23 @@ An entry of `lispm-backends', or a character's own endpoint, named
   "Model AGENT uses."
   (or (lispm-agent-model agent) lispm-model
       (plist-get (lispm-agent-backend* agent) :model)))
+
+(defvar lispm--session-efforts (make-hash-table :test #'eq :weakness 'key)
+  "Weak table mapping AGENT to `(SESSION-ID . EFFORT)' for `/effort' overrides.
+Stored out-of-band so hot-reloading preserves existing `lispm-agent' records.")
+
+(defun lispm-agent-session-effort (agent)
+  "Return AGENT's session-scoped effort for its current session ID, or nil."
+  (when-let* ((entry (and (lispm-agent-p agent) (gethash agent lispm--session-efforts))))
+    (when (equal (car entry) (lispm-agent-id agent))
+      (cdr entry))))
+
+(defun lispm-set-agent-session-effort (agent effort)
+  "Set AGENT's session-scoped EFFORT for its current session ID (nil clears)."
+  (if effort
+      (puthash agent (cons (lispm-agent-id agent) effort) lispm--session-efforts)
+    (remhash agent lispm--session-efforts))
+  effort)
 
 (defun lispm-agent-effort* (agent)
   "Effort level AGENT uses: session override, agent/role effort, or `lispm-effort'."

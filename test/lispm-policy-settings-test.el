@@ -730,6 +730,17 @@ completes arguments, and governs outside-root write approval."
               (lispm--adopt-session-id a1 "20261228-000000-other")
               (should-not (lispm-agent-session-effort a1))
               (should (equal (lispm-agent-effort* a1) "low")))
+            ;; Implicit fresh standing session (no recorded file, `new' nil) also clears override.
+            (lispm-chat-command a1 "/effort high")
+            (when (buffer-live-p (lispm-agent-buffer a1))
+              (let ((file (buffer-file-name (lispm-agent-buffer a1))))
+                (kill-buffer (lispm-agent-buffer a1))
+                (when (and file (file-exists-p file))
+                  (delete-file file))))
+            (setf (lispm-agent-buffer a1) nil)
+            (lispm-session-buffer a1)
+            (should-not (lispm-agent-session-effort a1))
+            (should (equal (lispm-agent-effort* a1) "low"))
             ;; 6. Chat completion offers `lispm-efforts' keys.
             (with-temp-buffer
               (setq-local lispm-chat-input-start (point-min))

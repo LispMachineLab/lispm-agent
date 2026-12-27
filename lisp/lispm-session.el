@@ -257,7 +257,7 @@ does not call this.  No desktop or background reader is needed."
   "Assign session ID to AGENT, clearing session-scoped effort when ID changes."
   (when id
     (unless (equal (lispm-agent-id agent) id)
-      (setf (lispm-agent-session-effort agent) nil))
+      (lispm-set-agent-session-effort agent nil))
     (setf (lispm-agent-id agent) id)))
 
 (defun lispm--session-agent ()
@@ -665,6 +665,7 @@ is none, a fresh session starts."
           (lispm--adopt-session-id agent (cdr (assoc "id" kw)))
           (lispm--restore-session-workspace agent kw))
         (unless file
+          (lispm-set-agent-session-effort agent nil)
           (when new
             ;; What waits for the agent waits for it in the new session.
             (lispm-inbox-forget agent)
