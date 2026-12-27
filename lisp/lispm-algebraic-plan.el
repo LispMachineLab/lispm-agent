@@ -237,7 +237,7 @@ of an allowed root are omitted so the allowed exception stays readable."
   (let* ((name (plist-get call :name))
          (tool (or (plist-get call :tool) (lispm-get-tool name)))
          (input (plist-get call :input))
-         (root (lispm-agent-root agent))
+         (root (lispm-principal-root agent))
          (default-directory root)
          (lispm-current-agent agent)
          (parsed-args (and tool
@@ -405,7 +405,7 @@ Returns the list of lifted call IDs (empty if fewer than 2 calls qualify or
 IDs before invoking the kernel, FINISH-FN as `(ID TEXT ERRORP)' for each
 completed lifted call, or FALLBACK-FN as `(ID)' on transport/submit fallback."
   (let ((rt (and lispm-algebraic-plan-auto-lift
-                 (lispm-algebraic-plan-runtime (lispm-agent-root agent)))))
+                 (lispm-algebraic-plan-runtime (lispm-principal-root agent)))))
     (when rt
       (let ((specs '()))
         (dolist (entry entries)
@@ -413,7 +413,7 @@ completed lifted call, or FALLBACK-FN as `(ID)' on transport/submit fallback."
             (push spec specs)))
         (setq specs (nreverse specs))
         (when (>= (length specs) 2)
-          (let* ((root (lispm-agent-root agent))
+          (let* ((root (lispm-principal-root agent))
                  (plan (cons :par (mapcar (lambda (s) (plist-get s :form)) specs)))
                  (sandbox (lispm-algebraic-plan-sandbox-policy root :read-only))
                  (lifted-ids (mapcar (lambda (s) (plist-get s :id)) specs)))
@@ -421,7 +421,7 @@ completed lifted call, or FALLBACK-FN as `(ID)' on transport/submit fallback."
               (funcall start-fn lifted-ids))
             (condition-case nil
                 (lispm-algebraic-plan--invoke
-                 rt plan root sandbox (lispm-agent-id agent)
+                 rt plan root sandbox (lispm-principal-id agent)
                  (lambda (status payload)
                    (cond
                     ((eq status 'success)
@@ -502,6 +502,9 @@ enforces the active Algebraic Sandbox policy derived from `lispm-sandbox'."
   :async t
   :permission read
   :deferred t
+  :for (lambda (agent)
+         (lispm-algebraic-plan-available-p
+          (and agent (lispm-principal-root agent))))
   (let* ((agent lispm-current-agent)
          (root (lispm-tools-root))
          (rt (lispm-algebraic-plan-runtime root)))
@@ -515,7 +518,7 @@ enforces the active Algebraic Sandbox policy derived from `lispm-sandbox'."
                            (other (error "Unsupported run_plan mode %S (expected \"read-only\" or \"staged\")" other))))
                  (sandbox (lispm-algebraic-plan-sandbox-policy root preset)))
             (lispm-algebraic-plan--invoke
-             rt form root sandbox (and agent (lispm-agent-id agent))
+             rt form root sandbox (and agent (lispm-principal-id agent))
              (lambda (status payload)
                (if (eq status 'success)
                    (funcall done (lispm-algebraic-plan--format-plan-payload payload) nil)

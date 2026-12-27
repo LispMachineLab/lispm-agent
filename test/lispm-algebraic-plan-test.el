@@ -207,5 +207,54 @@
               (should (string-match-p "staged-patches (1)" (nth 0 got))))))
       (delete-directory tmp t))))
 
+(ert-deftest lispm-algebraic-plan-test-run-plan-hidden-when-disabled ()
+  "`run_plan' is completely hidden from `lispm-tools-allowed-p' when disabled."
+  (let* ((tmp (make-temp-file "lispm-ap-for-" t))
+         (agent (lispm-principal--create :name 'test :id "a4" :root tmp :tools t)))
+    (unwind-protect
+        (progn
+          (let ((lispm-algebraic-plan-runtime-function (lambda (_dir) nil)))
+            (should-not (lispm-tools-allowed-p agent "run_plan")))
+          (let ((lispm-algebraic-plan-runtime-function (lambda (_dir) 'fake-rt)))
+            (cl-letf (((symbol-function 'lispm-kernel-live-p) (lambda (_) t))
+                      ((symbol-function 'lispm-kernel-feature-p) (lambda (_ f) (eq f :experimental-plan))))
+              (should (lispm-tools-allowed-p agent "run_plan")))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-algebraic-plan-test-principal-struct-compat ()
+  "Path A works with a bare `lispm-principal' (not only `lispm-agent')."
+  (let* ((tmp (make-temp-file "lispm-ap-principal-" t))
+         (principal (lispm-principal--create :name 'ext :id "ext-1" :root tmp :tools t)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "p1.txt" tmp) (insert "p1\n"))
+          (with-temp-file (expand-file-name "p2.txt" tmp) (insert "p2\n"))
+          (let* ((seen-owner nil)
+                 (results nil)
+                 (lispm-algebraic-plan-runtime-function (lambda (_dir) 'fake-rt))
+                 (lispm-algebraic-plan-runner-function
+                  (lambda (_rt _plan &rest args)
+                    (setq seen-owner (plist-get args :owner))
+                    (funcall (plist-get args :on-result)
+                             'success
+                             (list :ok t
+                                   :results (list (list :id "c1" :value "p1\n")
+                                                  (list :id "c2" :value "p2\n")))))))
+            (cl-letf (((symbol-function 'lispm-kernel-live-p) (lambda (_) t))
+                      ((symbol-function 'lispm-kernel-feature-p) (lambda (_ f) (eq f :experimental-plan)))
+                      ((symbol-function 'lispm-kernel-exec-owner-id) (lambda (id) (if (equal id "ext-1") 1001 4))))
+              (let ((lifted
+                     (lispm-algebraic-plan-try-lift-batch
+                      principal
+                      (list (cons "c1" (list :name "read_file" :input '((path . "p1.txt"))))
+                            (cons "c2" (list :name "read_file" :input '((path . "p2.txt")))))
+                      nil
+                      (lambda (id text errp) (push (list id text errp) results))
+                      (lambda (_id) (ert-fail "unexpected fallback")))))
+                (should (equal lifted '("c1" "c2")))
+                (should (= seen-owner 1001))
+                (should (= (length results) 2))))))
+      (delete-directory tmp t))))
+
 (provide 'lispm-algebraic-plan-test)
 ;;; lispm-algebraic-plan-test.el ends here
