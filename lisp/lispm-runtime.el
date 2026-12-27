@@ -59,6 +59,7 @@
 (require 'lispm-transcript)
 (require 'lispm-api)
 (require 'lispm-tools)
+(require 'lispm-tool-buffers)
 (require 'lispm-inbox)
 (require 'lispm-journal)
 (require 'lispm-session)

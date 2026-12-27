@@ -1,0 +1,533 @@
+;;; lispm-chat-edits-test.el --- Tests for commands, chat, and inline edits  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+
+;; Tests for commands, chat, and inline edits.
+
+;;; Code:
+
+(require 'lispm-test-helpers)
+
+;;;; Commands
+
+(ert-deftest lispm-test-commands ()
+  "The user-facing commands run and show what they promise."
+  (lispm-test-env
+    (with-temp-file (expand-file-name "a.txt" project) (insert "x\n"))
+    (let ((agent (lispm-defagent tester "Test agent." :root project :policy '((write . auto)))))
+      (setq lispm-test--scripts
+            `((tester ,(lispm-test--msg "tool_use"
+                                        (lispm-test--tool "t1" "edit_file"
+                                                          '((why . "w") (path . "a.txt")
+                                                            (old_text . "x") (new_text . "y"))))
+                      ,(lispm-test--msg "end_turn" (lispm-test--text "ok")))))
+      (lispm-tell agent "change x")
+      (should (lispm-test--wait (lispm-test--idle-p agent)))
+      (lispm-turn-diff agent)
+      (should (string-match-p "^-x\n\\+y" (with-current-buffer "*lispm-diff*" (buffer-string))))
+      (lispm-show-request agent)
+      (should (string-match-p "\"note\": \"Nothing to send"
+                              (with-current-buffer "*lispm-request: tester*" (buffer-string))))
+      (lispm-dashboard)
+      (should (string-match-p "tester +tester +project +idle" (with-current-buffer "*lispm-agents*" (buffer-string))))
+      (lispm-mode-line-mode 1)
+      (unwind-protect
+          (progn
+            (should-not (lispm--mode-line))
+            (lispm-set-state agent 'waiting)
+            (should (equal (substring-no-properties (lispm--mode-line)) " λ[tester!]"))
+            (lispm-set-state agent 'idle))
+        (lispm-mode-line-mode -1))
+      (kill-buffer "*lispm-diff*")
+      (kill-buffer "*lispm-request: tester*")
+      (kill-buffer "*lispm-agents*"))))
+
+(ert-deftest lispm-test-chat-italics ()
+  "Replies show Markdown emphasis, *TEXT* or _TEXT_, in italics, but not
+inside words, as in 2*3*4 or snake_case, nor inside code."
+  (let ((italic (lambda (text)
+                  (let ((shown (lispm-chat--inline text)))
+                    (list (substring-no-properties shown)
+                          (apply #'string (seq-filter (lambda (i) (memq 'italic (ensure-list (get-text-property i 'face shown))))
+                                                      (number-sequence 0 (1- (length shown)))))
+                          shown)))))
+    (pcase-let ((`(,text ,_ ,shown) (funcall italic "Playing *Calm* from _Quiet Rooms_.")))
+      (should (equal text "Playing Calm from Quiet Rooms."))
+      (should (memq 'italic (ensure-list (get-text-property 8 'face shown))))
+      (should (memq 'italic (ensure-list (get-text-property 18 'face shown))))
+      (should-not (get-text-property 0 'face shown)))
+    (dolist (plain '("2*3*4 is 24" "run_shell and snake_case_names" "* a list item" "code `a*b*c` stays"))
+      (pcase-let ((`(,text ,_ ,shown) (funcall italic plain)))
+        (should (equal text (string-replace "`" "" plain)))
+        (should-not (seq-some (lambda (i) (memq 'italic (ensure-list (get-text-property i 'face shown))))
+                              (number-sequence 0 (1- (length shown)))))))
+    (should (equal (car (funcall italic "**bold** and *it* and *more*")) "bold and it and more"))))
+
+(ert-deftest lispm-test-chat-streaming-markdown ()
+  "A reply streaming in is drawn from its complete lines, kept as drawn,
+and its last line, as `lispm-chat-markdown' draws it whole with nothing
+presented: at every step, inside code blocks and after them, and from
+the start again for another reply."
+  (with-temp-buffer
+    (let ((text "# Plan\nRun `ls` and **then** *this*.\n[[buffer:*lispm assistant@project<2>*][Other chat]]\n[[file:**draft**.el::2][Draft]]\n```sh\nmake test\n\n```\nDone, see `README.md`.\n\nNext"))
+      (dotimes (k (1+ (length text)))
+        (let ((part (substring text 0 k)))
+          (should (equal-including-properties (lispm-chat--streaming-markdown part)
+                                              (lispm-chat-markdown part t)))))
+      (should (equal (car lispm-chat-streamed) (string-remove-suffix "Next" text)))
+      (should (equal-including-properties (lispm-chat--streaming-markdown "Other\n*reply*")
+                                          (lispm-chat-markdown "Other\n*reply*" t))))))
+
+(ert-deftest lispm-test-chat-org-link-targets ()
+  "Markdown rendering preserves the literal targets of Org links."
+  (lispm-test-env
+    (let ((default-directory project))
+      (dolist (name '("*lispm assistant@lisp_machine<2>*"
+                      "**double stars**" "`literal`_name"))
+        (let* ((link (format "[[buffer:%s][Other session]]" name))
+               (shown (lispm-chat--present
+                       (lispm-chat-markdown (concat "**Open** " link " and *continue*.")))))
+          (should (equal (substring-no-properties shown) (concat "Open " link " and continue.")))
+          (should (equal (lispm-test--object shown "Other session") (list 'buffer name)))))
+      (dolist (name '("*draft*.el" "**draft**.el" "`draft`.el" "_draft_.el"))
+        (let* ((file (expand-file-name name project))
+               (link (format "[[file:%s::2][Draft]]" name)))
+          (lispm-test--write file "one\ntwo\n")
+          (let ((shown (lispm-chat--present (lispm-chat-markdown link))))
+            (should (equal (substring-no-properties shown) link))
+            (should (equal (lispm-test--object shown "Draft") (list 'file file 2)))))))))
+
+(ert-deftest lispm-test-chat-live-reply-presented-once ()
+  "A reply streaming in presents nothing it names: that is looked up once,
+when it is complete."
+  (let ((presented 0))
+    (cl-letf (((symbol-function 'lispm-present-code) (lambda (code &rest _) (cl-incf presented) code))
+              ((symbol-function 'lispm-present-text) (lambda (text &rest _) (cl-incf presented) text)))
+      (with-temp-buffer
+        (should (string-search "ls" (lispm-chat--item (list :kind 'text :text "Run `ls` now" :live t))))
+        (should (= presented 0))
+        (lispm-chat--item (list :kind 'text :text "Run `ls` now"))
+        (should (= presented 2))))))
+
+(ert-deftest lispm-test-chat-items ()
+  "The chat reads the conversation, and only it, out of the org document."
+  (with-temp-buffer
+    (insert (lispm-transcript-header "t" '(("agent" . "t")))
+            (lispm-transcript-section "System" "be brief")
+            (lispm-transcript-section "Summary" "Earlier, we met.")
+            (lispm-transcript-section "User" "* starred\nhello")
+            "* User :ignore:\nnot sent\n"
+            (lispm-transcript-section "Message from bob" "ping")
+            (lispm-transcript-section "Event: timer" "tick")
+            "* Assistant\n")
+    (org-mode)
+    (lispm-transcript-insert-blocks
+     (list (lispm-test--thinking "Pondering deeply" "sig")
+           (lispm-test--text "Let me look.")
+           (lispm-test--tool "t1" "read_file" '((path . "a.txt"))))
+     (lambda (_) "WAITING"))
+    (insert (lispm-transcript-section "Note" "Continued elsewhere."))
+    (let ((items (lispm-chat-items (current-buffer))))
+      (should (equal (mapcar (lambda (i) (plist-get i :kind)) items)
+                     '(summary user user event thought text tool note)))
+      (should (equal (plist-get (nth 1 items) :text) "* starred\nhello"))
+      (should (equal (plist-get (nth 2 items) :from) "bob"))
+      (should (equal (plist-get (nth 4 items) :text) "Pondering deeply"))
+      (should (equal (plist-get (nth 6 items) :state) "WAITING"))
+      (should (equal (plist-get (nth 6 items) :input) '((path . "a.txt"))))))
+  ;; A response streaming in.
+  (with-temp-buffer
+    (insert (lispm-transcript-section "User" "hi"))
+    (let ((start (point-marker)))
+      ;; Marked as `lispm--live-insert' marks what streams in.
+      (insert "* Assistant\n"
+              (propertize "weighing options" 'face 'shadow 'lispm-live 'thinking) "\n"
+              (propertize "Here is a\n* heading-like line\n" 'lispm-live 'text)
+              (propertize "-> edit_file ...\n" 'face 'shadow 'lispm-live '(tool . "edit_file")))
+      (setq lispm--live (cons start (point-marker))))
+    (let ((items (lispm-chat-items (current-buffer))))
+      (should (equal (mapcar (lambda (i) (plist-get i :kind)) items) '(user thought text tool)))
+      (should (equal (plist-get (nth 2 items) :text) "Here is a\n* heading-like line"))
+      (should (equal (plist-get (nth 3 items) :state) "WRITING"))
+      (should (equal (plist-get (nth 3 items) :name) "edit_file")))))
+
+(ert-deftest lispm-test-chat-tools ()
+  "Each tool's calls are shown as the chat's table says: under their name,
+an MCP server's as SERVER:TOOL, a tool the table does not know by its own
+name; long results are cut to a few lines and say how many more there are."
+  (should (equal (lispm-chat-tool-name "read_file") "Read"))
+  (should (equal (lispm-chat-tool-name "mcp__fake__echo") "fake:echo"))
+  (should (equal (lispm-chat-tool-name "made_up") "made_up"))
+  (should (equal (lispm-chat-tool-text "edit_definition" :question '((name . "foo")) nil "foo")
+                 "Do you want to make this edit to foo?"))
+  (should (equal (lispm-chat-tool-text "write_skill" :title '((name . "web")) nil nil)
+                 "Write the skill web"))
+  (should-not (lispm-chat-tool-text "read_file" :title nil nil nil))
+  (should (equal (lispm-chat--preview '("a" "b") 3 nil) '("a" "b")))
+  (let ((cut (lispm-chat--preview '("a" "b" "c" "d") 2 nil)))
+    (should (equal (seq-take cut 2) '("a" "b")))
+    (should (string-match-p "+2 lines" (nth 2 cut))))
+  (should (equal (lispm-chat--preview '("a" "b" "c" "d") 2 t) '("a" "b" "c" "d"))))
+
+(ert-deftest lispm-test-chat-streaming ()
+  "A response streams into the chat; an edit before it still shows."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (session (lispm-agent-buffer agent)))
+      (with-current-buffer session
+        (goto-char (point-max))
+        (insert "hello\n"))
+      (lispm--live-begin agent)
+      (lispm--live-insert agent 'text "Partial")
+      (should (string-match-p "^λ >> hello\n\n⏺ Partial$" (lispm-test--chat-text chat)))
+      (lispm--live-insert agent 'text " answer")
+      (should (string-match-p "^⏺ Partial answer$" (lispm-test--chat-text chat)))
+      ;; Only the items drawn now are remembered, not each step of the response.
+      (with-current-buffer chat
+        (should-not (seq-find (lambda (item) (equal (plist-get item :text) "Partial"))
+                              (hash-table-keys lispm-chat-rendered))))
+      (with-current-buffer session
+        (goto-char (point-min))
+        (search-forward "hello")
+        (replace-match "howdy"))
+      (should (string-match-p "^λ >> howdy$" (lispm-test--chat-text chat)))
+      (lispm-turns-live-delete agent)
+      (should-not (string-match-p "Partial" (lispm-test--chat-text chat))))))
+
+(ert-deftest lispm-test-live-segments ()
+  "What streams into a response is read back as it came, each piece of its
+kind; a call being written also says so as the agent's activity."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (_chat (lispm-chat agent))
+           (session (lispm-agent-buffer agent)))
+      (lispm--live-begin agent)
+      (lispm--live-insert agent 'thinking "Let me see")
+      (lispm--live-insert agent 'text "Here it is.")
+      (lispm--live-insert agent 'tool "edit_file")
+      (should (equal (lispm-live-segments session)
+                     '((:kind thinking :text "Let me see")
+                       (:kind text :text "Here it is.")
+                       (:kind tool :name "edit_file"))))
+      (should (equal (lispm-agent-activity agent) '(writing . "edit_file")))
+      (should (equal (lispm-agent-status agent) "writing a edit_file call"))
+      (lispm-turns-live-delete agent)
+      (should-not (lispm-live-region session))
+      (should-not (lispm-live-segments session)))))
+
+(ert-deftest lispm-test-chat-turn ()
+  "A turn through the chat: send, see the calls, approve with 1, expand, commands."
+  (lispm-test-env
+    (with-temp-file (expand-file-name "a.txt" project) (insert "hello world\n"))
+    (let* ((agent (lispm-start 'assistant project))
+           (name (lispm-agent-name agent))
+           (chat (lispm-chat agent))
+           (session (lispm-agent-buffer agent)))
+      (setq lispm-test--scripts
+            `((,name
+               ,(lispm-test--msg "tool_use" (lispm-test--text "Reading.")
+                                 (lispm-test--tool "t1" "read_file" '((path . "a.txt"))))
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "t2" "edit_file"
+                                                   '((why . "Greet Lisp") (path . "a.txt")
+                                                     (old_text . "world") (new_text . "lisp"))))
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Done, **greeted**.")))))
+      ;; The org document is storage, out of sight; the chat is what shows.
+      (should (string-prefix-p " " (buffer-name session)))
+      (should (eq (buffer-local-value 'major-mode chat) 'lispm-chat-mode))
+      (should (string-match-p "Welcome to LispM" (lispm-test--chat-text chat)))
+      ;; The cursor is drawn where the input ends, not after the hints below it.
+      (with-current-buffer chat
+        (dolist (input '("" "typed"))
+          (lispm-chat-set-input input)
+          (let ((footer (overlay-get lispm-chat--footer 'after-string)))
+            (should (= (overlay-start lispm-chat--footer) (point-max)))
+            (should (get-text-property 0 'cursor footer))
+            (should-not (eq (aref footer 0) ?\n))))
+        (lispm-chat-set-input ""))
+      (lispm-test--chat-type chat "Greet lisp")
+      (should (lispm-test--wait (lispm-test--previewed agent)))
+      (let ((text (lispm-test--chat-text chat)))
+        (should (string-match-p "^λ >> Greet lisp$" text))
+        (should (string-match-p "^⏺ Reading\\.$" text))
+        (should (string-match-p "^⏺ Read(a\\.txt)\n  ⎿  Read 1 line$" text))
+        (should (string-match-p "⏺ Update(a\\.txt)\n  ⎿  Waiting for your approval…" text))
+        (should (string-match-p "│ Edit file" text))
+        (should (string-match-p "│   -hello world" text))
+        (should (string-match-p "│   \\+hello lisp" text))
+        (should (string-match-p "Do you want to make this edit to a\\.txt\\?" text))
+        (should (string-match-p "❯ 1\\. Yes" text)))
+      ;; The drawn conversation cannot be edited; typing there goes to the input.
+      (with-current-buffer chat
+        (goto-char (point-min))
+        (should-error (insert "x") :type 'text-read-only))
+      (lispm-test--chat-key chat "1")
+      (should (lispm-test--wait (lispm-test--idle-p agent)))
+      (should (equal (lispm-test--file project "a.txt") "hello lisp\n"))
+      (let ((text (lispm-test--chat-text chat)))
+        (should (string-match-p
+                 "⏺ Update(a\\.txt)\n  ⎿  Updated a\\.txt with 1 addition and 1 removal" text))
+        (should (string-match-p "^⏺ Done, greeted\\.$" text))
+        (should-not (string-match-p "Do you want" text)))
+      ;; TAB shows a result in full.
+      (with-current-buffer chat
+        (goto-char (point-min))
+        (search-forward "Read(a.txt)")
+        (lispm-chat-toggle))
+      (should (string-match-p "⎿       1\thello world" (lispm-test--chat-text chat)))
+      ;; Slash commands and history.
+      (lispm-test--chat-type chat "/model other-model")
+      (should (equal (lispm-agent-model agent) "other-model"))
+      (with-current-buffer chat
+        (lispm-chat-history-previous)
+        (should (equal (lispm-chat--input) "/model other-model"))
+        (lispm-chat-set-input ""))
+      ;; Closing the chat ends the agent and its session.
+      (kill-buffer chat)
+      (should-not (buffer-live-p session))
+      (should-not (lispm-get-agent name t)))))
+
+;;;; Edits shown where they happen
+
+(defun lispm-test--apply-hunks (old new hunks)
+  "OLD with HUNKS, line ranges of OLD and NEW, replaced by NEW's lines."
+  (let ((at 0) parts)
+    (pcase-dolist (`(,of ,ot ,nf ,nt) hunks)
+      (push (substring old at of) parts)
+      (push (substring new nf nt) parts)
+      (setq at ot))
+    (push (substring old at) parts)
+    (apply #'concat (nreverse parts))))
+
+(ert-deftest lispm-test-edits-hunks ()
+  "Changed lines are found as few, small hunks that turn the old text into the new."
+  (pcase-dolist (`(,old ,new ,count)
+                 '(("a\nb\nc\n" "a\nb\nc\n" 0)
+                   ("a\nb\nc\n" "a\nB\nc\n" 1)
+                   ("a\nb\nc\nd\ne\n" "A\nb\nc\nd\nE\n" 2)
+                   ("a\nb\n" "a\nb\nc\n" 1)
+                   ("a\nb\nc\n" "a\nc\n" 1)
+                   ("" "x\ny" 1)
+                   ("x\ny" "" 1)
+                   ("a\nb" "a\nc" 1)
+                   ("λ\n→\n∀\n" "λ\n∀\n→\n" 2)))
+    (let ((hunks (lispm-edits--hunks old new)))
+      (should (= (length hunks) count))
+      (should (equal (lispm-test--apply-hunks old new hunks) new))))
+  ;; One changed line in a long text is one small hunk.
+  (let* ((old (mapconcat (lambda (i) (format "line %d\n" i)) (number-sequence 1 500) ""))
+         (new (string-replace "line 250\n" "line two hundred fifty\n" old)))
+    (pcase (lispm-edits--hunks old new)
+      (`((,of ,ot ,nf ,nt))
+       (should (equal (substring old of ot) "line 250\n"))
+       (should (equal (substring new nf nt) "line two hundred fifty\n")))
+      (hunks (ert-fail (list "Expected one hunk" hunks))))))
+
+(ert-deftest lispm-test-edits-partial-json ()
+  "The input of a call being written is read as far as it goes."
+  (pcase-dolist (`(,json ,members)
+                 '(("" nil)
+                   ("{" nil)
+                   ("{\"pa" nil)
+                   ("{\"path\"" nil)
+                   ("{\"path\": " nil)
+                   ("{\"path\": \"a.txt\", \"content\": \"hel" ((path . "a.txt") (content . "hel")))
+                   ("{\"content\": \"a\\nb\\" ((content . "a\nb")))
+                   ("{\"content\": \"x\\u00" ((content . "x")))
+                   ("{\"content\": \"x\\u00e9" ((content . "xé")))
+                   ("{\"t\": \"say \\\"hi\\\" now" ((t . "say \"hi\" now")))
+                   ("{\"t\": \"a\\\\" ((t . "a\\")))
+                   ("{\"a\": tru" nil)
+                   ("{\"a\": 12" nil)
+                   ("{\"a\": 12, \"b\": true, \"c\": null" ((a . 12) (b . t) (c . :null)))
+                   ("{\"a\": [1, 2], \"b\": {\"c\": \"d\"}, \"e\": \"f\"}"
+                    ((a . [1 2]) (b . ((c . "d"))) (e . "f")))))
+    (should (equal (lispm-edits--partial-json json) members))))
+
+(defun lispm-test--edit-overlays (buffer)
+  "The overlays showing edits in BUFFER, as (START END . PROPERTIES)."
+  (with-current-buffer buffer
+    (mapcar (lambda (o)
+              (append (list (overlay-start o) (overlay-end o))
+                      (cl-loop for key in '(face display before-string)
+                               for value = (overlay-get o key)
+                               when value append (list key (if (stringp value)
+                                                               (substring-no-properties value)
+                                                             value)))))
+            (seq-filter (lambda (o) (overlay-get o 'lispm-edits))
+                        (overlays-in (point-min) (point-max))))))
+
+(ert-deftest lispm-test-edits-window ()
+  "A change comes into view in place of another file, never over the chat."
+  (lispm-test-with-edits
+    (let ((a (find-file-noselect (expand-file-name "a.txt" project)))
+          (b (find-file-noselect (expand-file-name "b.txt" project)))
+          (chat (generate-new-buffer "*test chat*")))
+      (unwind-protect
+          (save-window-excursion
+            (with-current-buffer chat (setq major-mode 'lispm-chat-mode))
+            (delete-other-windows)
+            (switch-to-buffer chat)
+            ;; Only the chat in view: a window is split off for the file.
+            (let ((window (lispm-edits--window a)))
+              (should (eq (window-buffer window) a))
+              (should (eq (window-buffer (selected-window)) chat)))
+            ;; Another file in view: the change takes its place.
+            (let ((window (lispm-edits--window b)))
+              (should (eq (window-buffer window) b))
+              (should-not (get-buffer-window a))
+              (should (eq (window-buffer (selected-window)) chat))
+              (should (= (length (window-list)) 2))))
+        (kill-buffer chat)))))
+
+(ert-deftest lispm-test-edits-typed-in ()
+  "A change is typed in over what it replaced, then shows as it is."
+  (lispm-test-with-edits
+    (let ((file (expand-file-name "a.el" project))
+          (agent (lispm-defagent tester "Test agent." :root project)))
+      (lispm-test--write file "(defun a ()\n  1)\n\n(provide 'a)\n")
+      (let ((buffer (find-file-noselect file)))
+        (should (equal (lispm-test--call agent "edit_file" '((path . "a.el") (old_text . "  1)")
+                                                              (new_text . "  \"one\"\n  2)")))
+                       '("Replaced 1 occurrence in a.el." . nil)))
+        ;; The text is the new one at once; only the display lags.
+        (should (equal (lispm-test--file project "a.el")
+                       "(defun a ()\n  \"one\"\n  2)\n\n(provide 'a)\n"))
+        (should (get-buffer-window buffer))
+        (let* ((show (car lispm-edits--shows))
+               (start (lispm-edits--show-start show))
+               (overlays (lispm-test--edit-overlays buffer)))
+          (should (eq (lispm-edits--show-agent show) agent))
+          (should (> (lispm-edits--show-type show) 0))
+          ;; What was replaced lingers above the change.
+          (should (seq-some (lambda (o) (equal (plist-get (cddr o) 'before-string) "  1)\n"))
+                            overlays))
+          ;; What is not typed in yet is hidden behind the agent's cursor.
+          (should (seq-some (lambda (o) (string-match-p "λ tester" (or (plist-get (cddr o) 'display) "")))
+                            overlays))
+          (lispm-edits--tick (+ start (lispm-edits--show-type show) 0.01))
+          (setq overlays (lispm-test--edit-overlays buffer))
+          (should-not (seq-some (lambda (o) (plist-get (cddr o) 'display)) overlays))
+          ;; Then it is over.
+          (lispm-edits--tick (+ start 100))
+          (should-not lispm-edits--shows)
+          (should-not (lispm-test--edit-overlays buffer))
+          (should-not lispm-edits--timer))))))
+
+(ert-deftest lispm-test-edits-proposed ()
+  "A call awaiting approval shows its change in place, until it is made or refused."
+  (lispm-test-with-edits
+    (lispm-test--write (expand-file-name "a.txt" project) "hello world\nbye\n")
+    (let ((agent (lispm-defagent tester "Test agent." :root project)))
+      (setq lispm-test--scripts
+            `((tester
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "e1" "edit_file"
+                                                   '((path . "a.txt") (old_text . "world")
+                                                     (new_text . "lisp"))))
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "e2" "write_file"
+                                                   '((path . "new.txt") (content . "fresh\n"))))
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Done.")))))
+      (lispm-tell agent "Greet lisp")
+      (should (lispm-test--wait (lambda () (eq (lispm-agent-state agent) 'waiting))))
+      (let* ((buffer (get-file-buffer (expand-file-name "a.txt" project)))
+             (overlays (lispm-test--edit-overlays buffer)))
+        ;; The line it would change, struck out; the new one below; who asks.
+        (should (member '(1 13 face lispm-edits-proposed-removed) overlays))
+        (should (seq-some (lambda (o) (equal (plist-get (cddr o) 'before-string) "hello lisp\n"))
+                          overlays))
+        (should (seq-some (lambda (o) (string-match-p "λ tester · awaiting approval"
+                                                      (or (plist-get (cddr o) 'before-string) "")))
+                          overlays))
+        (should (equal (lispm-test--file project "a.txt") "hello world\nbye\n"))
+        (lispm-resolve agent "e1" 'approve)
+        ;; Made: the proposal goes, and the change, seen already, is not typed in again.
+        (should (equal (lispm-test--file project "a.txt") "hello lisp\nbye\n"))
+        (should-not (lispm-edits--proposal "e1"))
+        (should (= (lispm-edits--show-type (car lispm-edits--shows)) 0)))
+      ;; A new file is shown in a buffer made for it, which goes when refused.
+      (should (lispm-test--wait (lambda () (lispm-edits--proposal "e2"))))
+      (let ((buffer (lispm-edits--proposal-buffer (lispm-edits--proposal "e2"))))
+        (should (seq-some (lambda (o) (string-match-p "awaiting approval \nfresh\n"
+                                                      (or (plist-get (cddr o) 'before-string) "")))
+                          (lispm-test--edit-overlays buffer)))
+        (lispm-resolve agent "e2" 'deny "No new files.")
+        (should (lispm-test--wait (lispm-test--idle-p agent)))
+        (should-not (lispm-edits--proposal "e2"))
+        (should-not (buffer-live-p buffer))
+        (should-not (file-exists-p (expand-file-name "new.txt" project)))))))
+
+(ert-deftest lispm-test-edits-proposed-reverted ()
+  "A proposal over a buffer that is reverted is made again from its new text."
+  (lispm-test-with-edits
+    (let ((file (expand-file-name "a.txt" project))
+          (agent (lispm-defagent tester "Test agent." :root project)))
+      (lispm-test--write file "hello world\nbye\n")
+      (setq lispm-test--scripts
+            `((tester
+               ,(lispm-test--msg "tool_use"
+                                 (lispm-test--tool "e1" "edit_file"
+                                                   '((path . "a.txt") (old_text . "world")
+                                                     (new_text . "lisp"))))
+               ,(lispm-test--msg "end_turn" (lispm-test--text "Done.")))))
+      (lispm-tell agent "Greet lisp")
+      (should (lispm-test--wait (lambda () (eq (lispm-agent-state agent) 'waiting))))
+      (should (equal (lispm-edits--proposal-text (lispm-edits--proposal "e1")) "hello lisp\nbye\n"))
+      (lispm-test--change-on-disk file "hello world\nbye\nmore\n")
+      (with-current-buffer (find-buffer-visiting file) (revert-buffer t t t))
+      (should (equal (lispm-edits--proposal-text (lispm-edits--proposal "e1"))
+                     "hello lisp\nbye\nmore\n"))
+      ;; A call that no longer makes sense shows nothing.
+      (lispm-test--change-on-disk file "hello there\n")
+      (with-current-buffer (find-buffer-visiting file) (revert-buffer t t t))
+      (should-not (lispm-edits--proposal "e1"))
+      (should-not (lispm-test--edit-overlays (find-buffer-visiting file)))
+      (lispm-resolve agent "e1" 'deny "Never mind.")
+      (should (lispm-test--wait (lispm-test--idle-p agent))))))
+
+(ert-deftest lispm-test-edits-streamed ()
+  "While the model writes a call, the change grows in place as its input arrives."
+  (lispm-test-with-edits
+    (lispm-test--write (expand-file-name "a.txt" project) "one\ntwo\nthree\n")
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (pieces '("{\"path\": \"a.txt\", \"old_text\": \"two\\n\", \"new_te"
+                     "xt\": \"deux\\nzw"
+                     "ei\\n\"}"))
+           (lispm-api-function
+            (lambda (_backend _request &rest callbacks)
+              ;; Stream the call's input, and never finish.
+              (let ((json ""))
+                (dolist (piece pieces)
+                  (setq json (concat json piece))
+                  (funcall (plist-get callbacks :on-delta) 'tool-input
+                           (list :id "s1" :name "edit_file" :json json))))
+              nil))
+           (buffer (find-file-noselect (expand-file-name "a.txt" project))))
+      (lispm-tell agent "Translate two")
+      (should (lispm-test--wait (lambda () (lispm-edits--proposal "s1"))))
+      (let ((p (lispm-edits--proposal "s1")))
+        (should (lispm-edits--proposal-streaming p))
+        (should (equal (lispm-edits--proposal-text p) "one\ndeux\nzwei\nthree\n"))
+        (should (member '(5 9 face lispm-edits-proposed-removed) (lispm-test--edit-overlays buffer)))
+        (should (seq-some (lambda (o) (string-match-p "λ tester · writing…"
+                                                      (or (plist-get (cddr o) 'before-string) "")))
+                          (lispm-test--edit-overlays buffer))))
+      ;; The text cut short is shown as far as it goes.
+      (lispm-edits--input agent (list :id "s1" :name "edit_file"
+                                      :json "{\"path\": \"a.txt\", \"old_text\": \"two\\n\", \"new_text\": \"de"))
+      (lispm-edits--written "s1")
+      (should (equal (lispm-edits--proposal-text (lispm-edits--proposal "s1")) "one\ndethree\n"))
+      ;; Stopped before it was done: nothing remains.
+      (lispm-abort agent)
+      (should (lispm-test--wait (lispm-test--idle-p agent)))
+      (should-not (lispm-edits--proposal "s1"))
+      (should-not (lispm-test--edit-overlays buffer))
+      (should (equal (lispm-test--file project "a.txt") "one\ntwo\nthree\n")))))
+
+(provide 'lispm-chat-edits-test)
+;;; lispm-chat-edits-test.el ends here

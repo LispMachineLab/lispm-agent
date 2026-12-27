@@ -193,6 +193,13 @@ began with: a turn that changed nothing leaves no ref.")
           (push file kept))))
     (nreverse kept)))
 
+(defun lispm-journal--git-output (&rest args)
+  "Run `git' with ARGS and return trimmed stdout on exit 0, else nil."
+  (with-temp-buffer
+    (when (zerop (apply #'call-process "git" nil '(t nil) nil args))
+      (let ((out (string-trim (buffer-string))))
+        (and (not (string-empty-p out)) out)))))
+
 (defun lispm-journal--commit-direct (top dir index files ref message author parent same callback)
   "Commit FILES of TOP to journal DIR using direct `git' invocations.
 INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME, and CALLBACK are as for
@@ -200,8 +207,7 @@ INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME, and CALLBACK are as for
   (run-at-time
    0 nil
    (lambda ()
-     (let ((tree nil)
-           (commit nil))
+     (let (tree commit)
        (condition-case err
            (let* ((process-environment (cons (concat "GIT_INDEX_FILE=" index)
                                              (lispm-journal--environment dir top)))
@@ -209,50 +215,32 @@ INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME, and CALLBACK are as for
                   (eligible (lispm-journal--eligible-files top files)))
              (call-process "git" nil nil nil "add" "-u")
              (when (or (null eligible)
-                       (zerop
-                        (with-temp-buffer
-                          (dolist (file eligible)
-                            (insert "./" file "\0"))
-                          (call-process-region
-                           (point-min) (point-max) "git" nil nil nil
-                           "add" "-f" "-A" "--pathspec-from-file=-"
-                           "--pathspec-file-nul"))))
-               (let ((written (with-temp-buffer
-                                (when (zerop (call-process "git" nil '(t nil) nil "write-tree"))
-                                  (string-trim (buffer-string))))))
-                 (cond
-                  ((or (null written) (string-empty-p written))
-                   nil)
-                  ((and (stringp same) (not (string-empty-p same)) (equal written same))
-                   (call-process "git" nil nil nil "update-ref" "-d" ref)
-                   (setq tree written
-                         commit nil))
-                  (t
-                   (let* ((commit-args
-                           (append (list "-c" "commit.gpgSign=false"
-                                         "-c" (concat "user.name=" author)
-                                         "-c" (concat "user.email=" author "@lispm.invalid")
-                                         "commit-tree" "--no-gpg-sign" written)
-                                   (when parent (list "-p" parent))
-                                   (list "-m" message)))
-                          (created (with-temp-buffer
-                                     (when (zerop (apply #'call-process "git" nil '(t nil) nil commit-args))
-                                       (string-trim (buffer-string))))))
-                     (when (and created (not (string-empty-p created))
-                                (zerop (call-process "git" nil nil nil "update-ref" ref created)))
-                       (let ((refs (with-temp-buffer
-                                     (when (zerop (call-process "git" nil '(t nil) nil
-                                                                "for-each-ref" "--sort=-refname"
-                                                                "--format=%(refname)"
-                                                                (file-name-directory ref)))
-                                       (split-string (buffer-string) "\r?\n" t)))))
-                         (dolist (old (nthcdr lispm-journal-turns refs))
-                           (call-process "git" nil nil nil "update-ref" "-d" old)))
-                       (setq tree written
-                             commit created))))))))
+                       (zerop (with-temp-buffer
+                                (dolist (file eligible) (insert "./" file "\0"))
+                                (call-process-region
+                                 (point-min) (point-max) "git" nil nil nil
+                                 "add" "-f" "-A" "--pathspec-from-file=-" "--pathspec-file-nul"))))
+               (when-let* ((written (lispm-journal--git-output "write-tree")))
+                 (if (and (stringp same) (not (string-empty-p same)) (equal written same))
+                     (progn (call-process "git" nil nil nil "update-ref" "-d" ref)
+                            (setq tree written commit nil))
+                   (when-let* ((created
+                                (apply #'lispm-journal--git-output
+                                       (append (list "-c" "commit.gpgSign=false"
+                                                     "-c" (concat "user.name=" author)
+                                                     "-c" (concat "user.email=" author "@lispm.invalid")
+                                                     "commit-tree" "--no-gpg-sign" written)
+                                               (when parent (list "-p" parent))
+                                               (list "-m" message))))
+                               ((zerop (call-process "git" nil nil nil "update-ref" ref created))))
+                     (when-let* ((out (lispm-journal--git-output
+                                       "for-each-ref" "--sort=-refname" "--format=%(refname)"
+                                       (file-name-directory ref))))
+                       (dolist (old (nthcdr lispm-journal-turns (split-string out "\r?\n" t)))
+                         (call-process "git" nil nil nil "update-ref" "-d" old)))
+                     (setq tree written commit created))))))
          (error
-          (setq tree nil
-                commit nil)
+          (setq tree nil commit nil)
           (message "LispM: taking a snapshot: %S" err)))
        (with-demoted-errors "LispM: taking a snapshot: %S"
          (funcall callback tree commit))))))

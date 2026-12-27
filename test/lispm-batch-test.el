@@ -386,5 +386,22 @@
         (should (string-search "[LispM budget notice: test marker]"
                                (lispm-test--transcript agent)))))))
 
+(ert-deftest lispm-test-batch-timeout-preserves-abort-callback-reply ()
+  "`lispm-batch--run-turns' preserves the callback reply invoked during `lispm-abort' on timeout."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent batch "Batch agent." :root project))
+           (active-cb nil))
+      (cl-letf (((symbol-function 'lispm-tell)
+                 (lambda (_ag _prompt &rest plist)
+                   (setq active-cb (plist-get plist :callback))))
+                ((symbol-function 'lispm-abort)
+                 (lambda (_ag)
+                   (when active-cb
+                     (funcall active-cb "Wrap-up latest reply")))))
+        (let ((outcome (lispm-batch--run-turns
+                        agent "go" project 0.01 (float-time) nil (lambda () 1))))
+          (should (plist-get outcome :timed-out))
+          (should (equal (plist-get outcome :reply) "Wrap-up latest reply")))))))
+
 (provide 'lispm-batch-test)
 ;;; lispm-batch-test.el ends here

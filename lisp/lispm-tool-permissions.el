@@ -27,6 +27,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-agents-context)
 (require 'lispm-sandbox)
 (require 'lispm-tool-core)

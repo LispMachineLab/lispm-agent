@@ -61,6 +61,7 @@
 (require 'project)
 (require 'lispm-core)
 (require 'lispm-tools)
+(require 'lispm-tool-buffers)
 (require 'lispm-develop-core)
 
 ;;;; Tests

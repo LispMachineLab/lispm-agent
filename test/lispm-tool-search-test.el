@@ -207,5 +207,29 @@
         (should-not (string-search "describe_definition_memory" (car result)))
         (should-not (string-search "Tools, which you call" (car result)))))))
 
+(ert-deftest lispm-test-tool-search-ranking ()
+  "Keywords rank tools by their names, then descriptions; select: picks by name."
+  (let ((tools (mapcar (lambda (spec)
+                         (lispm-tool--create :name (car spec) :description (cdr spec) :deferred t))
+                       '(("mcp__p__see" . "Captures a screenshot and an element map.")
+                         ("mcp__p__click" . "Clicks on UI elements or coordinates.")
+                         ("mcp__p__image" . "Screenshot only; use see for element detection.")
+                         ("mcp__g__log" . "Shows the commit log.")))))
+    (should (equal (mapcar #'lispm-tool-name (lispm-tools--find "screenshot" tools 5))
+                   '("mcp__p__see" "mcp__p__image")))
+    (should (equal (mapcar #'lispm-tool-name (lispm-tools--find "click screenshot" tools 1))
+                   '("mcp__p__click")))
+    (should (equal (mapcar #'lispm-tool-name (lispm-tools--find "mcp__p" tools 5))
+                   '("mcp__p__see" "mcp__p__click" "mcp__p__image")))
+    (should (equal (mapcar #'lispm-tool-name (lispm-tools--find "select:mcp__g__log, mcp__p__see" tools 1))
+                   '("mcp__p__see" "mcp__g__log")))
+    (should-not (lispm-tools--find "weather" tools 5))
+    ;; A source's name keeps its tools; the other words rank them.
+    (let ((sources (list (list :name "p" :provides (lambda (name) (string-prefix-p "mcp__p__" name))))))
+      (should (equal (mapcar #'lispm-tool-name (lispm-tools--find "p click" tools 5 sources))
+                     '("mcp__p__click")))
+      (should (equal (mapcar #'lispm-tool-name (lispm-tools--find "p" tools 2 sources))
+                     '("mcp__p__see" "mcp__p__click"))))))
+
 (provide 'lispm-tool-search-test)
 ;;; lispm-tool-search-test.el ends here

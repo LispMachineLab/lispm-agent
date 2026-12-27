@@ -38,6 +38,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-agents)
 (require 'lispm-api)
 (require 'lispm-tools)

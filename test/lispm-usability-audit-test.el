@@ -440,17 +440,17 @@
         (should-error (lispm-chat-send) :type 'user-error)
         (should (equal (lispm-chat--input) "/typo arg"))
         ;; Multi-segment file path at start of message is NOT treated as a slash command.
-        (should-not (lispm-chat--slash-token "/etc/hosts is readable"))
+        (should-not (lispm-chat-slash-token "/etc/hosts is readable"))
         ;; Argument completion for `/model ', `/sandbox ', and `/attach '.
         (lispm-chat-set-input "/model ")
-        (let ((capf (lispm-chat--complete)))
+        (let ((capf (lispm-chat-complete)))
           (should (member "gpt-5.4-mini" (nth 2 capf))))
         (lispm-chat-set-input "/sandbox ")
-        (let ((capf (lispm-chat--complete)))
+        (let ((capf (lispm-chat-complete)))
           (should (member "middle" (nth 2 capf)))
           (should (member "edit" (nth 2 capf))))
         (lispm-chat-set-input "/attach ")
-        (let ((capf (lispm-chat--complete)))
+        (let ((capf (lispm-chat-complete)))
           (should (test-completion "notes.org" (nth 2 capf))))
         (lispm-chat-set-input "")))))
 

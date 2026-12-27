@@ -51,6 +51,7 @@
 (require 'subr-x)
 (require 'url-parse)
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-sandbox)
 (require 'lispm-tool-permissions)
 (require 'lispm-roles)
