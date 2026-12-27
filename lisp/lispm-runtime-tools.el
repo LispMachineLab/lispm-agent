@@ -35,11 +35,12 @@
 (defun lispm-runtime-tools--exec-worker ()
   "Report `run_elisp' worker readiness without loading `lispm-elisp' or kernel."
   (if (fboundp 'lispm-elisp-worker-status)
-      (lispm-elisp-worker-status)
-    '((ready . :false)
-      (reason . "lispm-elisp not loaded")
-      (active_workers . 0)
-      (recovery . "Load lispm-elisp and enable LispM Kernel with :exec before calling run_elisp."))))
+      (copy-alist (lispm-elisp-worker-status))
+    (list (cons 'ready :false)
+          (cons 'reason "lispm-elisp not loaded")
+          (cons 'active_workers 0)
+          (cons 'recovery
+                "Load lispm-elisp and enable LispM Kernel with :exec before calling run_elisp."))))
 
 (lispm-deftool runtime_status
     ((libraries array "Library names to inspect, at most 20; defaults to LispM components."

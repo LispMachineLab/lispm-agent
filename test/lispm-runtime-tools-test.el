@@ -127,7 +127,32 @@
                (ew (alist-get 'exec_worker data)))
           (should-not (cdr res))
           (should (eq (alist-get 'ready ew) t))
-          (should (= (alist-get 'active_workers ew) 1)))))))
+          (should (= (alist-get 'active_workers ew) 1))))
+      ;; Non-starting peek: default provider must NOT invoke `lispm-kernel-desktop-runtime'.
+      (defvar lispm-kernel-exec-runtime-function)
+      (let ((lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
+            (started nil))
+        (cl-letf (((symbol-function 'featurep)
+                   (lambda (f &optional _sub) (eq f 'lispm-kernel-exec)))
+                  ((symbol-function 'lispm-kernel-desktop-runtime)
+                   (lambda (&rest _) (setq started t) nil))
+                  ((symbol-function 'lispm-kernel-desktop-peek-runtime)
+                   (lambda (&rest _) nil)))
+          (let ((st (lispm-elisp-worker-status)))
+            (should-not started)
+            (should (eq (alist-get 'ready st) :false))
+            (should (equal (alist-get 'reason st) "no live kernel runtime")))))
+      ;; Small output limit truncation must not mutate fallback recovery for later calls.
+      (let ((orig (symbol-function 'lispm-elisp-worker-status)))
+        (unwind-protect
+            (progn
+              (fmakunbound 'lispm-elisp-worker-status)
+              (let ((lispm-tool-output-limit 450))
+                (should-not (cdr (lispm-test--call agent "runtime_status" '((libraries . []))))))
+              (let* ((res (lispm-test--call agent "runtime_status" '((libraries . []))))
+                     (ew (alist-get 'exec_worker (lispm-json-decode (car res)))))
+                (should (stringp (alist-get 'recovery ew)))))
+          (fset 'lispm-elisp-worker-status orig))))))
 
 (provide 'lispm-runtime-tools-test)
 ;;; lispm-runtime-tools-test.el ends here

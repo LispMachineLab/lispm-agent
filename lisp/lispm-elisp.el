@@ -44,14 +44,25 @@
   "Enable LispM Kernel with :exec (e.g., lispm-kernel-desktop-mode) and retry run_elisp; use eval_elisp only for short live-editor queries."
   "Actionable recovery guidance when no exec worker runtime is available.")
 
+(declare-function lispm-kernel-desktop-peek-runtime "lispm-kernel-desktop" (&optional root))
+(declare-function lispm-kernel-desktop-runtime "lispm-kernel-desktop" (&optional root))
+
+(defun lispm-elisp--peek-runtime ()
+  "Return the currently held exec kernel runtime without starting one."
+  (when (and (featurep 'lispm-kernel-exec)
+             (boundp 'lispm-kernel-exec-runtime-function)
+             lispm-kernel-exec-runtime-function)
+    (ignore-errors
+      (if (and (eq lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
+               (fboundp 'lispm-kernel-desktop-peek-runtime))
+          (lispm-kernel-desktop-peek-runtime)
+        (funcall lispm-kernel-exec-runtime-function)))))
+
 (defun lispm-elisp-worker-status ()
   "Return an alist of `run_elisp' worker readiness without loading libraries."
   (let* ((exec-ok (and (file-name-absolute-p lispm-elisp-program)
                        (file-executable-p lispm-elisp-program)))
-         (runtime (and (featurep 'lispm-kernel-exec)
-                       (boundp 'lispm-kernel-exec-runtime-function)
-                       lispm-kernel-exec-runtime-function
-                       (ignore-errors (funcall lispm-kernel-exec-runtime-function))))
+         (runtime (lispm-elisp--peek-runtime))
          (live (and runtime (fboundp 'lispm-kernel-live-p)
                     (lispm-kernel-live-p runtime)))
          (has-exec (and live (fboundp 'lispm-kernel-runtime-hello)
@@ -63,10 +74,10 @@
                   ((not has-exec) "kernel lacks :exec job")
                   (t nil)))
          (ready (null reason)))
-    `((ready . ,(if ready t :false))
-      (reason . ,(or reason :null))
-      (active_workers . ,(length (lispm-elisp--active-jobs)))
-      (recovery . ,(if ready :null lispm-elisp--recovery-hint)))))
+    (list (cons 'ready (if ready t :false))
+          (cons 'reason (or reason :null))
+          (cons 'active_workers (length (lispm-elisp--active-jobs)))
+          (cons 'recovery (if ready :null lispm-elisp--recovery-hint)))))
 
 (defun lispm-elisp--runtime ()
   "Return a running kernel that accepts exec jobs, or signal an error.

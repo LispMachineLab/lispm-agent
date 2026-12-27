@@ -342,6 +342,9 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
                 "*** Approval\n#+begin_src json\n"
                 "{\"time\":\"2026-12-27T10:00:09Z\",\"event\":\"deny\",\"call_id\":\"tc_4\",\"tool\":\"run_shell\",\"source\":\"supervisor\"}\n"
                 "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:10Z\",\"event\":\"approve\",\"call_id\":\"tc_wrong\",\"tool\":\"run_shell\",\"source\":\"user\"}\n"
+                "#+end_src\n"
                 "\n* User\nSecond assignment\n\n"
                 "* Assistant\n"
                 "** FAILED run_shell\n"
@@ -349,13 +352,13 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
                 "*** Approval\n#+begin_src json\n"
                 "{\"time\":\"2026-12-27T10:01:00Z\",\"event\":\"requested\",\"call_id\":\"tc_5\",\"tool\":\"run_shell\"}\n"
                 "#+end_src\n"
-                "*** Approval\n#+begin_src json\n"
-                "{\"time\":\"2026-12-27T10:01:03Z\",\"event\":\"allow\",\"call_id\":\"tc_5\",\"tool\":\"run_shell\",\"source\":\"user\"}\n"
-                "#+end_src\n"))
+                "*** Error\n#+begin_src text\nInterrupted: the user aborted the turn.\n#+end_src\n"
+                "\n* User\n"))
+      ;; Empty trailing `* User' is excluded; aborted `FAILED' call is interrupted, NOT pending.
       (let ((m1 (lispm-inspect-session-metrics agent 1))
-            (mall (lispm-inspect-session-metrics agent))
+            (mall (lispm-inspect-session-metrics agent nil (float-time (parse-iso8601-time-string "2026-12-27T10:10:00Z"))))
             (txt (lispm-inspect-text agent 'compact 1)))
-        ;; Assignment 1: 4 real calls, 2 human decisions (allowance reuse + supervisor deny excluded), 7s merged pending.
+        ;; Assignment 1: 4 real calls, 2 human decisions (allowance reuse + supervisor deny + wrong call_id excluded), 7s merged pending.
         (should (= (plist-get m1 :assignments) 2))
         (should (= (plist-get m1 :calls) 4))
         (should (= (plist-get m1 :completed) 3))
@@ -366,12 +369,13 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
         (should (= (plist-get m1 :supervisor-denials) 1))
         (should (= (round (plist-get m1 :pending-seconds)) 7))
         (should (eq (plist-get m1 :usage) 'unknown))
-        ;; Whole session includes assignment 2 (+1 call, +1 user allowance, +3s pending = 10s).
+        ;; Whole session: tc_5 was aborted while awaiting approval -> failed + interrupted, 0 pending, still 7s pending.
         (should (= (plist-get mall :calls) 5))
         (should (= (plist-get mall :failed) 1))
-        (should (= (plist-get mall :user-decisions) 3))
-        (should (= (plist-get mall :user-allowances) 1))
-        (should (= (round (plist-get mall :pending-seconds)) 10))
+        (should (= (plist-get mall :interrupted) 1))
+        (should (= (plist-get mall :pending) 0))
+        (should (= (plist-get mall :user-decisions) 2))
+        (should (= (round (plist-get mall :pending-seconds)) 7))
         ;; Inspector text exposes metrics and leaks zero prompt/tool payloads.
         (should (string-search "# Metrics" txt))
         (should (string-search "pending 7.0s" txt))

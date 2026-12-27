@@ -234,99 +234,103 @@ objects: readers must not change them.  No transcript or diary is read."
       (setq total (+ total (- cur-end cur-start))))
     total))
 
+(defvar-local lispm-inspect--metrics-cache nil
+  "Cached `(TICK LIMIT . SCAN-PLIST)' from `lispm-transcript-metrics-scan'.")
+
+(defun lispm-inspect--transcript-scan (buf)
+  "Return cached metadata-only metrics scan for transcript BUF."
+  (with-current-buffer buf
+    (let* ((live (and (fboundp 'lispm-live-region) (lispm-live-region buf)))
+           (limit (and (consp live) (car live)))
+           (tick (buffer-chars-modified-tick)))
+      (if (and lispm-inspect--metrics-cache
+               (eql (car lispm-inspect--metrics-cache) tick)
+               (eql (cadr lispm-inspect--metrics-cache) limit))
+          (cddr lispm-inspect--metrics-cache)
+        (let ((scan (lispm-transcript-metrics-scan limit)))
+          (setq lispm-inspect--metrics-cache (cons tick (cons limit scan)))
+          scan)))))
+
 (defun lispm-inspect-session-metrics (target &optional assignment now)
   "Compute read-only tool and approval metrics from structured Org events.
 TARGET is a `lispm-agent' or a live transcript buffer.  When ASSIGNMENT is
-a positive integer, summarize only that 1-based `* User' assignment; when
-nil, summarize the whole session.  NOW overrides current float-time for
-open pending intervals.  Reveals no prompt text or tool payloads."
+a positive integer, summarize only that 1-based non-empty `* User'
+assignment; when nil, summarize the current transcript segment (or whole
+session when no handover summary is present).  NOW overrides current
+float-time for still-WAITING pending intervals.  Reveals no prompt text
+or tool payloads."
   (let* ((agent (and (lispm-agent-p target) target))
          (buf (if agent (lispm-agent-buffer agent) target))
          (now-ts (or now (float-time)))
-         (assignments 0)
+         (assignments 0) (handover nil)
          (calls 0) (completed 0) (failed 0) (denied 0) (interrupted 0) (pending 0)
          (user-decisions 0) (user-approvals 0) (user-allowances 0) (user-denials 0)
          (allowance-reuses 0) (supervisor-denials 0)
-         (intervals nil)
-         (min-ts nil) (max-ts nil))
+         (intervals nil) (min-ts nil) (max-ts nil))
     (when (and assignment (not (and (integerp assignment) (> assignment 0))))
       (error "assignment must be a positive integer"))
     (when (buffer-live-p buf)
-      (with-current-buffer buf
-        (save-excursion
-          (save-restriction
-            (widen)
-            (let ((cur-assignment 0))
-              (dolist (sec (lispm-transcript-sections))
-                (let ((kind (plist-get sec :kind)))
-                  (when (eq kind 'user)
-                    (setq cur-assignment (1+ cur-assignment)
-                          assignments cur-assignment))
-                  (when (and (eq kind 'assistant)
-                             (or (null assignment) (= cur-assignment assignment)))
-                    (dolist (part (lispm-transcript-parts sec))
-                      (when (and (eq (plist-get part :kind) 'tool)
-                                 (stringp (plist-get part :id))
-                                 (not (string-empty-p (plist-get part :id))))
-                        (let ((state (plist-get part :state))
-                              (open-start nil)
-                              (has-open nil))
-                          (setq calls (1+ calls))
-                          (pcase state
-                            ("DONE" (setq completed (1+ completed)))
-                            ("FAILED" (setq failed (1+ failed)))
-                            ("DENIED" (setq denied (1+ denied)))
-                            ((or "STOPPED" "CANCELLED") (setq interrupted (1+ interrupted)))
-                            ("WAITING" (setq has-open t)))
-                          (when (and (plist-get part :stopped)
-                                     (not (member state '("STOPPED" "CANCELLED"))))
-                            (setq interrupted (1+ interrupted)))
-                          (dolist (ev (plist-get part :approvals))
-                            (let* ((ev-name (alist-get 'event ev))
-                                   (src (or (alist-get 'source ev) "user"))
-                                   (ts (lispm-inspect--parse-iso-time (alist-get 'time ev))))
-                              (when ts
-                                (setq min-ts (if min-ts (min min-ts ts) ts)
-                                      max-ts (if max-ts (max max-ts ts) ts)))
-                              (pcase ev-name
-                                ((or "requested" "resumed")
-                                 (setq has-open t)
-                                 (when (and ts (null open-start))
-                                   (setq open-start ts)))
-                                ((or "approve" "allow" "deny")
-                                 (setq has-open nil)
-                                 (when (and open-start ts (<= open-start ts))
-                                   (push (cons open-start ts) intervals)
-                                   (setq open-start nil))
-                                 (cond
-                                  ((and (equal src "allowance")
-                                        (member ev-name '("approve" "allow")))
-                                   (setq allowance-reuses (1+ allowance-reuses)))
-                                  ((and (equal src "supervisor")
-                                        (equal ev-name "deny"))
-                                   (setq supervisor-denials (1+ supervisor-denials)))
-                                  (t
-                                   (setq user-decisions (1+ user-decisions))
-                                   (pcase ev-name
-                                     ("approve" (setq user-approvals (1+ user-approvals)))
-                                     ("allow" (setq user-allowances (1+ user-allowances)))
-                                     ("deny" (setq user-denials (1+ user-denials))))))))))
-                          (when has-open
-                            (setq pending (1+ pending))
-                            (when (and open-start (<= open-start now-ts))
-                              (push (cons open-start now-ts) intervals)
-                              (setq max-ts (if max-ts (max max-ts now-ts) now-ts)))))))))))))))
+      (let ((scan (lispm-inspect--transcript-scan buf)))
+        (setq assignments (plist-get scan :assignments)
+              handover (plist-get scan :handover))
+        (dolist (tool (plist-get scan :tools))
+          (when (or (null assignment) (= (plist-get tool :assignment) assignment))
+            (let* ((state (plist-get tool :state))
+                   (waiting-p (equal state "WAITING"))
+                   (is-interrupted (plist-get tool :interrupted))
+                   (open-start nil)
+                   (unmatched-request nil))
+              (setq calls (1+ calls))
+              (pcase state
+                ("DONE" (setq completed (1+ completed)))
+                ("FAILED" (setq failed (1+ failed)))
+                ("DENIED" (setq denied (1+ denied))))
+              (dolist (ev (plist-get tool :approvals))
+                (let* ((ev-name (alist-get 'event ev))
+                       (src (or (alist-get 'source ev) "user"))
+                       (ts (lispm-inspect--parse-iso-time (alist-get 'time ev))))
+                  (when ts
+                    (setq min-ts (if min-ts (min min-ts ts) ts)
+                          max-ts (if max-ts (max max-ts ts) ts)))
+                  (pcase ev-name
+                    ((or "requested" "resumed")
+                     (setq unmatched-request t)
+                     (when (and ts (null open-start))
+                       (setq open-start ts)))
+                    ((or "approve" "allow" "deny")
+                     (setq unmatched-request nil)
+                     (when (and open-start ts (<= open-start ts))
+                       (push (cons open-start ts) intervals)
+                       (setq open-start nil))
+                     (cond
+                      ((and (equal src "allowance")
+                            (member ev-name '("approve" "allow")))
+                       (setq allowance-reuses (1+ allowance-reuses)))
+                      ((and (equal src "supervisor")
+                            (equal ev-name "deny"))
+                       (setq supervisor-denials (1+ supervisor-denials)))
+                      (t
+                       (setq user-decisions (1+ user-decisions))
+                       (pcase ev-name
+                         ("approve" (setq user-approvals (1+ user-approvals)))
+                         ("allow" (setq user-allowances (1+ user-allowances)))
+                         ("deny" (setq user-denials (1+ user-denials))))))))))
+              (when (or is-interrupted (and (equal state "FAILED") unmatched-request))
+                (setq interrupted (1+ interrupted)))
+              (when waiting-p
+                (setq pending (1+ pending))
+                (when (and open-start (<= open-start now-ts))
+                  (push (cons open-start now-ts) intervals)
+                  (setq max-ts (if max-ts (max max-ts now-ts) now-ts)))))))))
     (let* ((pending-sec (lispm-inspect--merge-intervals intervals))
            (active-sec (if (and min-ts max-ts (>= max-ts min-ts))
                            (max 0.0 (- (- max-ts min-ts) pending-sec))
                          'unknown))
-           (raw-usage (and agent (null assignment) (lispm-agent-usage agent)))
-           (usage (if (and raw-usage (cl-some (lambda (n) (and (numberp n) (> n 0))) raw-usage))
-                      (list :input (nth 0 raw-usage)
-                            :output (nth 1 raw-usage)
-                            :cached (nth 2 raw-usage))
-                    'unknown)))
-      (list :scope (or assignment 'session)
+           (scope-kind (cond (assignment 'assignment)
+                             (handover 'segment)
+                             (t 'session))))
+      (list :scope (or assignment scope-kind)
+            :scope-kind scope-kind
             :assignments assignments
             :calls calls
             :completed completed
@@ -342,7 +346,7 @@ open pending intervals.  Reveals no prompt text or tool payloads."
             :supervisor-denials supervisor-denials
             :pending-seconds pending-sec
             :active-seconds active-sec
-            :usage usage))))
+            :usage 'unknown))))
 
 (defun lispm-inspect--metrics-section (agent &optional assignment)
   "Return the read-only \"Metrics\" section for AGENT (or ASSIGNMENT), or nil."
@@ -353,29 +357,28 @@ open pending intervals.  Reveals no prompt text or tool payloads."
          (sup (plist-get m :supervisor-denials)))
     (when (or assignment (> calls 0) (> decisions 0) (> reuses 0) (> sup 0))
       (let* ((scope (plist-get m :scope))
+             (scope-label (cond ((integerp scope) (lispm-tr "assignment %d" scope))
+                                ((eq scope 'segment) (lispm-tr "current segment"))
+                                (t (lispm-tr "session"))))
              (pending-s (plist-get m :pending-seconds))
              (active-s (plist-get m :active-seconds))
-             (usage (plist-get m :usage)))
+             (active-label (if (numberp active-s)
+                               (format "%.1fs" active-s)
+                             (lispm-tr "unknown")))
+             (usage-label (lispm-tr "unknown")))
         (lispm-inspect--section
          (lispm-tr "Metrics")
          (lispm-inspect--line
           (lispm-tr "calls")
-          (format "%s: %d total (%d done, %d failed, %d denied, %d interrupted, %d pending)"
-                  (if (integerp scope) (format "assignment %d" scope) "session")
-                  calls (plist-get m :completed) (plist-get m :failed)
-                  (plist-get m :denied) (plist-get m :interrupted) (plist-get m :pending)))
+          (lispm-tr "%s: %d total (%d done, %d failed, %d denied, %d interrupted, %d pending)"
+                    scope-label calls (plist-get m :completed) (plist-get m :failed)
+                    (plist-get m :denied) (plist-get m :interrupted) (plist-get m :pending)))
          (lispm-inspect--line
           (lispm-tr "approvals")
-          (format "%d user (%d once, %d allow, %d deny), %d allowance reuse, %d supervisor deny; pending %.1fs, active %s, usage %s"
-                  decisions (plist-get m :user-approvals) (plist-get m :user-allowances)
-                  (plist-get m :user-denials) reuses sup pending-s
-                  (if (numberp active-s) (format "%.1fs" active-s) "unknown")
-                  (if (eq usage 'unknown)
-                      "unknown"
-                    (format "%d in/%d out/%d cached"
-                            (plist-get usage :input)
-                            (plist-get usage :output)
-                            (plist-get usage :cached))))))))))
+          (lispm-tr "%d user (%d once, %d allow, %d deny), %d allowance reuse, %d supervisor deny; pending %.1fs, active %s, usage %s"
+                    decisions (plist-get m :user-approvals) (plist-get m :user-allowances)
+                    (plist-get m :user-denials) reuses sup pending-s
+                    active-label usage-label)))))))
 
 (defun lispm-inspect-sections (agent &optional viewspec assignment)
   "What the inspector shows of AGENT: a list of (TITLE . LINES).
