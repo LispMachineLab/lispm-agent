@@ -39,6 +39,7 @@
 (require 'lispm-documents)
 (require 'lispm-i18n)
 (require 'lispm-tools)
+(require 'lispm-tool-buffers)
 (require 'lispm-ui-frp)
 (require 'lispm-ui-spotlight)
 (require 'lispm-stage)

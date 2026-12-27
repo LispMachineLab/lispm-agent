@@ -16,6 +16,8 @@
 ;;      `lispm-agents-roster-' references.
 ;;   5. Zero duplicate `--' definitions across modules and zero cross-module
 ;;      `--' internal symbol references.
+;;   6. Every `.el' file under `lisp/' and `test/' stays within
+;;      `lispm-boundaries-max-lines' (1,000 lines).
 
 ;;; Code:
 
@@ -25,19 +27,19 @@
 
 (defconst lispm-boundaries-layers
   '((0 . ("lispm-i18n" "lispm-acp" "lispm-agents-context"))
-    (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-documents" "lispm-workspace" "lispm-job" "lispm-sandbox"
+    (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-policy" "lispm-documents" "lispm-workspace" "lispm-workspace-merge" "lispm-job" "lispm-sandbox"
           "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
           "lispm-anthropic" "lispm-openai" "lispm-control-protocol" "lispm-api"
           "lispm-deftool-macros" "lispm-agents-core" "lispm-agents-sessions"
           "lispm-agents-terminals" "lispm-agents" "lispm-agents-actions" "lispm-agents-mcp"
           "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"
           "lispm-agents-acp"))
-    (2 . ("lispm-tool-core" "lispm-tool-permissions" "lispm-tool-search"
+    (2 . ("lispm-tool-core" "lispm-tool-buffers" "lispm-tool-permissions" "lispm-tool-search"
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
           "lispm-algebraic-plan"
-          "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-tasks"
+          "lispm-elisp-worker" "lispm-elisp" "lispm-memory-git" "lispm-memory-store" "lispm-tasks"
           "lispm-memory" "lispm-blackboard"
-          "lispm-inbox" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-dag" "lispm-session" "lispm-turns"
+          "lispm-inbox" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-dag" "lispm-session-prompt" "lispm-session-display" "lispm-session" "lispm-session-fork" "lispm-turns-request" "lispm-turns"
           "lispm-conditions" "lispm-monitor"
           "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-agents-kernel-sessions"
@@ -48,15 +50,18 @@
           "lispm-character-rag" "lispm-character-comfyui" "lispm-agents-bridge"
           "lispm-mcp-server" "lispm-ground" "lispm-presentations"
           "lispm-inspect" "lispm-agents-roster" "lispm-settings"
-          "lispm-backend-form" "lispm-runtime-tools" "lispm-session-tools"
+          "lispm-backend-form" "lispm-config-forms" "lispm-runtime-tools" "lispm-session-tools"
           "lispm-process-tools"))
     (4 . ("lispm-stage" "lispm-edits" "lispm-spotlight" "lispm-stage-runner"
           "lispm-shell-stage" "lispm-eval-stage" "lispm-chat-items"
-          "lispm-chat-view" "lispm-chat" "lispm-agents-work"
+          "lispm-chat-view" "lispm-chat-commands" "lispm-chat" "lispm-agents-work"
           "lispm-office-scope" "lispm-office-actions"
           "lispm-office-inspect" "lispm-office" "lispm-hyperbole"
           "lispm-bar-core" "lispm-bar" "lispm-batch" "lispm-agent" "lispm" "lispm-terminal")))
   "Mapping from integer layer (0..4) to list of module base names.")
+
+(defconst lispm-boundaries-max-lines 1000
+  "Maximum allowed line count for any `.el' file under `lisp/' or `test/'.")
 
 (defconst lispm-boundaries--root
   (file-name-directory (directory-file-name (file-name-directory (or load-file-name buffer-file-name))))
@@ -285,6 +290,27 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
           (strongconnect v))))
     (nreverse sccs)))
 
+(defun lispm-boundaries--line-count (file)
+  "Return the number of lines in FILE."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (count-lines (point-min) (point-max))))
+
+(defun lispm-boundaries--check-line-counts (root)
+  "Return error strings for any `.el' file in `lisp/' or `test/' over limit."
+  (let (errors)
+    (dolist (subdir '("lisp" "test"))
+      (let ((dir (expand-file-name subdir root)))
+        (when (file-directory-p dir)
+          (dolist (file (sort (directory-files dir t "\\.el\\'") #'string<))
+            (let ((count (lispm-boundaries--line-count file)))
+              (when (> count lispm-boundaries-max-lines)
+                (push (format "File exceeds %d-line bound: %s/%s (%d lines)"
+                              lispm-boundaries-max-lines subdir
+                              (file-name-nondirectory file) count)
+                      errors)))))))
+    (nreverse errors)))
+
 (defun lispm-check-boundaries-report (&optional root)
   "Check architecture layer boundaries under ROOT (default repo root).
 Return plist (:ok BOOL :modules INT :errors LIST :cycles LIST)."
@@ -352,6 +378,7 @@ Return plist (:ok BOOL :modules INT :errors LIST :cycles LIST)."
             (push (format "Cross-module private reference: %s references `%s' (owned by %s)"
                           mod sym (string-join (sort (copy-sequence owners) #'string<) ", "))
                   errors)))))
+    (setq errors (nconc (nreverse (lispm-boundaries--check-line-counts root)) errors))
     (let ((cycles (lispm-boundaries--find-cycles disk-mods edges)))
       (dolist (cycle cycles)
         (push (format "Require cycle detected: %s" (string-join cycle " <-> ")) errors))
