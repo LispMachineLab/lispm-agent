@@ -664,6 +664,99 @@ completes arguments, and governs outside-root write approval."
         (delete-directory root t)
         (delete-directory outside t)))))
 
+(ert-deftest lispm-test-chat-effort-command ()
+  "Session-scoped `/effort' inspects, validates, completes, resets on `/clear', and applies effort."
+  (lispm-test--with-settings
+    (let* ((lispm-effort "medium")
+           (lispm-backends
+            '((oa-supported :api openai :url "http://example.invalid/v1"
+                            :model "m1" :features (streaming reasoning-effort))
+              (oa-plain :api openai :url "http://example.invalid/v1"
+                        :model "m2" :features (streaming))
+              (anth-default :url "http://example.invalid" :model "c1" :features (streaming))))
+           (root (make-temp-file "lispm-effort-root-" t))
+           (a1 (lispm-agent--create :name 'effort-a1 :role 'assistant :root root
+                                    :backend 'oa-supported :model "m1" :effort "low"
+                                    :standing t))
+           (a2 (lispm-agent--create :name 'effort-a2 :role 'assistant :root root
+                                    :backend 'oa-plain :model "m2"))
+           (a3 (lispm-agent--create :name 'effort-a3 :role 'assistant :root root
+                                    :backend 'anth-default :model "c1"))
+           (messages nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'message)
+                     (lambda (fmt &rest args)
+                       (push (apply #'format fmt args) messages))))
+            ;; 1. Inspect with no argument shows requested effort and client send status.
+            (lispm-chat-command a1 "/effort")
+            (should (string-search "low" (car messages)))
+            (should (string-search "sent in requests" (car messages)))
+            (should (string-search "may not confirm effective effort" (car messages)))
+            (lispm-chat-command a2 "/effort")
+            (should (string-search "not sent; omitted from requests" (car messages)))
+            ;; Missing `:api' defaults to `anthropic', which always sends effort.
+            (lispm-chat-command a3 "/effort")
+            (should (string-search "sent in requests" (car messages)))
+            ;; 2. Set effort on a1 (uninitialized standing agent); session opens first so override sticks.
+            (lispm-chat-command a1 "/effort high")
+            (should (buffer-live-p (lispm-agent-buffer a1)))
+            (lispm-session-buffer a1)
+            (should (equal (lispm-agent-session-effort a1) "high"))
+            (should (equal (lispm-agent-effort a1) "low"))
+            (should (equal (lispm-agent-effort* a1) "high"))
+            (should-not (lispm-agent-session-effort a2))
+            (should (equal lispm-effort "medium"))
+            ;; 3. Next request includes `reasoning_effort' on supported backend, omits on unsupported.
+            (let* ((env1 (lispm-api-request (lispm-backend (lispm-backend-name a1))
+                                            (lispm-agent-model* a1)
+                                            (lispm-agent-effort* a1) "sys" nil nil))
+                   (body1 (lispm-api-envelope-body env1))
+                   (env2 (lispm-api-request (lispm-backend (lispm-backend-name a2))
+                                            (lispm-agent-model* a2)
+                                            (lispm-agent-effort* a2) "sys" nil nil))
+                   (body2 (lispm-api-envelope-body env2)))
+              (should (equal (alist-get 'reasoning_effort body1) "high"))
+              (should-not (assq 'reasoning_effort body2)))
+            ;; 4. Invalid choice signals user-error and leaves previous selection intact.
+            (should-error (lispm-chat-command a1 "/effort turbo") :type 'user-error)
+            (should (equal (lispm-agent-effort* a1) "high"))
+            ;; 5. Fresh session on standing agent clears session override back to role default.
+            (lispm-session-buffer a1 t)
+            (should-not (lispm-agent-session-effort a1))
+            (should (equal (lispm-agent-effort* a1) "low"))
+            ;; Adopting a different or missing session ID clears session-effort; same ID preserves it.
+            (lispm-chat-command a1 "/effort max")
+            (let ((same-id (lispm-agent-id a1)))
+              (lispm--adopt-session-id a1 same-id)
+              (should (equal (lispm-agent-session-effort a1) "max"))
+              (lispm--adopt-session-id a1 nil)
+              (should-not (lispm-agent-session-effort a1))
+              (lispm-chat-command a1 "/effort max")
+              (lispm--adopt-session-id a1 "20261228-000000-other")
+              (should-not (lispm-agent-session-effort a1))
+              (should (equal (lispm-agent-effort* a1) "low")))
+            ;; Implicit fresh standing session (no recorded file, `new' nil) also clears override.
+            (lispm-chat-command a1 "/effort high")
+            (when (buffer-live-p (lispm-agent-buffer a1))
+              (let ((file (buffer-file-name (lispm-agent-buffer a1))))
+                (kill-buffer (lispm-agent-buffer a1))
+                (when (and file (file-exists-p file))
+                  (delete-file file))))
+            (setf (lispm-agent-buffer a1) nil)
+            (lispm-session-buffer a1)
+            (should-not (lispm-agent-session-effort a1))
+            (should (equal (lispm-agent-effort* a1) "low"))
+            ;; 6. Chat completion offers `lispm-efforts' keys.
+            (with-temp-buffer
+              (setq-local lispm-chat-input-start (point-min))
+              (insert "/effort ")
+              (let ((capf (lispm-chat-complete)))
+                (should capf)
+                (should (equal (nth 2 capf) (mapcar #'car lispm-efforts))))))
+        (when (buffer-live-p (lispm-agent-buffer a1))
+          (kill-buffer (lispm-agent-buffer a1)))
+        (delete-directory root t)))))
+
 (ert-deftest lispm-test-settings-memory ()
   "Conversations are summed up past one of a few sizes, or the user's own;
 the memory files and task lists are listed by their titles, the one
