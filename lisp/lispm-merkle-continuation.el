@@ -223,19 +223,22 @@ Returns the decoded plist payload, or nil if absent."
 
 (defun lispm-merkle-continuation-release (root session-id cont-id)
   "Delete the persisted continuation ref for SESSION-ID and CONT-ID under ROOT.
-Returns non-nil when the ref was removed or absent, or signals on backend error."
+Returns non-nil when an existing ref was deleted, nil when the ref or store
+was absent, and signals on backend error."
   (let* ((ref (lispm-merkle-continuation-ref session-id cont-id))
          (store (lispm-merkle-store-directory root)))
     (when (and store (file-directory-p store))
       (if (lispm-merkle-kernel-use-p store)
           (not (null (lispm-merkle-kernel-release store ref)))
-        (if (file-exists-p (expand-file-name "HEAD" (expand-file-name store)))
-            (pcase-let ((`(,exit . ,out)
-                         (lispm-merkle-continuation--git store nil nil "update-ref" "-d" ref)))
-              (unless (eql exit 0)
-                (error "Merkle continuation release %s failed: %s" ref (string-trim out)))
-              t)
-          nil)))))
+        (when (file-exists-p (expand-file-name "HEAD" (expand-file-name store)))
+          (pcase-let ((`(,chk-exit . _chk-out)
+                       (lispm-merkle-continuation--git store nil nil "rev-parse" "--verify" "--quiet" ref)))
+            (when (eql chk-exit 0)
+              (pcase-let ((`(,exit . ,out)
+                           (lispm-merkle-continuation--git store nil nil "update-ref" "-d" ref)))
+                (unless (eql exit 0)
+                  (error "Merkle continuation release %s failed: %s" ref (string-trim out)))
+                t))))))))
 
 (provide 'lispm-merkle-continuation)
 ;;; lispm-merkle-continuation.el ends here

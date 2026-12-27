@@ -517,12 +517,17 @@ RESOLVE is called with `(VAL)' once the host effect completes.
 ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
   (let ((steps 0)
         (done-called nil)
+        (active-handle nil)
         (eff-root (or root default-directory "."))
         (owner-id (or (lispm-algebraic-plan--owner-id owner) 0)))
     (cl-labels
-        ((finish-once (status payload)
+        ((finish-once (status payload &optional abort-handle)
            (unless done-called
              (setq done-called t)
+             (let ((h (or abort-handle active-handle)))
+               (setq active-handle nil)
+               (when (and (not (eq status 'success)) (stringp h))
+                 (lispm-algebraic-plan--abort runtime h owner-id)))
              (funcall on-done status payload)))
          (handler-for-effect (eff)
            (pcase eff
@@ -543,46 +548,55 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
                                 (let ((eff (plist-get r :effect)))
                                   (unless (functionp (handler-for-effect eff)) eff)))
                               requests)))
+               (setq active-handle handle)
                (cond
                 ((> steps max-steps)
-                 (lispm-algebraic-plan--abort runtime handle owner-id)
                  (finish-once 'failed
-                              (format "Plan exceeded max suspension steps (%d)" max-steps)))
+                              (format "Plan exceeded max suspension steps (%d)" max-steps)
+                              handle))
                 ((null requests)
-                 (lispm-algebraic-plan--abort runtime handle owner-id)
-                 (finish-once 'failed "Suspended plan returned empty :requests"))
+                 (finish-once 'failed "Suspended plan returned empty :requests" handle))
                 (missing-eff
-                 (lispm-algebraic-plan--abort runtime handle owner-id)
                  (finish-once 'failed
                               (format "No host handler registered for suspended effect %S"
-                                      missing-eff)))
+                                      missing-eff)
+                              handle))
                 (t
                  (let ((remaining (length requests))
                        (resolutions (make-hash-table :test #'equal))
                        (settled nil))
                    (dolist (req requests)
-                     (let* ((req-id (plist-get req :id))
-                            (handler (handler-for-effect (plist-get req :effect)))
-                            (resolve-fn
-                             (lambda (val)
-                               (unless (or settled done-called (gethash req-id resolutions))
-                                 (puthash req-id (list :id req-id :value val) resolutions)
-                                 (setq remaining (1- remaining))
-                                 (when (zerop remaining)
-                                   (setq settled t)
-                                   (let ((ordered (mapcar (lambda (r)
-                                                            (gethash (plist-get r :id) resolutions))
-                                                          requests)))
-                                     (lispm-algebraic-plan--resume
-                                      runtime
-                                      :handle handle
-                                      :root eff-root
-                                      :resolutions ordered
-                                      :consistency consistency
-                                      :owner owner-id
-                                      :on-result #'handle-response)))))))
-                       (funcall handler req resolve-fn))))))))
+                     (unless done-called
+                       (let* ((req-id (plist-get req :id))
+                              (handler (handler-for-effect (plist-get req :effect)))
+                              (resolve-fn
+                               (lambda (val)
+                                 (unless (or settled done-called (gethash req-id resolutions))
+                                   (puthash req-id (list :id req-id :value val) resolutions)
+                                   (setq remaining (1- remaining))
+                                   (when (zerop remaining)
+                                     (setq settled t)
+                                     (let ((ordered (mapcar (lambda (r)
+                                                              (gethash (plist-get r :id) resolutions))
+                                                            requests)))
+                                       (condition-case err
+                                           (lispm-algebraic-plan--resume
+                                            runtime
+                                            :handle handle
+                                            :root eff-root
+                                            :resolutions ordered
+                                            :consistency consistency
+                                            :owner owner-id
+                                            :on-result #'handle-response)
+                                         (error
+                                          (finish-once 'failed (error-message-string err) handle)))))))))
+                         (condition-case err
+                             (funcall handler req resolve-fn)
+                           (error
+                            (setq settled t)
+                            (finish-once 'failed (error-message-string err) handle)))))))))))
             (t
+             (setq active-handle nil)
              (finish-once 'success payload)))))
       (if (and (not (functionp lispm-algebraic-plan-runner-function))
                (not (lispm-algebraic-plan-continuations-supported-p runtime)))
@@ -590,29 +604,32 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
         (let ((threads (max 1 (min 32 (if (integerp lispm-algebraic-plan-threads)
                                           lispm-algebraic-plan-threads
                                         8)))))
-          (if (functionp lispm-algebraic-plan-runner-function)
-              (funcall lispm-algebraic-plan-runner-function
-                       runtime plan
-                       :root eff-root
-                       :use-cache t
-                       :threads threads
-                       :sandbox sandbox
-                       :allow-suspend t
-                       :consistency consistency
-                       :workflow-id workflow-id
-                       :owner owner-id
-                       :on-result #'handle-response)
-            (require 'lispm-kernel-plan)
-            (lispm-kernel-plan-run runtime plan
-                                   :root eff-root
-                                   :use-cache t
-                                   :threads threads
-                                   :sandbox sandbox
-                                   :allow-suspend t
-                                   :consistency consistency
-                                   :workflow-id workflow-id
-                                   :owner owner-id
-                                   :on-result #'handle-response)))))))
+          (condition-case err
+              (if (functionp lispm-algebraic-plan-runner-function)
+                  (funcall lispm-algebraic-plan-runner-function
+                           runtime plan
+                           :root eff-root
+                           :use-cache t
+                           :threads threads
+                           :sandbox sandbox
+                           :allow-suspend t
+                           :consistency consistency
+                           :workflow-id workflow-id
+                           :owner owner-id
+                           :on-result #'handle-response)
+                (require 'lispm-kernel-plan)
+                (lispm-kernel-plan-run runtime plan
+                                       :root eff-root
+                                       :use-cache t
+                                       :threads threads
+                                       :sandbox sandbox
+                                       :allow-suspend t
+                                       :consistency consistency
+                                       :workflow-id workflow-id
+                                       :owner owner-id
+                                       :on-result #'handle-response))
+            (error
+             (finish-once 'failed (error-message-string err)))))))))
 
 (defun lispm-algebraic-plan--format-plan-payload (payload)
   "Format a `lispm-kernel-plan-run' PAYLOAD into concise text for the agent."
