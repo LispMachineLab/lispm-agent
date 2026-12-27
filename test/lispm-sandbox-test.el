@@ -351,6 +351,158 @@ No level lets commands write where Emacs and LispM keep their files."
       (should (equal (lispm-sandbox-settings) (lispm-sandbox-settings lispm-sandbox-level)))
       (should-error (lispm-sandbox-settings 'extreme) :type 'lispm-sandbox-error))))
 
+(ert-deftest lispm-test-shell-short-option-classification ()
+  "Short-option inspection handles ordinary sort/man flags without signaling."
+  (should-not (lispm-shell--short-option-has-p '("-n") '(?o)))
+  (should (lispm-shell--short-option-has-p '("-ro") '(?o)))
+  (should-not (lispm-shell--short-option-has-p '("--" "-o") '(?o)))
+  (should (lispm-shell-read-only-p "sort -n file.txt"))
+  (should (lispm-shell-read-only-p "sort -rn file.txt"))
+  (should (lispm-shell-read-only-p "sort -- -ro"))
+  (should-not (lispm-shell-read-only-p "sort -ro out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -o out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort --output=out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -n --out=out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -n --o out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -n --co=sh file.txt"))
+  (should-not (lispm-shell-read-only-p "sort --compress-program=sh file.txt")))
+
+(ert-deftest lispm-test-sandbox-linux-home-srt-seccomp ()
+  "On Linux, `high'/custom sandboxes expose only verified `srt' `vendor/seccomp'."
+  (lispm-test-env
+    (let* ((fake-home (make-temp-file "lispm-srt-home-" t))
+           (lispm-directory (expand-file-name ".lispm/" fake-home))
+           (seccomp-dir (lispm-sandbox--package-file "vendor/seccomp"))
+           (helper-bin (expand-file-name "x64/apply-seccomp" seccomp-dir))
+           (adjacent-secret (expand-file-name "private-secret.txt" fake-home))
+           (lispm-sandbox-srt-program nil))
+      (unwind-protect
+          (progn
+            (make-directory (file-name-directory helper-bin) t)
+            (with-temp-file adjacent-secret (insert "top-secret"))
+            ;; 1. Empty vendor/seccomp without apply-seccomp binary is ignored.
+            (let ((system-type 'gnu/linux)
+                  (process-environment (cons (concat "HOME=" fake-home) process-environment)))
+              (let-alist (json-parse-string
+                          (json-serialize (lispm-sandbox-settings 'high))
+                          :object-type 'alist :array-type 'list)
+                (should-not (member (directory-file-name (file-truename seccomp-dir))
+                                    .filesystem.allowRead))))
+            ;; 2. Verified apply-seccomp binary is allowed under `high', without exposing $HOME.
+            (with-temp-file helper-bin (insert "#!/bin/sh\n"))
+            (let ((system-type 'gnu/linux)
+                  (process-environment (cons (concat "HOME=" fake-home) process-environment)))
+              (let-alist (json-parse-string
+                          (json-serialize (lispm-sandbox-settings 'high))
+                          :object-type 'alist :array-type 'list)
+                (should (member (directory-file-name (file-truename seccomp-dir))
+                                .filesystem.allowRead))
+                (should-not (member fake-home .filesystem.allowRead))
+                (should-not (member (directory-file-name (file-truename fake-home))
+                                    .filesystem.allowRead))
+                (should-not (member adjacent-secret .filesystem.allowRead)))
+              ;; 3. Custom globs: repeated calls, zero-depth `**/', recursive `/*/**', and SRT brackets.
+              (let ((lispm-sandbox-custom
+                     (list :deny-read '("~/.lispm/archive[]" "~/.lispm/**/sandbox" "~/.lispm/*/**")
+                           :allow-write '("."))))
+                (dotimes (_ 2)
+                  (let-alist (json-parse-string
+                              (json-serialize (lispm-sandbox-settings 'custom))
+                              :object-type 'alist :array-type 'list)
+                    (should (member (directory-file-name (file-truename seccomp-dir))
+                                    .filesystem.allowRead))
+                    (should (member (file-truename helper-bin)
+                                    .filesystem.allowRead)))))
+              ;; Zero-depth `**/' matches `~/.lispm/sandbox' directly; `[]' and `[z-a]' are literal.
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/**/b") "/a/b"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/**/b") "/a/x/y/b"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/archive[]") "/a/archive[]"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[!^]") "/a/!"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[!^]") "/a/^"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[z-a]") "/a/[z-a]")))
+            ;; 4. Symlinked vendor/seccomp sets seccomp.applyPath only for matching arch.
+            (let* ((sym-target (expand-file-name "real-seccomp" fake-home))
+                   (sym-home (make-temp-file "lispm-srt-sym-" t))
+                   (lispm-directory (expand-file-name ".lispm/" sym-home))
+                   (sym-seccomp (lispm-sandbox--package-file "vendor/seccomp"))
+                   (sym-bin (expand-file-name "x64/apply-seccomp" sym-target)))
+              (unwind-protect
+                  (progn
+                    (make-directory (file-name-directory sym-bin) t)
+                    (with-temp-file sym-bin (insert "#!/bin/sh\n"))
+                    (make-directory (file-name-directory sym-seccomp) t)
+                    (make-symbolic-link sym-target sym-seccomp)
+                    (let ((system-type 'gnu/linux)
+                          (system-configuration "x86_64-pc-linux-gnu")
+                          (process-environment (cons (concat "HOME=" sym-home) process-environment)))
+                      (let-alist (json-parse-string
+                                  (json-serialize (lispm-sandbox-settings 'high))
+                                  :object-type 'alist :array-type 'list)
+                        (should (member (directory-file-name (expand-file-name sym-seccomp))
+                                        .filesystem.allowRead))
+                        (should (member (directory-file-name (file-truename sym-target))
+                                        .filesystem.allowRead))
+                        (should (equal (file-truename sym-bin) .seccomp.applyPath))))
+                    ;; Wrong architecture must NOT emit x64 binary as seccomp.applyPath.
+                    (let ((system-type 'gnu/linux)
+                          (system-configuration "aarch64-unknown-linux-gnu")
+                          (process-environment (cons (concat "HOME=" sym-home) process-environment)))
+                      (let-alist (json-parse-string
+                                  (json-serialize (lispm-sandbox-settings 'high))
+                                  :object-type 'alist :array-type 'list)
+                        (should-not .seccomp.applyPath))))
+                (delete-directory sym-home t)))
+            ;; 5. Brackets in HOME, literal existing bracketed deny path, and relative globs.
+            (let* ((bracket-home (expand-file-name "home-[1]" fake-home))
+                   (lispm-directory (expand-file-name ".lispm/" bracket-home))
+                   (glob-seccomp (lispm-sandbox--package-file "vendor/seccomp"))
+                   (glob-bin (expand-file-name "x64/apply-seccomp" glob-seccomp)))
+              (make-directory (file-name-directory glob-bin) t)
+              (with-temp-file glob-bin (insert "#!/bin/sh\n"))
+              (let ((system-type 'gnu/linux)
+                    (process-environment (cons (concat "HOME=" bracket-home) process-environment)))
+                (let-alist (json-parse-string
+                            (json-serialize (lispm-sandbox-settings 'high))
+                            :object-type 'alist :array-type 'list)
+                  (should (cl-some (lambda (entry)
+                                     (and (listp entry)
+                                          (equal (alist-get 'path entry)
+                                                 (directory-file-name (file-truename glob-seccomp)))
+                                          (eq (alist-get 'literal entry) t)))
+                                   .filesystem.allowRead)))
+                ;; Existing literal bracketed deny path matches even without `~'.
+                (let ((lispm-sandbox-custom (list :deny-read (list bracket-home) :allow-write '("."))))
+                  (let-alist (json-parse-string
+                              (json-serialize (lispm-sandbox-settings 'custom))
+                              :object-type 'alist :array-type 'list)
+                    (should (cl-some (lambda (entry)
+                                       (and (listp entry)
+                                            (equal (alist-get 'path entry)
+                                                   (directory-file-name (file-truename glob-seccomp)))
+                                            (eq (alist-get 'literal entry) t)))
+                                     .filesystem.allowRead))))
+                ;; Relative glob resolves against `default-directory'.
+                (let ((default-directory (file-name-as-directory bracket-home))
+                      (lispm-sandbox-custom (list :deny-read '("./.lispm/**") :allow-write '("."))))
+                  (let-alist (json-parse-string
+                              (json-serialize (lispm-sandbox-settings 'custom))
+                              :object-type 'alist :array-type 'list)
+                    (should (cl-some (lambda (entry)
+                                       (and (listp entry)
+                                            (equal (alist-get 'path entry)
+                                                   (directory-file-name (file-truename glob-seccomp)))
+                                            (eq (alist-get 'literal entry) t)))
+                                     .filesystem.allowRead))))))
+            ;; 6. Non-Linux does not add vendor/seccomp.
+            (let ((system-type 'darwin)
+                  (process-environment (cons (concat "HOME=" fake-home) process-environment)))
+              (let-alist (json-parse-string
+                          (json-serialize (lispm-sandbox-settings 'high))
+                          :object-type 'alist :array-type 'list)
+                (should-not (member (directory-file-name (file-truename seccomp-dir))
+                                    .filesystem.allowRead)))))
+        (delete-directory fake-home t)))))
+
 (ert-deftest lispm-test-sandbox-server-places ()
   "The Emacs server's places are its socket directory and its authentication
 directory, as given and as they really are; a Unix socket rule that

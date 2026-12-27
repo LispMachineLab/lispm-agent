@@ -370,6 +370,138 @@ They are a plist, as `lispm-sandbox-custom' describes; those of
           (lispm-sandbox--fail
            (format "the Unix socket rule %s would open the Emacs server's %s to commands" rule place)))))))
 
+(defun lispm-sandbox--path-under-p (path dir)
+  "Non-nil when PATH is DIR or inside DIR."
+  (let ((p (directory-file-name (expand-file-name path)))
+        (d (directory-file-name (expand-file-name dir))))
+    (or (string= p d) (string-prefix-p (file-name-as-directory d) p))))
+
+(defun lispm-sandbox--seccomp-helpers (dir)
+  "Return existing `apply-seccomp' binary paths under DIR without listing DIR."
+  (when (and (stringp dir) (file-directory-p dir))
+    (delq nil
+          (mapcar (lambda (rel)
+                    (let ((bin (expand-file-name rel dir)))
+                      (and (file-regular-p bin) bin)))
+                  '("apply-seccomp" "x64/apply-seccomp" "arm64/apply-seccomp")))))
+
+(defun lispm-sandbox--srt-seccomp-info ()
+  "Return `(:dir D :real-dir RD :helpers L :apply-path P)' for `srt', or nil."
+  (when-let* ((found-dir
+               (if lispm-sandbox-srt-program
+                   (when-let* ((prog (executable-find lispm-sandbox-srt-program))
+                               (pdir (directory-file-name (file-name-directory (file-truename prog))))
+                               (up (directory-file-name (file-name-directory pdir))))
+                     (seq-find #'lispm-sandbox--seccomp-helpers
+                               (list (expand-file-name "vendor/seccomp" pdir)
+                                     (expand-file-name "vendor/seccomp" up))))
+                 (let ((managed (lispm-sandbox--package-file "vendor/seccomp")))
+                   (and (lispm-sandbox--seccomp-helpers managed) managed)))))
+    (let* ((dir (directory-file-name (expand-file-name found-dir)))
+           (real-dir (directory-file-name (file-truename found-dir)))
+           (helpers (lispm-sandbox--seccomp-helpers dir))
+           (real-helpers (mapcar #'file-truename helpers))
+           (arch (cond ((string-match-p "aarch64\\|arm64" system-configuration) "arm64")
+                       ((string-match-p "x86_64\\|amd64" system-configuration) "x64")))
+           (arch-bin (and arch (expand-file-name (concat arch "/apply-seccomp") real-dir)))
+           (direct-bin (expand-file-name "apply-seccomp" real-dir))
+           (apply-path (cond ((and arch-bin (file-regular-p arch-bin)) arch-bin)
+                             ((file-regular-p direct-bin) direct-bin))))
+      (list :dir dir :real-dir real-dir
+            :helpers (delete-dups (append helpers real-helpers))
+            :apply-path apply-path))))
+
+(defun lispm-sandbox--glob-bracket-to-regexp (body)
+  "Convert SRT bracket BODY to an Emacs regexp, preserving literal semantics."
+  (let ((i 0) (len (length body)) (parts nil) (invalid (= (length body) 0)))
+    (while (and (not invalid) (< i len))
+      (let ((ch (aref body i)))
+        (if (and (< (+ i 2) len) (eq (aref body (1+ i)) ?-))
+            (let ((end (aref body (+ i 2))))
+              (if (<= ch end)
+                  (progn (push (format "[%c-%c]" ch end) parts) (setq i (+ i 3)))
+                (setq invalid t)))
+          (push (regexp-quote (char-to-string ch)) parts)
+          (setq i (1+ i)))))
+    (if invalid
+        (regexp-quote (concat "[" body "]"))
+      (concat "\\(?:" (string-join (nreverse parts) "\\|") "\\)"))))
+
+(defun lispm-sandbox--glob-to-regexp (pattern)
+  "Convert path glob PATTERN (`**/', `**', `*', `?', `[...]') to a regexp."
+  (let ((i 0) (len (length pattern)) (out (list "\\`")))
+    (while (< i len)
+      (let ((ch (aref pattern i)))
+        (cond
+         ((and (eq ch ?*) (< (+ i 2) len)
+               (eq (aref pattern (1+ i)) ?*) (eq (aref pattern (+ i 2)) ?/))
+          (push "\\(?:.*/\\)?" out) (setq i (+ i 3)))
+         ((and (eq ch ?*) (< (1+ i) len) (eq (aref pattern (1+ i)) ?*))
+          (push ".*" out) (setq i (+ i 2)))
+         ((eq ch ?*) (push "[^/]*" out) (setq i (1+ i)))
+         ((eq ch ??) (push "[^/]" out) (setq i (1+ i)))
+         ((eq ch ?\[)
+          (if-let* ((close (cl-position ?\] pattern :start (1+ i))))
+              (progn (push (lispm-sandbox--glob-bracket-to-regexp (substring pattern (1+ i) close)) out)
+                     (setq i (1+ close)))
+            (push "\\[" out) (setq i (1+ i))))
+         (t (push (regexp-quote (char-to-string ch)) out) (setq i (1+ i))))))
+    (apply #'concat (nreverse (cons "\\'" out)))))
+
+(defun lispm-sandbox--rule-covers-path-p (rule path)
+  "Non-nil when deny-read RULE (literal or glob) covers PATH or an ancestor."
+  (when (stringp rule)
+    (let* ((expanded (directory-file-name (expand-file-name rule)))
+           (rt (directory-file-name (file-truename expanded)))
+           (has-glob (string-match-p "[*?\\[]" rule))
+           (literal-match (and (or (not has-glob) (file-exists-p expanded))
+                               (or (lispm-sandbox--path-under-p path expanded)
+                                   (lispm-sandbox--path-under-p path rt)))))
+      (or literal-match
+          (when has-glob
+            (let* ((trimmed (directory-file-name rule))
+                   (regexps
+                    (cond
+                     ((string-prefix-p "~/" trimmed)
+                      (let ((tail (substring (lispm-sandbox--glob-to-regexp (substring trimmed 2)) 2))
+                            (home (expand-file-name "~")))
+                        (mapcar (lambda (h) (concat "\\`" (regexp-quote (file-name-as-directory h)) tail))
+                                (delete-dups (list home (file-truename home))))))
+                     ((not (file-name-absolute-p trimmed))
+                      (let* ((rel (if (string-prefix-p "./" trimmed) (substring trimmed 2) trimmed))
+                             (tail (substring (lispm-sandbox--glob-to-regexp rel) 2))
+                             (base (expand-file-name default-directory)))
+                        (mapcar (lambda (b) (concat "\\`" (regexp-quote (file-name-as-directory b)) tail))
+                                (delete-dups (list base (file-truename base))))))
+                     (t (list (lispm-sandbox--glob-to-regexp trimmed)))))
+                   (cur (directory-file-name (expand-file-name path)))
+                   (matched nil))
+              (while (and cur (not matched))
+                (if (seq-some (lambda (re) (string-match-p re cur)) regexps)
+                    (setq matched t)
+                  (let ((parent (directory-file-name (file-name-directory cur))))
+                    (setq cur (unless (string= parent cur) parent)))))
+              matched))))))
+
+(defun lispm-sandbox--srt-runtime-exceptions (deny-read)
+  "On Linux, return `(:allow-read LIST :apply-path PATH)' for hidden `srt' seccomp."
+  (when (and (eq system-type 'gnu/linux) deny-read)
+    (when-let* ((info (lispm-sandbox--srt-seccomp-info)))
+      (let* ((dir (plist-get info :dir))
+             (real-dir (plist-get info :real-dir))
+             (helpers (plist-get info :helpers))
+             (apply-path (plist-get info :apply-path))
+             (covered (seq-filter
+                       (lambda (p)
+                         (seq-some (lambda (r) (lispm-sandbox--rule-covers-path-p r p)) deny-read))
+                       (delete-dups (append (list dir real-dir) helpers)))))
+        (when covered
+          (list :allow-read
+                (mapcar (lambda (p) (if (string-match-p "[*?\\[]" p) (list :path p :literal t) p))
+                        (delete-dups (append (list dir real-dir)
+                                             (seq-filter (lambda (p) (member p helpers)) covered))))
+                :apply-path (when (and (not (string= dir real-dir)) apply-path) apply-path)))))))
+
 (defun lispm-sandbox-settings (&optional level extra)
   "srt's settings for LEVEL, by default `lispm-sandbox-level', with the
 rules EXTRA, a plist, on top (see `lispm-sandbox-merge-rules').
@@ -377,19 +509,24 @@ A plist for `json-serialize', or nil for `none'.  Relative file
 names are relative to a sandboxed command's directory: its project."
   (when-let* ((rules (lispm-sandbox-merge-rules (lispm-sandbox-rules level) extra)))
     (lispm-sandbox--check rules)
-    (let ((array (lambda (&rest lists) (vconcat (seq-uniq (apply #'append lists))))))
+    (let* ((array (lambda (&rest lists) (vconcat (seq-uniq (apply #'append lists)))))
+           (deny-read (append (plist-get rules :deny-read)
+                              (lispm-sandbox--server-places)))
+           (seccomp-ex (lispm-sandbox--srt-runtime-exceptions deny-read))
+           (apply-path (plist-get seccomp-ex :apply-path)))
       `(:network (:allowedDomains ,(funcall array (plist-get rules :allowed-domains))
                   :deniedDomains ,(funcall array (plist-get rules :denied-domains))
                   ,@(and (plist-get rules :local-binding) '(:allowLocalBinding t))
                   ,@(and (plist-get rules :unix-sockets)
                          (list :allowUnixSockets (funcall array (plist-get rules :unix-sockets)))))
-        :filesystem (:denyRead ,(funcall array (plist-get rules :deny-read)
-                                         (lispm-sandbox--server-places))
-                     :allowRead ,(funcall array (plist-get rules :allow-read))
+        :filesystem (:denyRead ,(funcall array deny-read)
+                     :allowRead ,(funcall array (plist-get rules :allow-read)
+                                          (plist-get seccomp-ex :allow-read))
                      :allowWrite ,(funcall array (plist-get rules :allow-write)
                                            (list (lispm-sandbox--tmpdir)))
                      :denyWrite ,(funcall array (plist-get rules :deny-write)
                                           (lispm-sandbox--protected)))
+        ,@(and apply-path `(:seccomp (:applyPath ,apply-path)))
         ,@(and (plist-get rules :pty) '(:allowPty t))
         ,@(and (plist-get rules :apple-events) '(:allowAppleEvents t))))))
 
