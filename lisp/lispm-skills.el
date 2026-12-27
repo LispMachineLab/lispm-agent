@@ -68,6 +68,7 @@
 
 (require 'lispm-core)
 (require 'lispm-tools)
+(require 'lispm-tool-buffers)
 (require 'lispm-transcript)
 (require 'lispm-runtime)
 (require 'lispm-skills-core)

@@ -85,10 +85,10 @@
     (car parsed)))
 
 (defconst lispm-merkle-continuation--git-safe-args
-  '("-c" "core.hooksPath=/dev/null"
-    "-c" "core.fsmonitor=false"
-    "-c" "core.symlinks=false"
-    "-c" "core.autocrlf=false")
+  (list "-c" (concat "core.hooksPath=" null-device)
+        "-c" "core.fsmonitor=false"
+        "-c" "core.symlinks=false"
+        "-c" "core.autocrlf=false")
   "Git config overrides neutralizing hooks and symlink filters.")
 
 (defun lispm-merkle-continuation--git (store-dir work-tree index-file &rest args)
@@ -189,7 +189,10 @@ Signals on backend failure or timeout rather than conflating error with absence.
   (when (and (fboundp 'lispm-merkle-kernel-runtime)
              (fboundp 'lispm-kernel-runtime-dispatching))
     (let ((rt (lispm-merkle-kernel-runtime root)))
-      (when (and rt (lispm-kernel-runtime-dispatching rt))
+      (when (and rt
+                 (condition-case nil
+                     (lispm-kernel-runtime-dispatching rt)
+                   (wrong-type-argument nil)))
         (error "Synchronous Merkle continuation call forbidden inside lispm-kernel callback; use -async API")))))
 
 (defun lispm-merkle-continuation--validate-commit-result (res)

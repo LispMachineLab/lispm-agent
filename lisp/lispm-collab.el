@@ -88,6 +88,7 @@
 ;;; Code:
 
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-workspace)
 (require 'lispm-tools)
 (require 'lispm-runtime)

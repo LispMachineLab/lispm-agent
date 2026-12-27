@@ -46,6 +46,7 @@
 ;;; Code:
 
 (require 'lispm-core)
+(require 'lispm-policy)
 
 (defcustom lispm-role-directories (list "~/.lispm/roles/")
   "Directories of role files: NAME.org defines the role NAME.

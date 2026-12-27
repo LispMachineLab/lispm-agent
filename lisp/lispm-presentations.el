@@ -113,6 +113,8 @@ By default the system opens it with the program it has for videos."
   "Open FILE with the program the system has for it, outside Emacs."
   (let ((file (expand-file-name file)))
     (cond ((eq system-type 'darwin) (call-process "open" nil 0 nil file))
+          ((and (eq system-type 'windows-nt) (fboundp 'w32-shell-execute))
+           (w32-shell-execute "open" file))
           ((executable-find "xdg-open") (call-process "xdg-open" nil 0 nil file))
           (t (browse-url-of-file file)))))
 

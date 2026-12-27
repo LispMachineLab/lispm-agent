@@ -37,6 +37,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-agents)
 (require 'lispm-transcript)
 (require 'lispm-session)

@@ -126,7 +126,10 @@ SERVER stops.  Return the file."
   (unless (string-match-p "\\`[A-Za-z0-9._:@+-]+\\'" value)
     (error "Not a value bin/lispm-tool can find: %s" value))
   (let* ((directory (file-name-as-directory (expand-file-name lispm-agents-mcp-peer-directory)))
-         (file (expand-file-name (concat variable "=" value) directory))
+         (safe-value (if (eq system-type 'windows-nt)
+                         (string-replace ":" "%3A" (string-replace "%" "%25" value))
+                       value))
+         (file (expand-file-name (concat variable "=" safe-value) directory))
          temporary)
     (with-file-modes #o700
       (make-directory directory t))
@@ -134,9 +137,10 @@ SERVER stops.  Return the file."
     (unwind-protect
         (progn
           (set-file-modes temporary #o600)
-          (write-region (format "http://127.0.0.1:%d\n%s\n"
-                                (lispm-agents-mcp-port server) (lispm-agents-mcp-token server))
-                        nil temporary nil 'silent)
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region (format "http://127.0.0.1:%d\n%s\n"
+                                  (lispm-agents-mcp-port server) (lispm-agents-mcp-token server))
+                          nil temporary nil 'silent))
           (rename-file temporary file t))
       (when (and temporary (file-exists-p temporary)) (delete-file temporary)))
     (push (cons server file) lispm-agents-mcp--announced)

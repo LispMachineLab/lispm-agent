@@ -349,6 +349,15 @@ Return `(BASENAME . ARGS)' or nil when unsafe or unrecognized."
                   done t))))))
     result))
 
+(defun lispm-shell--windows-cmd-shell-p ()
+  "Return non-nil when local commands run under a non-POSIX Windows shell."
+  (and (eq system-type 'windows-nt)
+       (not (file-remote-p default-directory))
+       (let ((base (downcase (file-name-nondirectory (or shell-file-name "")))))
+         (not (member base '("sh" "sh.exe" "bash" "bash.exe"
+                             "dash" "dash.exe" "zsh" "zsh.exe"
+                             "ash" "ash.exe" "ksh" "ksh.exe"))))))
+
 (defun lispm-shell-read-only-p (command)
   "Non-nil if the shell COMMAND only reads, as far as can be told.
 It does when it runs only programs of `lispm-shell-read-only-programs',
@@ -356,8 +365,11 @@ each as that says it only reads, joined by pipes, && || or ;, writing
 nowhere but /dev/null, with nothing the shell would run or expand into
 a command (see `lispm-shell--words').  Leading safe `VAR=VALUE'
 assignments, `env'/`nice'/`timeout' wrappers, and standard system bin
-paths are unwrapped.  Any doubt answers nil."
-  (when (stringp command)
+paths are unwrapped.  Returns nil conservatively for non-POSIX local
+Windows shells (such as `cmdproxy.exe' or `cmd.exe').  Any doubt
+answers nil."
+  (when (and (stringp command)
+             (not (lispm-shell--windows-cmd-shell-p)))
     (let ((commands (lispm-shell--words command)))
       (and (listp commands)
            (seq-every-p
@@ -392,13 +404,31 @@ paths are unwrapped.  Any doubt answers nil."
                  (eq (aref arg 0) ?-)
                  (not (eq (aref arg 1) ?-)))
         (dolist (ch chars)
-          (when (seq-position arg ch 1)
+          (when (cl-position ch arg :start 1)
             (throw 'found t)))))
+    nil))
+
+(defun lispm-shell--long-option-prefix-p (args targets)
+  "Non-nil if any `--OPT' in ARGS before `--' abbreviates one of TARGETS.
+Each entry in TARGETS is `(MIN-PREFIX . FULL-NAME)' without leading `--'."
+  (catch 'found
+    (dolist (arg args)
+      (when (equal arg "--") (throw 'found nil))
+      (when (string-prefix-p "--" arg)
+        (let* ((rest (substring arg 2))
+               (eq-pos (cl-position ?= rest))
+               (opt (if eq-pos (substring rest 0 eq-pos) rest)))
+          (dolist (target targets)
+            (when (and (string-prefix-p (car target) opt)
+                       (string-prefix-p opt (cdr target)))
+              (throw 'found t))))))
     nil))
 
 (defun lispm-shell--sort-reads-p (args)
   "Non-nil if sort with ARGS only reads: no output file or compress command."
   (and (lispm-shell--none-of args '("-o" "--output" "--compress-program"))
+       (not (lispm-shell--long-option-prefix-p
+             args '(("o" . "output") ("co" . "compress-program"))))
        (not (lispm-shell--short-option-has-p args '(?o)))))
 
 (defun lispm-shell--man-reads-p (args)

@@ -42,6 +42,7 @@
 (require 'lispm-job)
 (require 'lispm-sandbox)
 (require 'lispm-tool-core)
+(require 'lispm-tool-buffers)
 (require 'lispm-tool-permissions)
 
 (defvar lispm-current-call)

@@ -61,6 +61,55 @@ The canonical feature is ~lispm-agent~ (~lispm~ remains a compatibility facade);
 ~OPENAI_API_KEY~ or ~ANTHROPIC_API_KEY~ in Emacs's environment there is nothing more to set;
 otherwise add a backend in LispM's settings ([[*Backends][Backends]]).
 
+** Verifying kernel activation and streaming fallback in standalone Emacs
+
+When running standalone GNU Emacs (without LispM Desktop), ~lispm-kernel~ defaults to
+downloading a SHA-256-pinned prebuilt binary (~lispm-kernel-program-source~ = ~download~).
+If you already built a local binary and want to use it without disabling download checks,
+point ~lispm-kernel-desktop-program~ at that executable and enable both the runtime and
+worker modes:
+
+#+begin_src emacs-lisp
+(require 'lispm-kernel-desktop)
+(require 'lispm-kernel-exec)
+(setq lispm-kernel-desktop-program "/path/to/lispm-kernel")
+(lispm-kernel-desktop-mode 1)
+(lispm-kernel-exec-mode 1)
+#+end_src
+
+Use this short diagnostic checklist to verify your setup without changing global defaults:
+
+1. *Inspect executable, handshake, and advertised jobs:*
+   - ~(or lispm-kernel-desktop-program (lispm-kernel-program-file))~ shows the selected
+     kernel binary path (respecting the local override above).
+   - ~(lispm-kernel-runtime-hello (lispm-kernel-desktop-runtime))~ returns the handshake
+     plist including ~:jobs~ (check for ~:exec~ and ~:llm-stream~) and ~:features~.
+2. *Distinguish control plane, streaming decoder, and worker modes:*
+   - Control plane: ~lispm-control-plane-mode~ (~auto~, ~kernel~, or ~elisp~);
+     ~(lispm-control-plane-active-p)~ checks whether mode and runtime are eligible for
+     kernel turns (TRAMP projects, for example, still route to Elisp). To verify actual
+     turn ownership during an active turn (terminal events clear the flag; Elisp-only
+     sessions return ~nil~), check
+     ~(when-let* ((s (lispm-control-plane-session (lispm-buffer-agent) nil))) (lispm-control-session-turns-owned s))~.
+   - Streaming decoder: ~lispm-api-stream~ uses the kernel's ~:llm-stream~ job when a live
+     kernel runtime advertises it, and falls back to local Emacs ~curl~ streaming
+     (~lispm-api--stream-locally~) when no kernel runtime is available.
+   - Isolated batch workers: ~lispm-kernel-exec-mode~ advises ~lispm-exec~ to route
+     standalone executions through the kernel's ~:exec~ job. Separately, the ~run_elisp~
+     tool obtains the runtime directly via ~lispm-kernel-exec-runtime-function~ and checks
+     for an advertised ~:exec~ job (so disabling ~lispm-kernel-exec-mode~ alone does not
+     disable ~run_elisp~ while a kernel runtime with ~:exec~ remains active). Unlike
+     streaming, ~run_elisp~ has no local fallback and fails cleanly when no ~:exec~ runtime
+     is available.
+3. *Smoke test bounded execution, cancellation, and fallback:*
+   - Submit a bounded ~exec~ job with ~lispm-kernel-submit~ (or invoke ~run_elisp~ in chat),
+     cancel a long-running request with ~lispm-kernel-cancel~ using its returned request ID
+     (or ~C-c C-c~ in chat), and verify a subsequent ~exec~ job succeeds.
+   - Because ~lispm-kernel-desktop-mode~ automatically restarts an exited kernel, disable
+     it with ~(lispm-kernel-desktop-mode -1)~ before testing fallback: an Emacs-side chat
+     request still completes through local streaming fallback while ~run_elisp~ reports
+     that no exec worker is available.
+
 * Getting started
 
 - ~M-x lispm~ starts an agent in the current project and opens its chat (~C-u~ picks a role).
@@ -69,7 +118,7 @@ otherwise add a backend in LispM's settings ([[*Backends][Backends]]).
   ~3~ no and say what to do instead.
 - A turn that stops early (a failed request, the step limit, a refusal) offers ways to go on:
   retry, another model, compact, stop.
-- ~C-c C-c~ interrupts; ~/help~ lists the slash commands (~/model~, ~/diff~, ~/undo~, ~/compact~, ...).
+- ~C-c C-c~ interrupts; ~/help~ lists the slash commands (~/model~, ~/effort~, ~/diff~, ~/undo~, ~/compact~, ...).
 - ~C-c C-a~ attaches a file to the message; so does pasting an image or dropping a file on the
   chat.  An image or a video the agent sees, as it sees those it reads and tools return, and
   the chat shows them: the user's in the message, a reply's where the reply links it.
@@ -467,6 +516,59 @@ every option.
   including archived sessions, by provider and session ID. They inspect at most 200 recent
   transcript files and each file's last 256 KiB; results report limits and incomplete scans.
   Native open transcripts include unsaved changes. These tools do not resume or modify sessions.
+
+** Deferred tool discovery in custom roles
+
+Mentioning a deferred tool (such as ~session_read~ or ~session_search~) in a role's prose
+does not add its schema to the model's initial tool list. Roles use ~#+tools:~ to control
+which tools are available:
+
+- Omitting ~#+tools:~ (or writing ~#+tools: t~) allows every tool that passes per-agent
+  ~:for~ eligibility checks in ~lispm-tools-allowed-p~, while keeping deferred tools
+  unloaded until the model calls ~search_tools~ (for example ~search_tools~ with query
+  ~"select:session_search"~ or ~"session history"~).
+- Listing explicit names in ~#+tools:~ narrows the role to that set and includes eligible
+  listed tools in the initial schema of new sessions, while preserving all policy, ~:for~
+  eligibility (for example ~revise_self~ or ~run_plan~ without an eligible kernel), and
+  path access checks (raw transcript directories are never exposed by bypassing policy).
+- Note that once a conversation has made a request, ~lispm-session-tools~ caches its
+  schemas in ~lispm-session-agent-tools~ for prompt-cache stability. Reloading a role
+  updates capabilities for initial schema construction, a fresh session (~/clear~), or a
+  handover, rather than mutating an already-frozen conversation.
+
+For example, compare a prose-only supervisor role with an explicit ~#+tools:~ declaration:
+
+#+begin_src org
+,#+title: Supervisor (prose-only: session tools stay deferred)
+Use session_search and session_read to inspect helper sessions by opaque session ID.
+#+end_src
+
+In the prose-only role above, the model must call ~search_tools~ first before
+~session_search~ and ~session_read~ appear in its schema. To offer them immediately
+alongside core tools in new sessions, register them explicitly in ~#+tools:~:
+
+#+begin_src org
+,#+title: Supervisor (explicit registration)
+,#+tools: (read_file search_files list_directory session_search session_read ask_agent)
+Use session_search to locate opaque session IDs, then session_read to inspect messages.
+#+end_src
+
+To inspect the tool schemas offered to the model in the current chat or session buffer
+without prematurely freezing a fresh session's cache, inspect ~lispm-session-agent-tools~
+when already frozen or fall back to ~lispm-agent-tools*~ before the first request:
+
+#+begin_src emacs-lisp
+(let* ((agent (lispm-buffer-agent))
+       (buf (and agent (lispm-agent-buffer agent)))
+       (frozen (and (buffer-live-p buf)
+                    (buffer-local-value 'lispm-session-agent-tools buf))))
+  (if frozen
+      (mapcar (lambda (tool) (alist-get 'name tool)) frozen)
+    (mapcar #'lispm-tool-name (lispm-agent-tools* agent))))
+#+end_src
+
+Note: calling ~(lispm-session-tools (lispm-buffer-agent))~ directly populates and freezes
+~lispm-session-agent-tools~ on first invocation even before the first model request.
 - ~run_program~ runs a local executable with an argument array and optional working directory,
   returning bounded JSON with exit status, stdout and stderr. It uses the ~shell~ policy and
   configured sandbox; timeout, turn abort and session closure stop it. Compose calls with

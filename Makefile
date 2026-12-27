@@ -9,15 +9,15 @@ LISPM_AUTH ?= ../lispm-auth
 # The sources, in lisp/, in strict dependency layer order (Layers 0 -> 4).
 ELS = $(addprefix lisp/, \
       lispm-i18n.el lispm-acp.el lispm-agents-context.el \
-      lispm-util.el lispm-secrets.el lispm-core.el lispm-documents.el lispm-workspace.el lispm-job.el lispm-sandbox.el lispm-services.el \
+      lispm-util.el lispm-secrets.el lispm-core.el lispm-policy.el lispm-documents.el lispm-workspace.el lispm-workspace-merge.el lispm-job.el lispm-sandbox.el lispm-services.el \
       lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
       lispm-agents-claude.el lispm-agents-codex.el lispm-agents-acp.el \
-      lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
+      lispm-tool-buffers.el lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-algebraic-plan.el lispm-elisp-worker.el lispm-elisp.el \
-      lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
-      lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-merkle-dag.el lispm-session.el lispm-turns.el lispm-conditions.el \
+      lispm-memory-git.el lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
+      lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-agents-kernel-sessions.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
@@ -26,10 +26,10 @@ ELS = $(addprefix lisp/, \
       lispm-characters.el lispm-character-rag.el lispm-character-comfyui.el lispm-agents-bridge.el \
       lispm-mcp-server.el lispm-ground.el lispm-presentations.el lispm-inspect.el \
       lispm-agents-roster.el lispm-settings.el \
-      lispm-backend-form.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
+      lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
       lispm-stage.el lispm-edits.el lispm-spotlight.el lispm-stage-runner.el \
       lispm-shell-stage.el lispm-eval-stage.el \
-      lispm-chat-items.el lispm-chat-view.el lispm-chat.el \
+      lispm-chat-items.el lispm-chat-view.el lispm-chat-commands.el lispm-chat.el \
       lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office.el \
       lispm-hyperbole.el lispm-bar-core.el lispm-bar.el \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
@@ -65,7 +65,19 @@ test-launcher:
 # Hyperbole's tests run in an Emacs of their own: loading Hyperbole
 # changes syntax tables, keys and Org for the whole Emacs.
 test: deps test-launcher
-	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-test.el -l test/lispm-documents-test.el -l test/lispm-elisp-test.el \
+	$(EMACS) -Q --batch $(DEPS) -L lisp -L test \
+	  -l test/lispm-test-helpers.el \
+	  -l test/lispm-streaming-test.el -l test/lispm-tools-mcp-test.el \
+	  -l test/lispm-develop-test.el -l test/lispm-skills-test.el \
+	  -l test/lispm-sandbox-test.el -l test/lispm-remote-disk-test.el \
+	  -l test/lispm-loop-session-test.el -l test/lispm-conditions-test.el \
+	  -l test/lispm-tool-errors-test.el -l test/lispm-roles-worktrees-test.el \
+	  -l test/lispm-characters-test.el -l test/lispm-memory-test.el \
+	  -l test/lispm-chat-edits-test.el -l test/lispm-presentations-test.el \
+	  -l test/lispm-policy-settings-test.el -l test/lispm-i18n-test.el \
+	  -l test/lispm-agents-test.el -l test/lispm-peers-test.el \
+	  -l test/lispm-mcp-server-bar-test.el -l test/lispm-terminal-test.el \
+	  -l test/lispm-test.el -l test/lispm-documents-test.el -l test/lispm-elisp-test.el \
 	  -l test/lispm-lisp-macros-test.el \
 	  -l test/lispm-stage-test.el -l test/lispm-spotlight-test.el -l test/lispm-shell-stage-test.el -l test/lispm-eval-stage-test.el \
 	  -l test/lispm-runtime-tools-test.el -l test/lispm-session-tools-test.el \
@@ -79,6 +91,7 @@ test: deps test-launcher
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
+	  -l test/lispm-windows-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \
 	  --eval '(ert-run-tests-batch-and-exit "^lispm-hyperbole-test-")'
@@ -93,7 +106,7 @@ test-kernel: deps
 # The messages each catalog of i18n/ lacks, and those it holds that the code
 # no longer gives; the tests fail on either.
 i18n: deps
-	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-test.el -f lispm-test-report-catalogs
+	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-i18n-test.el -f lispm-test-report-catalogs
 
 # Record assets/demo/lispm-demo.mp4 and .gif again, in your own Emacs
 # (macOS, ffmpeg and a model; see demo/record.sh).

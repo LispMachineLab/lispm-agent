@@ -115,8 +115,10 @@ Return `(STATUS . VALUE)', or nil if no live kernel is available.
 Signals immediately if called while the resolved runtime is actively
 dispatching a callback (prevents 30s dispatcher self-stall)."
   (when-let* ((rt (lispm-merkle-kernel-runtime directory)))
-    (when (and (fboundp 'lispm-kernel-runtime-dispatching)
-               (lispm-kernel-runtime-dispatching rt))
+    (when (condition-case nil
+              (and (fboundp 'lispm-kernel-runtime-dispatching)
+                   (lispm-kernel-runtime-dispatching rt))
+            (wrong-type-argument nil))
       (error "Synchronous lispm-merkle-kernel-call (%S) forbidden inside active kernel callback; use async API"
              job))
     (let* ((limit (or timeout lispm-merkle-kernel-timeout))
