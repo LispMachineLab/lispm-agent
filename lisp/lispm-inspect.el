@@ -50,6 +50,7 @@
 ;;; Code:
 
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-agents)
 (require 'lispm-tools)
 (require 'lispm-runtime)

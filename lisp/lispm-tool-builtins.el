@@ -33,6 +33,7 @@
 (require 'lispm-agents-context)
 (require 'lispm-media)
 (require 'lispm-tool-core)
+(require 'lispm-tool-buffers)
 
 ;; Only an Emacs built with image support has it.
 (declare-function image-size "image.c" (spec &optional pixels frame))

@@ -50,6 +50,7 @@
 
 (require 'mcp)
 (require 'lispm-core)
+(require 'lispm-policy)
 (require 'lispm-sandbox)
 (require 'lispm-tools)
 (require 'lispm-runtime)

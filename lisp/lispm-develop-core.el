@@ -30,6 +30,7 @@
 (require 'project)
 (require 'lispm-core)
 (require 'lispm-tools)
+(require 'lispm-tool-buffers)
 
 (defcustom lispm-xref-max-results 200
   "Most lines xref_definitions and xref_references return."

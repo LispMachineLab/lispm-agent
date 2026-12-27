@@ -143,5 +143,34 @@
       (should (string-search "(provide 'lispm-agent)" (buffer-string)))
       (should (string-search "(provide 'lispm)" (buffer-string))))))
 
+(ert-deftest lispm-layers-test-file-line-count-bound ()
+  "Boundary verifier flags nested `.el' files over limit and ignores lockfiles."
+  (let* ((root (make-temp-file "lispm-lines-" t))
+         (lisp-dir (expand-file-name "lisp" root))
+         (test-dir (expand-file-name "test" root))
+         (nested-dir (expand-file-name "nested" test-dir))
+         (lispm-boundaries-layers '((0 . ("lispm-mod-a"))))
+         (lispm-boundaries-max-lines 5))
+    (unwind-protect
+        (progn
+          (make-directory lisp-dir t)
+          (make-directory nested-dir t)
+          (with-temp-file (expand-file-name "Makefile" root)
+            (insert "ELS = lisp/lispm-mod-a.el\n"))
+          (with-temp-file (expand-file-name "lispm-mod-a.el" lisp-dir)
+            (insert "(provide 'lispm-mod-a)\n"))
+          (with-temp-file (expand-file-name "lispm-big-test.el" nested-dir)
+            (dotimes (_ 6) (insert ";; line\n")))
+          ;; Dangling Emacs lockfile must be skipped without signaling `file-missing'.
+          (make-symbolic-link "user@host.99999" (expand-file-name ".#lispm-mod-a.el" lisp-dir))
+          (let* ((report (lispm-check-boundaries-report root))
+                 (errors (plist-get report :errors)))
+            (should-not (plist-get report :ok))
+            (should (seq-some (lambda (e)
+                                (string-match-p
+                                 "File exceeds 5-line bound: test/nested/lispm-big-test\\.el (6 lines)" e))
+                              errors))))
+      (delete-directory root t))))
+
 (provide 'lispm-layers-test)
 ;;; lispm-layers-test.el ends here

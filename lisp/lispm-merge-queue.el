@@ -36,6 +36,7 @@
 (require 'lispm-exec)
 (require 'lispm-sandbox)
 (require 'lispm-workspace)
+(require 'lispm-workspace-merge)
 (require 'lispm-tools)
 
 (defcustom lispm-merge-queue-timeout 120

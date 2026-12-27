@@ -40,6 +40,7 @@
 (require 'color)
 (require 'lispm-core)
 (require 'lispm-tools)
+(require 'lispm-tool-buffers)
 (require 'lispm-stage)
 
 (defgroup lispm-edits nil
