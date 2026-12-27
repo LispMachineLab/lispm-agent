@@ -117,6 +117,7 @@
   ("Fork this conversation into a new session" . "この会話を新しいセッションに分岐する")
   ("Resume a recorded conversation here" . "記録された会話をここで再開")
   ("Show the model, or switch with /model NAME" . "モデルを表示、または/model NAMEで切り替え")
+  ("Show the effort level, or switch with /effort LEVEL" . "推論強度を表示、または/effort LEVELで切り替え")
   ("Choose the sandbox level; /sandbox edit, the Custom one's rules" . "サンドボックスのレベルを選択。/sandbox editでカスタムのルールを編集")
   ("Show what the agent changed in its last turn" . "エージェントが直前のターンで変更した内容を表示")
   ("Undo what the agent changed in its last turn" . "エージェントが直前のターンで変更した内容を取り消す")

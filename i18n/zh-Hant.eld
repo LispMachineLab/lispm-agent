@@ -117,6 +117,7 @@
   ("Fork this conversation into a new session" . "從目前對話分岔出一個新會話")
   ("Resume a recorded conversation here" . "在這裡繼續一段已記錄的對話")
   ("Show the model, or switch with /model NAME" . "顯示模型，或用 /model NAME 切換")
+  ("Show the effort level, or switch with /effort LEVEL" . "顯示推理強度，或用 /effort LEVEL 切換")
   ("Choose the sandbox level; /sandbox edit, the Custom one's rules" . "選擇沙盒等級；/sandbox edit 編輯自訂等級的規則")
   ("Show what the agent changed in its last turn" . "顯示代理在上一回合所做的變更")
   ("Undo what the agent changed in its last turn" . "還原代理在上一回合所做的變更")

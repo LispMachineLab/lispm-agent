@@ -53,6 +53,7 @@
     ("fork" lispm-chat-fork ,(lispm-tr-noop "Fork this conversation into a new session"))
     ("resume" lispm-chat-resume ,(lispm-tr-noop "Resume a recorded conversation here"))
     ("model" lispm-chat-model ,(lispm-tr-noop "Show the model, or switch with /model NAME"))
+    ("effort" lispm-chat-effort ,(lispm-tr-noop "Show the effort level, or switch with /effort LEVEL"))
     ("sandbox" lispm-chat-sandbox ,(lispm-tr-noop "Choose the sandbox level; /sandbox edit, the Custom one's rules"))
     ("permissions" lispm-chat-permissions ,(lispm-tr-noop "Choose permission preset (read-only, auto, full-access), or /permissions status"))
     ("diff" lispm-chat-diff ,(lispm-tr-noop "Show what the agent changed in its last turn"))
@@ -256,6 +257,56 @@ With a prefix argument, isolate the fork in a hidden Merkle workspace."
           (lispm-chat-redraw-now)))
       (message "%s" (lispm-tr "%s now uses %s" (lispm-agent-name agent) argument)))))
 
+(defun lispm-chat--effort-support (agent)
+  "Return `supported', `unsupported', or `unknown' for AGENT's backend effort."
+  (let ((backend (lispm-backend (lispm-backend-name agent))))
+    (cond
+     ((null backend) 'unknown)
+     ((eq (plist-get backend :api) 'anthropic) 'supported)
+     ((memq 'reasoning-effort (plist-get backend :features)) 'supported)
+     (t 'unsupported))))
+
+(defun lispm-chat--effort-status-note (support)
+  "Human-readable note describing backend effort SUPPORT."
+  (pcase support
+    ('supported "advertised by backend; provider may not confirm effective effort")
+    ('unsupported "not advertised by backend; omitted from requests")
+    (_ "no backend configured")))
+
+(defun lispm-chat-effort (agent argument)
+  "Show AGENT's requested reasoning effort, or set it for this session to ARGUMENT.
+Validates ARGUMENT against `lispm-efforts' and updates only AGENT's own
+`lispm-agent-effort', leaving other agents and `lispm-effort' unchanged."
+  (let* ((arg (string-trim argument))
+         (support (lispm-chat--effort-support agent))
+         (note (lispm-chat--effort-status-note support))
+         (backend-name (lispm-backend-name agent)))
+    (if (string-empty-p arg)
+        (let* ((requested (lispm-agent-effort* agent))
+               (scope (if (lispm-agent-effort agent) "session" "default"))
+               (msg (if backend-name
+                        (format "%s effort: %s (%s; %s: %s)"
+                                (lispm-agent-name agent) requested scope backend-name note)
+                      (format "%s effort: %s (%s; %s)"
+                              (lispm-agent-name agent) requested scope note))))
+          (message "%s" msg)
+          msg)
+      (let ((level (downcase arg)))
+        (unless (assoc level lispm-efforts)
+          (user-error "Unknown effort %S (expected one of: %s)"
+                      arg (mapconcat #'car lispm-efforts ", ")))
+        (setf (lispm-agent-effort agent) level)
+        (when (buffer-live-p (lispm-agent-view agent))
+          (with-current-buffer (lispm-agent-view agent)
+            (lispm-chat-redraw-now)))
+        (let ((msg (if backend-name
+                       (format "%s effort set to %s for this session (%s: %s)"
+                               (lispm-agent-name agent) level backend-name note)
+                     (format "%s effort set to %s for this session (%s)"
+                             (lispm-agent-name agent) level note))))
+          (message "%s" msg)
+          msg)))))
+
 (defun lispm-chat-sandbox (_agent argument)
   "Choose the sandbox level of shell commands and MCP servers, or set ARGUMENT.
 ARGUMENT edit edits the rules of the level Custom instead."
@@ -354,7 +405,7 @@ so Transcript behaves as a peer tab alongside Conversation and Office."
           (arg-info (save-excursion
                       (goto-char lispm-chat-input-start)
                       (let ((case-fold-search t))
-                        (when (looking-at "/\\(model\\|sandbox\\|permissions\\|attach\\)[ \t]+")
+                        (when (looking-at "/\\(model\\|effort\\|sandbox\\|permissions\\|attach\\)[ \t]+")
                           (cons (downcase (match-string-no-properties 1))
                                 (match-end 0)))))))
       (cond
@@ -371,6 +422,10 @@ so Transcript behaves as a peer tab alongside Conversation and Office."
            (list (cdr arg-info) (point)
                  (delete-dups (delq nil (mapcar (lambda (c) (plist-get c :model))
                                                 (lispm-model-choices))))
+                 :exclusive 'no))
+          ("effort"
+           (list (cdr arg-info) (point)
+                 (mapcar #'car lispm-efforts)
                  :exclusive 'no))
           ("sandbox"
            (list (cdr arg-info) (point)

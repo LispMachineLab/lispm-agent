@@ -117,6 +117,7 @@
   ("Fork this conversation into a new session" . "Diese Unterhaltung in eine neue Sitzung verzweigen")
   ("Resume a recorded conversation here" . "Eine aufgezeichnete Unterhaltung hier fortsetzen")
   ("Show the model, or switch with /model NAME" . "Modell anzeigen oder mit /model NAME wechseln")
+  ("Show the effort level, or switch with /effort LEVEL" . "Aufwandsstufe anzeigen oder mit /effort LEVEL wechseln")
   ("Choose the sandbox level; /sandbox edit, the Custom one's rules" . "Sandbox-Stufe wählen; /sandbox edit bearbeitet die Custom-Regeln")
   ("Show what the agent changed in its last turn" . "Zeigen, was der Agent in seiner letzten Runde geändert hat")
   ("Undo what the agent changed in its last turn" . "Widerrufen, was der Agent in seiner letzten Runde geändert hat")

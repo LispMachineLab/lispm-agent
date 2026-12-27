@@ -664,6 +664,60 @@ completes arguments, and governs outside-root write approval."
         (delete-directory root t)
         (delete-directory outside t)))))
 
+(ert-deftest lispm-test-chat-effort-command ()
+  "Session-scoped `/effort' inspects, validates, completes, and applies effort."
+  (lispm-test--with-settings
+    (let* ((lispm-effort "medium")
+           (lispm-backends
+            '((oa-supported :api openai :url "http://example.invalid/v1"
+                            :model "m1" :features (streaming reasoning-effort))
+              (oa-plain :api openai :url "http://example.invalid/v1"
+                        :model "m2" :features (streaming))))
+           (root (make-temp-file "lispm-effort-root-" t))
+           (a1 (lispm-agent--create :name "effort-a1" :role 'assistant :root root
+                                    :backend 'oa-supported :model "m1"))
+           (a2 (lispm-agent--create :name "effort-a2" :role 'assistant :root root
+                                    :backend 'oa-plain :model "m2"))
+           (messages nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'message)
+                     (lambda (fmt &rest args)
+                       (push (apply #'format fmt args) messages))))
+            ;; 1. Inspect with no argument shows requested effort and backend support.
+            (lispm-chat-command a1 "/effort")
+            (should (string-search "medium" (car messages)))
+            (should (string-search "advertised by backend" (car messages)))
+            (should (string-search "may not confirm effective effort" (car messages)))
+            (lispm-chat-command a2 "/effort")
+            (should (string-search "not advertised by backend" (car messages)))
+            ;; 2. Set effort on a1 only; a2 and global `lispm-effort' stay unchanged.
+            (lispm-chat-command a1 "/effort high")
+            (should (equal (lispm-agent-effort a1) "high"))
+            (should-not (lispm-agent-effort a2))
+            (should (equal lispm-effort "medium"))
+            ;; 3. Next request includes `reasoning_effort' on supported backend, omits on unsupported.
+            (let* ((env1 (lispm-api-request (lispm-backend (lispm-backend-name a1))
+                                            (lispm-agent-model* a1)
+                                            (lispm-agent-effort* a1) "sys" nil nil))
+                   (body1 (lispm-api-envelope-body env1))
+                   (env2 (lispm-api-request (lispm-backend (lispm-backend-name a2))
+                                            (lispm-agent-model* a2)
+                                            (lispm-agent-effort* a2) "sys" nil nil))
+                   (body2 (lispm-api-envelope-body env2)))
+              (should (equal (alist-get 'reasoning_effort body1) "high"))
+              (should-not (assq 'reasoning_effort body2)))
+            ;; 4. Invalid choice signals user-error and leaves previous selection intact.
+            (should-error (lispm-chat-command a1 "/effort turbo") :type 'user-error)
+            (should (equal (lispm-agent-effort a1) "high"))
+            ;; 5. Chat completion offers `lispm-efforts' keys.
+            (with-temp-buffer
+              (setq-local lispm-chat-input-start (point-min))
+              (insert "/effort ")
+              (let ((capf (lispm-chat-complete)))
+                (should capf)
+                (should (equal (nth 2 capf) (mapcar #'car lispm-efforts))))))
+        (delete-directory root t)))))
+
 (ert-deftest lispm-test-settings-memory ()
   "Conversations are summed up past one of a few sizes, or the user's own;
 the memory files and task lists are listed by their titles, the one

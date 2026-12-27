@@ -117,6 +117,7 @@
   ("Fork this conversation into a new session" . "从当前对话分叉出一个新会话")
   ("Resume a recorded conversation here" . "在这里恢复记录的对话")
   ("Show the model, or switch with /model NAME" . "显示模型，或用 /model NAME 切换")
+  ("Show the effort level, or switch with /effort LEVEL" . "显示推理强度，或用 /effort LEVEL 切换")
   ("Choose the sandbox level; /sandbox edit, the Custom one's rules" . "选择沙盒级别；/sandbox edit 编辑自定义级别的规则")
   ("Show what the agent changed in its last turn" . "显示智能体在上一轮中所做的更改")
   ("Undo what the agent changed in its last turn" . "撤销智能体在上一轮中所做的更改")
