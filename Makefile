@@ -15,7 +15,7 @@ ELS = $(addprefix lisp/, \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
       lispm-agents-claude.el lispm-agents-codex.el lispm-agents-acp.el \
       lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
-      lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
+      lispm-shell-classify.el lispm-tools.el lispm-algebraic-plan.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
       lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-dag.el lispm-session.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
@@ -78,6 +78,7 @@ test: deps test-launcher
 	  -l test/lispm-acp-test.el \
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
+	  -l test/lispm-algebraic-plan-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \
 	  --eval '(ert-run-tests-batch-and-exit "^lispm-hyperbole-test-")'

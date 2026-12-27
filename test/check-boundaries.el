@@ -34,6 +34,7 @@
           "lispm-agents-acp"))
     (2 . ("lispm-tool-core" "lispm-tool-permissions" "lispm-tool-search"
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
+          "lispm-algebraic-plan"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-tasks"
           "lispm-memory" "lispm-blackboard"
           "lispm-inbox" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-dag" "lispm-session" "lispm-turns"

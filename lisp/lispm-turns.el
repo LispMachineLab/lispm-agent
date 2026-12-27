@@ -30,6 +30,7 @@
 (require 'lispm-transcript)
 (require 'lispm-api)
 (require 'lispm-tools)
+(require 'lispm-algebraic-plan)
 (require 'lispm-inbox)
 (require 'lispm-journal)
 (require 'lispm-session)
@@ -871,11 +872,11 @@ Return non-nil if any tool call started."
                   (lambda (a b)
                     (< (or (plist-get (cdr a) :seq) 0)
                        (or (plist-get (cdr b) :seq) 0)))))
-      (let ((blockers (lispm--active-calls agent)))
+      (let ((blockers (lispm--active-calls agent))
+            (ready '()))
         (lispm-turns-dispatching agent
           (dolist (entry pending-entries)
-            (let ((id (car entry))
-                  (call (cdr entry)))
+            (let ((call (cdr entry)))
               (lispm--ensure-call-concurrency agent call)
               (cond
                ((memq (plist-get call :status) '(ask stopped))
@@ -885,10 +886,36 @@ Return non-nil if any tool call started."
                 ;; Keep FIFO ordering among conflicting resource/editor calls.
                 (push call blockers))
                (t
-                (plist-put call :queued nil)
                 (push call blockers)
-                (lispm-turns-run-tool agent id)
-                (setq started t))))))))
+                (push entry ready)))))
+          (setq ready (nreverse ready))
+          (let ((lifted-ids
+                 (lispm-algebraic-plan-try-lift-batch
+                  agent ready
+                  (lambda (ids)
+                    (dolist (id ids)
+                      (when-let* ((call (gethash id (lispm-agent-pending agent))))
+                        (plist-put call :queued nil)
+                        (plist-put call :status 'run)
+                        (plist-put call :started t)
+                        (lispm-in-session agent
+                          (lispm-transcript-set-state (plist-get call :marker) "RUNNING"))))
+                    (lispm-turns-update-state agent))
+                  (lambda (id text errorp)
+                    (lispm-call-finished agent id text errorp nil))
+                  (lambda (id)
+                    (when-let* ((call (gethash id (lispm-agent-pending agent))))
+                      (plist-put call :started nil)
+                      (lispm-turns-run-tool agent id))))))
+            (when lifted-ids
+              (setq started t))
+            (dolist (entry ready)
+              (let ((id (car entry))
+                    (call (cdr entry)))
+                (unless (member id lifted-ids)
+                  (plist-put call :queued nil)
+                  (lispm-turns-run-tool agent id)
+                  (setq started t))))))))
     started))
 
 (defun lispm--run-next-queued-tool (agent)
