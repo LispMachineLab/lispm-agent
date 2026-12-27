@@ -150,7 +150,7 @@ No worker is started in Emacs when the kernel is unavailable."
                      :stdin (concat (prin1-to-string code) "\n")
                      :timeout timeout)
                :owner (if (fboundp 'lispm-kernel-exec-owner-id)
-                          (lispm-kernel-exec-owner-id (and agent (lispm-agent-id agent)))
+                          (lispm-kernel-exec-owner-id (and agent (lispm-principal-id agent)))
                         4)
                :timeout (+ timeout 10)
                :on-result (lambda (kind value) (lispm-elisp--result job kind value)))))))
