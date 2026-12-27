@@ -510,20 +510,35 @@ Called as (FN RUNTIME &key HANDLE SNAPSHOT RESOLUTIONS ROOT ON-RESULT OWNER).")
 
 (cl-defun lispm-algebraic-plan-run-with-handlers
     (runtime plan &key root sandbox owner on-llm on-human on-done
-             (consistency :snapshot) workflow-id (max-steps 16))
+             (consistency :snapshot) workflow-id (max-steps 16)
+             (handler-timeout 300) workflow-timeout)
   "Execute PLAN on RUNTIME with outer Emacs handlers for `:llm' and `:human'.
 ON-LLM is `(fn REQ RESOLVE)' and ON-HUMAN is `(fn REQ RESOLVE)' where
 RESOLVE is called with `(VAL)' once the host effect completes.
-ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
+ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result.
+HANDLER-TIMEOUT bounds each suspended wave in seconds (nil disables).
+WORKFLOW-TIMEOUT optionally bounds the entire workflow in seconds.
+Returns a cancellation function `(fn &optional REASON)' that immediately
+aborts any active continuation and settles ON-DONE with `cancelled'."
   (let ((steps 0)
         (done-called nil)
         (active-handle nil)
+        (handler-timer nil)
+        (workflow-timer nil)
         (eff-root (or root default-directory "."))
         (owner-id (or (lispm-algebraic-plan--owner-id owner) 0)))
     (cl-labels
-        ((finish-once (status payload &optional abort-handle)
+        ((cancel-timers ()
+           (when (timerp handler-timer)
+             (cancel-timer handler-timer)
+             (setq handler-timer nil))
+           (when (timerp workflow-timer)
+             (cancel-timer workflow-timer)
+             (setq workflow-timer nil)))
+         (finish-once (status payload &optional abort-handle)
            (unless done-called
              (setq done-called t)
+             (cancel-timers)
              (let ((prev active-handle))
                (setq active-handle nil)
                (when (not (eq status 'success))
@@ -538,6 +553,9 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
              (:human on-human)
              (_ nil)))
          (handle-response (status payload)
+           (when (timerp handler-timer)
+             (cancel-timer handler-timer)
+             (setq handler-timer nil))
            (cond
             (done-called
              ;; If an in-flight resume returned a new suspended handle after we
@@ -576,6 +594,16 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
                  (let ((remaining (length requests))
                        (resolutions (make-hash-table :test #'equal))
                        (settled nil))
+                   (when (and (numberp handler-timeout) (> handler-timeout 0))
+                     (setq handler-timer
+                           (run-at-time
+                            handler-timeout nil
+                            (lambda ()
+                              (setq settled t)
+                              (finish-once 'timeout
+                                           (format "Host handler timed out after %ss"
+                                                   handler-timeout)
+                                           handle)))))
                    (dolist (req requests)
                      (unless done-called
                        (let* ((req-id (plist-get req :id))
@@ -587,6 +615,9 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
                                    (setq remaining (1- remaining))
                                    (when (zerop remaining)
                                      (setq settled t)
+                                     (when (timerp handler-timer)
+                                       (cancel-timer handler-timer)
+                                       (setq handler-timer nil))
                                      (let ((ordered (mapcar (lambda (r)
                                                               (gethash (plist-get r :id) resolutions))
                                                             requests)))
@@ -617,6 +648,13 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
             (t
              (setq active-handle nil)
              (finish-once 'success payload)))))
+      (when (and (numberp workflow-timeout) (> workflow-timeout 0))
+        (setq workflow-timer
+              (run-at-time
+               workflow-timeout nil
+               (lambda ()
+                 (finish-once 'timeout
+                              (format "Plan workflow timed out after %ss" workflow-timeout))))))
       (if (and (not (functionp lispm-algebraic-plan-runner-function))
                (not (lispm-algebraic-plan-continuations-supported-p runtime)))
           (finish-once 'failed "Kernel runtime does not advertise :plan-continuations-v1")
@@ -651,7 +689,9 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
              (finish-once 'failed
                           (if (eq (car err) 'quit)
                               "Quit"
-                            (error-message-string err))))))))))
+                            (error-message-string err)))))))
+      (lambda (&optional reason)
+        (finish-once 'cancelled (or reason "Plan workflow cancelled"))))))
 
 (defun lispm-algebraic-plan--format-plan-payload (payload)
   "Format a `lispm-kernel-plan-run' PAYLOAD into concise text for the agent."

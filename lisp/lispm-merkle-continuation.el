@@ -42,6 +42,14 @@
 (defconst lispm-merkle-continuation--filename "continuation.eld"
   "Single file name inside a 1-file continuation Merkle tree.")
 
+(defconst lispm-merkle-continuation-max-bytes (* 8 1024 1024)
+  "Maximum encoded continuation payload size in bytes (under kernel 10 MiB cap).")
+
+(defcustom lispm-merkle-continuation-git-timeout 15
+  "Maximum seconds to wait for a Git subprocess in `lispm-merkle-continuation'."
+  :type 'number
+  :group 'lispm)
+
 (defun lispm-merkle-continuation--safe-segment-p (seg)
   "Return non-nil when SEG is a safe single ref path segment."
   (and (stringp seg)
@@ -84,7 +92,8 @@
   "Git config overrides neutralizing hooks and symlink filters.")
 
 (defun lispm-merkle-continuation--git (store-dir work-tree index-file &rest args)
-  "Run hardened git ARGS against STORE-DIR, optional WORK-TREE and INDEX-FILE."
+  "Run hardened git ARGS against STORE-DIR, optional WORK-TREE and INDEX-FILE.
+Enforces `lispm-merkle-continuation-git-timeout' so a hung git never stalls."
   (let* ((dir (expand-file-name store-dir))
          (wt (and work-tree (expand-file-name work-tree)))
          (idx (and index-file (expand-file-name index-file)))
@@ -93,11 +102,32 @@
                       (and idx (list (concat "GIT_INDEX_FILE=" idx)))
                       (lispm-git-environment)))
          (process-environment env)
-         (default-directory (or wt dir)))
-    (with-temp-buffer
-      (let ((exit (apply #'call-process "git" nil t nil
-                         (append lispm-merkle-continuation--git-safe-args args))))
-        (cons exit (buffer-string))))))
+         (default-directory (or wt dir))
+         (limit (if (and (numberp lispm-merkle-continuation-git-timeout)
+                         (> lispm-merkle-continuation-git-timeout 0))
+                    lispm-merkle-continuation-git-timeout
+                  15))
+         (buf (generate-new-buffer " *lispm-cont-git*")))
+    (unwind-protect
+        (let* ((proc (make-process
+                      :name "lispm-cont-git"
+                      :buffer buf
+                      :command (cons "git" (append lispm-merkle-continuation--git-safe-args args))
+                      :connection-type 'pipe
+                      :sentinel #'ignore
+                      :noquery t))
+               (deadline (+ (float-time) limit)))
+          (while (and (process-live-p proc) (< (float-time) deadline))
+            (accept-process-output proc 0.05))
+          (if (process-live-p proc)
+              (progn
+                (ignore-errors (delete-process proc))
+                (cons 124 (format "git %s timed out after %ss" (car args) limit)))
+            (while (accept-process-output proc 0.01))
+            (cons (process-exit-status proc)
+                  (with-current-buffer buf (buffer-string)))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf)))))
 
 (defun lispm-merkle-continuation--git-store (store ref text)
   "Store TEXT as a 1-file tree+commit pinned at REF in bare Git STORE."
@@ -144,6 +174,19 @@
                           (substring line (length prefix))))
                       (split-string out "\n" t)))))))
 
+(defun lispm-merkle-continuation--validate-commit-result (res)
+  "Validate native kernel `merkle-commit' RES, rejecting skipped payloads."
+  (let ((commit (or (plist-get res :commit) (plist-get res :commit-oid)))
+        (skipped (plist-get res :skipped))
+        (files (plist-get res :files)))
+    (unless (stringp commit)
+      (error "Kernel Merkle continuation commit failed: %S" res))
+    (when (and (numberp skipped) (> skipped 0))
+      (error "Kernel Merkle continuation commit skipped %d file(s): %S" skipped res))
+    (when (and (numberp files) (not (= files 1)))
+      (error "Kernel Merkle continuation commit captured %d file(s), expected 1: %S" files res))
+    commit))
+
 (defun lispm-merkle-continuation--kernel-store (store ref text)
   "Store TEXT as a 1-file commit pinned at REF in native kernel Merkle STORE."
   (let ((tmp-dir (make-temp-file "lispm-cont-kernel-" t)))
@@ -152,20 +195,23 @@
           (with-temp-file data-file
             (set-buffer-file-coding-system 'utf-8-unix)
             (insert text))
-          (let* ((res (lispm-merkle-kernel-commit store tmp-dir nil ref "continuation snapshot"))
-                 (commit (or (plist-get res :commit) (plist-get res :commit-oid))))
-            (unless (stringp commit)
-              (error "Kernel Merkle continuation commit failed: %S" res))
-            commit))
+          (let ((res (lispm-merkle-kernel-commit store tmp-dir nil ref "continuation snapshot")))
+            (lispm-merkle-continuation--validate-commit-result res)))
       (ignore-errors (delete-directory tmp-dir t)))))
 
 (defun lispm-merkle-continuation--kernel-load (store ref)
-  "Load continuation payload text from REF in native kernel Merkle STORE, or nil."
+  "Load continuation payload text from REF in native kernel Merkle STORE.
+Scopes graph lookup to REF alone so unrelated history is not traversed."
   (let ((tmp-dir (make-temp-file "lispm-cont-restore-" t)))
     (unwind-protect
         (let* ((commit (ignore-errors (lispm-merkle-kernel-resolve-ref store ref)))
-               (info (and (stringp commit)
-                          (ignore-errors (lispm-merkle-kernel-commit-info store commit))))
+               (graph (and (stringp commit)
+                           (ignore-errors (lispm-merkle-kernel-graph store (list ref)))))
+               (commits (and graph (plist-get graph :commits)))
+               (info (or (and commits
+                              (cl-find-if (lambda (c) (equal (plist-get c :oid) commit)) commits))
+                         (and (stringp commit)
+                              (ignore-errors (lispm-merkle-kernel-commit-info store commit)))))
                (tree (and info (or (plist-get info :tree) (plist-get info :tree-oid)))))
           (when (and (stringp tree)
                      (ignore-errors (lispm-merkle-kernel-materialize store tree tmp-dir)))
@@ -180,13 +226,62 @@
   "Persist durable continuation PAYLOAD under SESSION-ID and CONT-ID for ROOT.
 Returns the commit OID pinning `refs/merkle/continuations/SESSION-ID/CONT-ID'."
   (let* ((ref (lispm-merkle-continuation-ref session-id cont-id))
-         (store (lispm-merkle-ensure-store (lispm-merkle-store-directory root)))
-         (text (lispm-merkle-continuation--encode payload)))
-    (unless store
-      (error "Unable to initialize Merkle store for %s" root))
-    (if (lispm-merkle-kernel-use-p store)
-        (lispm-merkle-continuation--kernel-store store ref text)
-      (lispm-merkle-continuation--git-store store ref text))))
+         (text (lispm-merkle-continuation--encode payload))
+         (nbytes (string-bytes text)))
+    (when (> nbytes lispm-merkle-continuation-max-bytes)
+      (error "Continuation payload exceeds %d-byte limit (%d bytes)"
+             lispm-merkle-continuation-max-bytes nbytes))
+    (let ((store (lispm-merkle-ensure-store (lispm-merkle-store-directory root))))
+      (unless store
+        (error "Unable to initialize Merkle store for %s" root))
+      (if (lispm-merkle-kernel-use-p store)
+          (lispm-merkle-continuation--kernel-store store ref text)
+        (lispm-merkle-continuation--git-store store ref text)))))
+
+(defun lispm-merkle-continuation-store-async (root session-id cont-id payload callback)
+  "Asynchronously persist continuation PAYLOAD under SESSION-ID and CONT-ID.
+Safe inside `lispm-kernel' callbacks (avoids dispatcher re-entry).
+Calls CALLBACK with `(STATUS VALUE)' where STATUS is `success' or `failed'."
+  (condition-case err
+      (let* ((ref (lispm-merkle-continuation-ref session-id cont-id))
+             (text (lispm-merkle-continuation--encode payload))
+             (nbytes (string-bytes text)))
+        (when (> nbytes lispm-merkle-continuation-max-bytes)
+          (error "Continuation payload exceeds %d-byte limit (%d bytes)"
+                 lispm-merkle-continuation-max-bytes nbytes))
+        (let ((store (lispm-merkle-ensure-store (lispm-merkle-store-directory root))))
+          (unless store
+            (error "Unable to initialize Merkle store for %s" root))
+          (if (lispm-merkle-kernel-use-p store)
+              (let* ((tmp-dir (make-temp-file "lispm-cont-kernel-" t))
+                     (data-file (expand-file-name lispm-merkle-continuation--filename tmp-dir)))
+                (with-temp-file data-file
+                  (set-buffer-file-coding-system 'utf-8-unix)
+                  (insert text))
+                (unless (lispm-merkle-kernel-submit
+                         'merkle-commit
+                         (list :store (expand-file-name store)
+                               :root (expand-file-name tmp-dir)
+                               :ref ref
+                               :message "continuation snapshot")
+                         (lambda (status val)
+                           (ignore-errors (delete-directory tmp-dir t))
+                           (if (eq status 'success)
+                               (condition-case verr
+                                   (funcall callback 'success
+                                            (lispm-merkle-continuation--validate-commit-result val))
+                                 (error (funcall callback 'failed (error-message-string verr))))
+                             (funcall callback 'failed (format "%s" val))))
+                         root)
+                  (ignore-errors (delete-directory tmp-dir t))
+                  (funcall callback 'failed "No live lispm-kernel runtime for async Merkle commit")))
+            (run-at-time 0 nil
+                         (lambda ()
+                           (condition-case gerr
+                               (funcall callback 'success
+                                        (lispm-merkle-continuation--git-store store ref text))
+                             (error (funcall callback 'failed (error-message-string gerr)))))))))
+    (error (funcall callback 'failed (error-message-string err)))))
 
 (defun lispm-merkle-continuation-load (root session-id cont-id)
   "Load persisted continuation payload for SESSION-ID and CONT-ID under ROOT.
@@ -221,35 +316,74 @@ Returns the decoded plist payload, or nil if absent."
                           refs)))
         (lispm-merkle-continuation--git-list store session-id)))))
 
-(defun lispm-merkle-continuation-release (root session-id cont-id)
+(defun lispm-merkle-continuation-release (root session-id cont-id &optional expected-oid)
   "Delete the persisted continuation ref for SESSION-ID and CONT-ID under ROOT.
-Returns non-nil when an existing ref was deleted, nil when the ref or store
-was absent, and signals on backend error."
+When EXPECTED-OID is non-nil, delete only if ref still points to EXPECTED-OID.
+Returns non-nil when deleted, nil when absent/mismatched, and signals on error."
   (let* ((ref (lispm-merkle-continuation-ref session-id cont-id))
          (store (lispm-merkle-store-directory root)))
     (when (and store (file-directory-p store))
       (if (lispm-merkle-kernel-use-p store)
-          (let ((res (lispm-merkle-kernel-call
-                      'merkle-release
-                      (list :store (expand-file-name store) :ref ref))))
-            (unless (eq (car res) 'success)
-              (error "Merkle continuation release %s failed: %s" ref (cdr res)))
-            (not (null (plist-get (cdr res) :released))))
+          (let ((cur-oid (when expected-oid
+                           (ignore-errors (lispm-merkle-kernel-resolve-ref store ref)))))
+            (if (and expected-oid (not (equal cur-oid expected-oid)))
+                nil
+              (let ((res (lispm-merkle-kernel-call
+                          'merkle-release
+                          (list :store (expand-file-name store) :ref ref))))
+                (unless (eq (car res) 'success)
+                  (error "Merkle continuation release %s failed: %s" ref (cdr res)))
+                (not (null (plist-get (cdr res) :released))))))
         (when (file-exists-p (expand-file-name "HEAD" (expand-file-name store)))
           (pcase-let ((`(,chk-exit . ,chk-out)
-                       (lispm-merkle-continuation--git store nil nil "show-ref" "--verify" "--quiet" ref)))
+                       (lispm-merkle-continuation--git store nil nil "show-ref" "--verify" "--hash" ref)))
             (cond
              ((eql chk-exit 0)
-              (pcase-let ((`(,exit . ,out)
-                           (lispm-merkle-continuation--git store nil nil "update-ref" "-d" ref)))
-                (unless (eql exit 0)
-                  (error "Merkle continuation release %s failed: %s" ref (string-trim out)))
-                t))
+              (let ((old-oid (string-trim chk-out)))
+                (if (and expected-oid (not (equal old-oid expected-oid)))
+                    nil
+                  ;; Atomic compare-and-delete against OLD-OID so concurrent replacement is never lost.
+                  (pcase-let ((`(,exit . ,out)
+                               (lispm-merkle-continuation--git store nil nil "update-ref" "-d" ref old-oid)))
+                    (unless (eql exit 0)
+                      (error "Merkle continuation release %s failed: %s" ref (string-trim out)))
+                    t))))
              ((and (eql chk-exit 1) (string-empty-p (string-trim chk-out)))
               nil)
              (t
               (error "Merkle continuation release %s check failed: %s"
                      ref (string-trim chk-out))))))))))
+
+(defun lispm-merkle-continuation-release-async (root session-id cont-id callback &optional expected-oid)
+  "Asynchronously delete persisted continuation ref for SESSION-ID and CONT-ID.
+Safe inside `lispm-kernel' callbacks.  Calls CALLBACK with `(STATUS VALUE)'."
+  (condition-case err
+      (let* ((ref (lispm-merkle-continuation-ref session-id cont-id))
+             (store (lispm-merkle-store-directory root)))
+        (if (not (and store (file-directory-p store)))
+            (funcall callback 'success nil)
+          (if (lispm-merkle-kernel-use-p store)
+              (let ((cur-oid (when expected-oid
+                               (ignore-errors (lispm-merkle-kernel-resolve-ref store ref)))))
+                (if (and expected-oid (not (equal cur-oid expected-oid)))
+                    (funcall callback 'success nil)
+                  (unless (lispm-merkle-kernel-submit
+                           'merkle-release
+                           (list :store (expand-file-name store) :ref ref)
+                           (lambda (status val)
+                             (if (eq status 'success)
+                                 (funcall callback 'success (not (null (plist-get val :released))))
+                               (funcall callback 'failed (format "%s" val))))
+                           root)
+                    (funcall callback 'failed "No live lispm-kernel runtime for async Merkle release"))))
+            (run-at-time 0 nil
+                         (lambda ()
+                           (condition-case gerr
+                               (funcall callback 'success
+                                        (lispm-merkle-continuation-release
+                                         root session-id cont-id expected-oid))
+                             (error (funcall callback 'failed (error-message-string gerr)))))))))
+    (error (funcall callback 'failed (error-message-string err)))))
 
 (provide 'lispm-merkle-continuation)
 ;;; lispm-merkle-continuation.el ends here

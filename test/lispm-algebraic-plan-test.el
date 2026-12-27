@@ -453,7 +453,60 @@
           (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) nil))
                     ((symbol-function 'lispm-merkle-continuation--git)
                      (lambda (&rest _args) (cons 128 "fatal: bad object"))))
-            (should-error (lispm-merkle-continuation-release ws "sess-1" "cont-1"))))
+            (should-error (lispm-merkle-continuation-release ws "sess-1" "cont-1")))
+          ;; 8. H5: Native Merkle store rejects skipped/oversized payloads fail-closed
+          (let ((lispm-merkle-continuation-max-bytes 64))
+            (should-error (lispm-merkle-continuation-store ws "sess-1" "big" (make-string 200 ?a))))
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
+                    ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
+                    ((symbol-function 'lispm-merkle-kernel-commit)
+                     (lambda (&rest _args) (list :commit "deadbeef" :files 0 :skipped 1))))
+            (should-error (lispm-merkle-continuation-store ws "sess-n" "empty" '(:a 1))))
+          ;; 9. H1/M6: Async Merkle continuation store submits without blocking dispatcher
+          (let ((async-res nil))
+            (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
+                      ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
+                      ((symbol-function 'lispm-merkle-kernel-submit)
+                       (lambda (job _payload cb &rest _args)
+                         (should (eq job 'merkle-commit))
+                         (funcall cb 'success (list :commit "aaaabbbbccccdddd" :files 1 :skipped 0))
+                         1)))
+              (lispm-merkle-continuation-store-async
+               ws "sess-a" "c-async" '(:snapshot-v1 (:version 1) :mac "abcd")
+               (lambda (st val) (setq async-res (cons st val))))
+              (should (equal async-res '(success . "aaaabbbbccccdddd")))))
+          ;; 10. H6: Explicit cancellation hook settles on-done once and aborts handle
+          (let* ((done-count 0)
+                 (aborted nil)
+                 (cancel-fn nil)
+                 (lispm-algebraic-plan-runner-function
+                  (lambda (_rt _plan &rest args)
+                    (funcall (plist-get args :on-result)
+                             'success
+                             (list :ok t :status :suspended :handle "kh-cancel-1"
+                                   :requests (list (list :id "h1" :effect :human :op :human-approve))))))
+                 (lispm-algebraic-plan-abort-function
+                  (lambda (_rt handle &rest _args) (setq aborted handle))))
+            (setq cancel-fn
+                  (lispm-algebraic-plan-run-with-handlers
+                   'fake-rt '(:call :echo :value 1)
+                   :root ws
+                   :on-human (lambda (_req _resolve) nil) ;; never resolves
+                   :on-done (lambda (st _pl)
+                              (setq done-count (1+ done-count)
+                                    final-status st))))
+            (should (functionp cancel-fn))
+            (funcall cancel-fn "user closed prompt")
+            (should (= done-count 1))
+            (should (eq final-status 'cancelled))
+            (should (equal aborted "kh-cancel-1")))
+          ;; 11. M3: Git release with mismatched expected-oid does NOT delete newer snapshot
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) nil)))
+            (let ((oid (lispm-merkle-continuation-store ws "sess-cas" "c1" '(:v 1))))
+              (should-not (lispm-merkle-continuation-release ws "sess-cas" "c1" "0000000000000000000000000000000000000000"))
+              (should (equal '(:v 1) (lispm-merkle-continuation-load ws "sess-cas" "c1")))
+              (should (lispm-merkle-continuation-release ws "sess-cas" "c1" oid))
+              (should-not (lispm-merkle-continuation-load ws "sess-cas" "c1")))))
       (delete-directory tmp t))))
 
 (provide 'lispm-algebraic-plan-test)
