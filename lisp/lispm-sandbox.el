@@ -369,48 +369,110 @@ They are a plist, as `lispm-sandbox-custom' describes; those of
     (or (string= p d)
         (string-prefix-p (file-name-as-directory d) p))))
 
-(defun lispm-sandbox--srt-seccomp-dir ()
-  "Return the existing `vendor/seccomp' directory for the configured `srt', or nil."
-  (let* ((entry (cond
-                 (lispm-sandbox-srt-program
-                  (when-let* ((program (executable-find lispm-sandbox-srt-program)))
-                    (file-truename program)))
-                 (t
-                  (lispm-sandbox--package-file "vendor/seccomp"))))
-         (seccomp (cond
-                   ((not entry) nil)
-                   ((and (not lispm-sandbox-srt-program) (file-directory-p entry))
-                    entry)
-                   (t
-                    (when-let* ((root (locate-dominating-file
-                                       (file-name-directory entry) "vendor/seccomp")))
-                      (expand-file-name "vendor/seccomp" root))))))
-    (when (and seccomp (file-directory-p seccomp))
-      (directory-file-name (file-truename seccomp)))))
+(defun lispm-sandbox--seccomp-dir-valid-p (dir)
+  "Non-nil when DIR is an existing directory containing an `apply-seccomp' helper."
+  (and (stringp dir)
+       (file-directory-p dir)
+       (or (file-regular-p (expand-file-name "apply-seccomp" dir))
+           (seq-some (lambda (entry)
+                       (let ((sub (expand-file-name entry dir)))
+                         (and (file-directory-p sub)
+                              (file-regular-p (expand-file-name "apply-seccomp" sub)))))
+                     (directory-files dir nil "\\`[^.]")))))
+
+(defun lispm-sandbox--srt-seccomp-dirs ()
+  "Return existing `vendor/seccomp' paths for `srt' (original and truename).
+Only checks installation-relative locations of the configured or managed
+`srt' package and requires an actual `apply-seccomp' helper binary."
+  (let ((found
+         (if lispm-sandbox-srt-program
+             (when-let* ((program (executable-find lispm-sandbox-srt-program)))
+               (let* ((real-prog (file-truename program))
+                      (prog-dir (directory-file-name (file-name-directory real-prog)))
+                      (parent-dir (directory-file-name (file-name-directory prog-dir)))
+                      (candidates (list (expand-file-name "vendor/seccomp" prog-dir)
+                                        (expand-file-name "vendor/seccomp" parent-dir))))
+                 (seq-find #'lispm-sandbox--seccomp-dir-valid-p candidates)))
+           (let ((managed (lispm-sandbox--package-file "vendor/seccomp")))
+             (when (lispm-sandbox--seccomp-dir-valid-p managed)
+               managed)))))
+    (when found
+      (delete-dups
+       (list (directory-file-name (expand-file-name found))
+             (directory-file-name (file-truename found)))))))
+
+(defun lispm-sandbox--glob-to-regexp (pattern)
+  "Convert path glob PATTERN (`**', `*', `?', `[...]') to a regexp."
+  (let ((i 0)
+        (len (length pattern))
+        (out '("\\`")))
+    (while (< i len)
+      (let ((ch (aref pattern i)))
+        (cond
+         ((and (eq ch ?*) (< (1+ i) len) (eq (aref pattern (1+ i)) ?*))
+          (push ".*" out)
+          (setq i (+ i 2)))
+         ((eq ch ?*)
+          (push "[^/]*" out)
+          (setq i (1+ i)))
+         ((eq ch ??)
+          (push "[^/]" out)
+          (setq i (1+ i)))
+         ((eq ch ?\[)
+          (let ((close (cl-position ?\] pattern :start (1+ i))))
+            (if close
+                (let ((body (substring pattern (1+ i) close)))
+                  (when (string-prefix-p "!" body)
+                    (setq body (concat "^" (substring body 1))))
+                  (push (concat "[" body "]") out)
+                  (setq i (1+ close)))
+              (push "\\[" out)
+              (setq i (1+ i)))))
+         (t
+          (push (regexp-quote (char-to-string ch)) out)
+          (setq i (1+ i))))))
+    (push "\\'" out)
+    (apply #'concat (nreverse out))))
+
+(defun lispm-sandbox--rule-covers-path-p (rule path)
+  "Non-nil when deny-read RULE (literal or glob) covers PATH or an ancestor."
+  (when (stringp rule)
+    (let ((expanded (directory-file-name (expand-file-name rule))))
+      (if (string-match-p "[*?\\[]" expanded)
+          (let ((re (lispm-sandbox--glob-to-regexp expanded))
+                (cur (directory-file-name (expand-file-name path)))
+                (matched nil))
+            (while (and cur (not matched))
+              (if (string-match-p re cur)
+                  (setq matched t)
+                (let ((parent (directory-file-name (file-name-directory cur))))
+                  (setq cur (unless (string= parent cur) parent)))))
+            matched)
+        (let ((rt (directory-file-name (file-truename expanded))))
+          (or (lispm-sandbox--path-under-p path expanded)
+              (lispm-sandbox--path-under-p path rt)))))))
+
+(defun lispm-sandbox--allow-read-entry (path)
+  "Format PATH for `srt' `:allowRead', using literal form for glob chars."
+  (if (string-match-p "[*?\\[]" path)
+      (list :path path :literal t)
+    path))
 
 (defun lispm-sandbox--srt-runtime-allow-read (deny-read)
-  "On Linux, return `srt' seccomp helper dirs hidden by DENY-READ.
+  "On Linux, return `srt' seccomp helper entries hidden by DENY-READ.
 When `high' (or a custom rule) denies reading `$HOME' and `srt' is
 installed under `$HOME', bubblewrap would otherwise hide `srt''s own
 `vendor/seccomp/<arch>/apply-seccomp' helper during startup.  Only the
-`vendor/seccomp' directory itself is returned, never adjacent files."
+verified `vendor/seccomp' directory (and its symlink target, if any) is
+returned, never adjacent files."
   (when (and (eq system-type 'gnu/linux) deny-read)
-    (when-let* ((seccomp (lispm-sandbox--srt-seccomp-dir)))
-      (let* ((candidates (delete-dups
-                          (list seccomp
-                                (directory-file-name (expand-file-name seccomp)))))
-             (hidden (seq-some
-                      (lambda (rule)
-                        (and (stringp rule)
-                             (not (string-match-p "[*?\\[]" rule))
-                             (let ((r (directory-file-name (expand-file-name rule)))
-                                   (rt (directory-file-name (file-truename (expand-file-name rule)))))
-                               (seq-some (lambda (c)
-                                           (or (lispm-sandbox--path-under-p c r)
-                                               (lispm-sandbox--path-under-p c rt)))
-                                         candidates))))
-                      deny-read)))
-        (when hidden candidates)))))
+    (when-let* ((candidates (lispm-sandbox--srt-seccomp-dirs)))
+      (when (seq-some (lambda (rule)
+                        (seq-some (lambda (c)
+                                    (lispm-sandbox--rule-covers-path-p rule c))
+                                  candidates))
+                      deny-read)
+        (mapcar #'lispm-sandbox--allow-read-entry candidates)))))
 
 (defun lispm-sandbox-settings (&optional level extra)
   "srt's settings for LEVEL, by default `lispm-sandbox-level', with the
