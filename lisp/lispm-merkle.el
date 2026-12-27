@@ -42,6 +42,7 @@
 (require 'lispm-core)
 (require 'lispm-workspace)
 (require 'lispm-transcript)
+(require 'lispm-merkle-kernel)
 
 (defvar lispm-save-sessions)
 (defvar lispm-inhibit-triggers)
@@ -142,12 +143,12 @@ of the turn's `* Assistant' heading."
           (file-in-directory-p cp cpar)))))
 
 (defun lispm-merkle-store-path-p (store-dir)
-  "Return non-nil if STORE-DIR is a trusted `merkle.git' inside `lispm-directory'."
+  "Return non-nil if STORE-DIR is a trusted Merkle store inside `lispm-directory'."
   (when (stringp store-dir)
     (let* ((expanded (directory-file-name (expand-file-name store-dir)))
            (projects (file-name-as-directory
                       (expand-file-name "projects" (expand-file-name lispm-directory)))))
-      (and (equal (file-name-nondirectory expanded) "merkle.git")
+      (and (member (file-name-nondirectory expanded) '("merkle" "merkle.git"))
            (not (string-match-p "\\.\\." expanded))
            (file-in-directory-p expanded projects)
            t))))
@@ -174,22 +175,29 @@ Excludes system agents, the user's home directory, remote roots, and
 
 (defun lispm-merkle-store-directory (root)
   "Return the private Merkle CAS store directory for project ROOT."
-  (let ((origin (or (lispm-workspace-origin-for-path root) root)))
-    (expand-file-name "merkle.git" (lispm-project-directory origin))))
+  (let* ((origin (or (lispm-workspace-origin-for-path root) root))
+         (leaf (if (lispm-merkle-kernel-active-p origin) "merkle" "merkle.git")))
+    (expand-file-name leaf (lispm-project-directory origin))))
 
 (defun lispm-merkle-ensure-store (store-dir)
-  "Ensure a bare CAS repository exists at trusted STORE-DIR; return path."
-  (when (and (stringp store-dir) (executable-find "git"))
+  "Ensure a CAS store exists at trusted STORE-DIR; return path."
+  (when (stringp store-dir)
     (let ((dir (expand-file-name store-dir)))
       (unless (lispm-merkle-store-path-p dir)
         (error "Refusing untrusted Merkle store path outside lispm-directory: %s" store-dir))
-      (if (file-exists-p (expand-file-name "HEAD" dir))
-          dir
+      (cond
+       ((lispm-merkle-kernel-use-p dir)
         (make-directory dir t)
         (ignore-errors (set-file-modes dir #o700))
-        (let ((process-environment (lispm-git-environment)))
-          (when (zerop (call-process "git" nil nil nil "init" "-q" "--bare" dir))
-            dir))))))
+        dir)
+       ((executable-find "git")
+        (if (file-exists-p (expand-file-name "HEAD" dir))
+            dir
+          (make-directory dir t)
+          (ignore-errors (set-file-modes dir #o700))
+          (let ((process-environment (lispm-git-environment)))
+            (when (zerop (call-process "git" nil nil nil "init" "-q" "--bare" dir))
+              dir))))))))
 
 (defun lispm-merkle--git (store-dir work-tree index-file &rest args)
   "Run hardened git ARGS against STORE-DIR, optional WORK-TREE and INDEX-FILE.
@@ -221,9 +229,12 @@ Return `(EXIT-CODE . OUTPUT)'."
 (defun lispm-merkle-unpin-ref (store-dir ref)
   "Delete validated REF in trusted Merkle CAS STORE-DIR if present."
   (when (and (lispm-merkle-store-path-p store-dir)
-             (lispm-merkle-ref-p ref)
-             (file-exists-p (expand-file-name "HEAD" (expand-file-name store-dir))))
-    (lispm-merkle--git store-dir nil nil "update-ref" "-d" ref)))
+             (lispm-merkle-ref-p ref))
+    (cond
+     ((lispm-merkle-kernel-use-p store-dir)
+      (lispm-merkle-kernel-release store-dir ref))
+     ((file-exists-p (expand-file-name "HEAD" (expand-file-name store-dir)))
+      (lispm-merkle--git store-dir nil nil "update-ref" "-d" ref)))))
 
 ;;;; File Enumeration & Snapshotting
 
@@ -391,19 +402,22 @@ Optional EXTRA-PATHS preserves tracked base paths in non-git forks."
     (when (and ref (not (lispm-merkle-ref-p ref)))
       (error "Invalid Merkle ref: %s" ref))
     (when-let* ((store (lispm-merkle-ensure-store (or store-dir (lispm-merkle-store-directory root)))))
-      (let* ((top (file-name-as-directory (expand-file-name root)))
-             (files (car (lispm-merkle--collect-files top extra-paths)))
-             (index (lispm-merkle--persistent-index store top))
-             tree-oid)
-        (if (null files)
-            (setq tree-oid lispm-merkle-empty-tree)
-          (when (lispm-merkle--sync-index store top index files)
-            (pcase-let ((`(,exit . ,out) (lispm-merkle--git store top index "write-tree")))
-              (when (eql exit 0)
-                (setq tree-oid (string-trim out))))))
-        (when (and (lispm-merkle-oid-p tree-oid) ref)
-          (lispm-merkle-pin-tree store tree-oid ref))
-        tree-oid))))
+      (if (lispm-merkle-kernel-use-p store root)
+          (lispm-merkle-kernel-snapshot
+           store root ref lispm-merkle-ignored-directories lispm-merkle-max-file-size)
+        (let* ((top (file-name-as-directory (expand-file-name root)))
+               (files (car (lispm-merkle--collect-files top extra-paths)))
+               (index (lispm-merkle--persistent-index store top))
+               tree-oid)
+          (if (null files)
+              (setq tree-oid lispm-merkle-empty-tree)
+            (when (lispm-merkle--sync-index store top index files)
+              (pcase-let ((`(,exit . ,out) (lispm-merkle--git store top index "write-tree")))
+                (when (eql exit 0)
+                  (setq tree-oid (string-trim out))))))
+          (when (and (lispm-merkle-oid-p tree-oid) ref)
+            (lispm-merkle-pin-tree store tree-oid ref))
+          tree-oid)))))
 
 ;;;; Asynchronous Turn-End Snapshots
 
@@ -460,42 +474,46 @@ echo \"$tree\""
   "Take a stat-cached Merkle snapshot of ROOT in STORE-DIR asynchronously.
 Pins under REF unless the tree matches SAME, prunes old refs, and calls
 CALLBACK with the resulting tree OID or nil."
-  (let* ((store (lispm-merkle-ensure-store store-dir))
-         (top (file-name-as-directory (expand-file-name root)))
-         (index (lispm-merkle--persistent-index store top))
-         (list-file (expand-file-name (format "list-%s-%d" (lispm-new-id) (random 100000)) store))
-         (env (append (list (concat "GIT_DIR=" (directory-file-name store))
-                            (concat "GIT_WORK_TREE=" (directory-file-name top))
-                            (concat "GIT_INDEX_FILE=" index)
-                            (concat "LISPM_LIST=" list-file)
-                            (concat "LISPM_MAX_BYTES=" (number-to-string lispm-merkle-max-file-size))
-                            (concat "LISPM_LIMIT=" (number-to-string (1+ lispm-merkle-max-file-size)))
-                            (concat "LISPM_IGN=" (string-join lispm-merkle-ignored-directories ":"))
-                            (concat "LISPM_RT=" (if (file-exists-p lispm-directory)
-                                                    (directory-file-name (file-truename lispm-directory))
-                                                  ""))
-                            (concat "LISPM_SAME=" (or same ""))
-                            (concat "LISPM_REF=" ref)
-                            (concat "LISPM_REFS=" (file-name-directory ref))
-                            (concat "LISPM_KEEP=" (number-to-string lispm-merkle-keep-turns)))
-                      (lispm-git-environment)))
-         (process-environment env)
-         (default-directory top)
-         (buf (generate-new-buffer " *lispm-merkle*")))
-    (make-process
-     :name "lispm-merkle-snapshot" :buffer buf :noquery t
-     :connection-type 'pipe
-     :command (list "sh" "-c" lispm-merkle--async-script)
-     :sentinel
-     (lambda (proc _event)
-       (unless (process-live-p proc)
-         (with-demoted-errors "LispM: merkle async snapshot: %S"
-           (let* ((ok (zerop (process-exit-status proc)))
-                  (out (when (buffer-live-p buf)
-                         (string-trim (with-current-buffer buf (buffer-string))))))
-             (when (buffer-live-p buf) (kill-buffer buf))
-             (when (file-exists-p list-file) (ignore-errors (delete-file list-file)))
-             (funcall callback (and ok (lispm-merkle-oid-p out) out)))))))))
+  (let ((store (lispm-merkle-ensure-store store-dir)))
+    (if (lispm-merkle-kernel-use-p store root)
+        (lispm-merkle-kernel-snapshot-async
+         store root ref callback
+         lispm-merkle-ignored-directories lispm-merkle-max-file-size)
+      (let* ((top (file-name-as-directory (expand-file-name root)))
+             (index (lispm-merkle--persistent-index store top))
+             (list-file (expand-file-name (format "list-%s-%d" (lispm-new-id) (random 100000)) store))
+             (env (append (list (concat "GIT_DIR=" (directory-file-name store))
+                                (concat "GIT_WORK_TREE=" (directory-file-name top))
+                                (concat "GIT_INDEX_FILE=" index)
+                                (concat "LISPM_LIST=" list-file)
+                                (concat "LISPM_MAX_BYTES=" (number-to-string lispm-merkle-max-file-size))
+                                (concat "LISPM_LIMIT=" (number-to-string (1+ lispm-merkle-max-file-size)))
+                                (concat "LISPM_IGN=" (string-join lispm-merkle-ignored-directories ":"))
+                                (concat "LISPM_RT=" (if (file-exists-p lispm-directory)
+                                                        (directory-file-name (file-truename lispm-directory))
+                                                      ""))
+                                (concat "LISPM_SAME=" (or same ""))
+                                (concat "LISPM_REF=" ref)
+                                (concat "LISPM_REFS=" (file-name-directory ref))
+                                (concat "LISPM_KEEP=" (number-to-string lispm-merkle-keep-turns)))
+                          (lispm-git-environment)))
+             (process-environment env)
+             (default-directory top)
+             (buf (generate-new-buffer " *lispm-merkle*")))
+        (make-process
+         :name "lispm-merkle-snapshot" :buffer buf :noquery t
+         :connection-type 'pipe
+         :command (list "sh" "-c" lispm-merkle--async-script)
+         :sentinel
+         (lambda (proc _event)
+           (unless (process-live-p proc)
+             (with-demoted-errors "LispM: merkle async snapshot: %S"
+               (let* ((ok (zerop (process-exit-status proc)))
+                      (out (when (buffer-live-p buf)
+                             (string-trim (with-current-buffer buf (buffer-string))))))
+                 (when (buffer-live-p buf) (kill-buffer buf))
+                 (when (file-exists-p list-file) (ignore-errors (delete-file list-file)))
+                 (funcall callback (and ok (lispm-merkle-oid-p out) out)))))))))))
 
 ;;;; Org Transcript Integration
 
@@ -648,16 +666,18 @@ directories (excluding `.git') from ORIGIN-DIR into TARGET-DIR."
     (ignore-errors (set-file-modes forks-root #o700))
     (make-directory target t)
     (ignore-errors (set-file-modes target #o700))
-    (unwind-protect
-        (unless (equal tree-oid lispm-merkle-empty-tree)
-          (pcase-let ((`(,exit . ,out) (lispm-merkle--git store target index "read-tree" tree-oid)))
-            (unless (eql exit 0)
-              (error "Merkle read-tree %s failed: %s" tree-oid (string-trim out))))
-          (pcase-let ((`(,exit . ,out) (lispm-merkle--git store target index "checkout-index" "-a" "-f")))
-            (unless (eql exit 0)
-              (error "Merkle checkout-index failed: %s" (string-trim out)))))
-      (when (file-exists-p index)
-        (ignore-errors (delete-file index))))
+    (if (lispm-merkle-kernel-use-p store target)
+        (lispm-merkle-kernel-materialize store tree-oid target)
+      (unwind-protect
+          (unless (equal tree-oid lispm-merkle-empty-tree)
+            (pcase-let ((`(,exit . ,out) (lispm-merkle--git store target index "read-tree" tree-oid)))
+              (unless (eql exit 0)
+                (error "Merkle read-tree %s failed: %s" tree-oid (string-trim out))))
+            (pcase-let ((`(,exit . ,out) (lispm-merkle--git store target index "checkout-index" "-a" "-f")))
+              (unless (eql exit 0)
+                (error "Merkle checkout-index failed: %s" (string-trim out)))))
+        (when (file-exists-p index)
+          (ignore-errors (delete-file index)))))
     (when (and lispm-merkle-clone-caches (stringp origin-dir) (file-directory-p origin-dir))
       (dolist (name lispm-merkle-ignored-directories)
         (unless (equal name ".git")
@@ -683,16 +703,18 @@ directories (excluding `.git') from ORIGIN-DIR into TARGET-DIR."
 
 (defun lispm-merkle-diff (store-dir tree-a tree-b)
   "Return unified diff string between validated TREE-A and TREE-B in STORE-DIR.
-Signals an error if Git fails (such as a missing object OID)."
+Signals an error if the backend fails (such as a missing object OID)."
   (unless (and (lispm-merkle-store-path-p store-dir)
                (lispm-merkle-oid-p tree-a)
                (lispm-merkle-oid-p tree-b))
     (error "Invalid Merkle diff arguments"))
-  (pcase-let ((`(,exit . ,out)
-               (lispm-merkle--git store-dir nil nil "diff" tree-a tree-b)))
-    (unless (eql exit 0)
-      (error "Merkle diff failed: %s" (string-trim out)))
-    out))
+  (if (lispm-merkle-kernel-use-p store-dir)
+      (lispm-merkle-kernel-diff store-dir tree-a tree-b)
+    (pcase-let ((`(,exit . ,out)
+                 (lispm-merkle--git store-dir nil nil "diff" tree-a tree-b)))
+      (unless (eql exit 0)
+        (error "Merkle diff failed: %s" (string-trim out)))
+      out)))
 
 (defun lispm-merkle--tree-paths (store-dir tree-oid)
   "Return hash table mapping relative path -> blob OID for TREE-OID."
@@ -908,10 +930,13 @@ Returns a plist with `:status' one of `no-changes', `merged', `conflict', or
                 (list :status 'error :output out)))))))))))
 
 (defun lispm-merkle-gc (store-dir)
-  "Run `git gc --auto --quiet' in trusted Merkle CAS STORE-DIR."
-  (when (and (lispm-merkle-store-path-p store-dir)
-             (file-exists-p (expand-file-name "HEAD" (expand-file-name store-dir))))
-    (car (lispm-merkle--git store-dir nil nil "gc" "--auto" "--quiet"))))
+  "Run reachability garbage collection in trusted Merkle CAS STORE-DIR."
+  (when (lispm-merkle-store-path-p store-dir)
+    (cond
+     ((lispm-merkle-kernel-use-p store-dir)
+      (lispm-merkle-kernel-gc store-dir))
+     ((file-exists-p (expand-file-name "HEAD" (expand-file-name store-dir)))
+      (car (lispm-merkle--git store-dir nil nil "gc" "--auto" "--quiet"))))))
 
 (defun lispm-merkle-git (store-dir work-tree index-file &rest args)
   "Public entrypoint for hardened Git calls inside STORE-DIR."
