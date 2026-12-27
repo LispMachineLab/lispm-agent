@@ -88,8 +88,9 @@ Use this short diagnostic checklist to verify your setup without changing global
    - Control plane: ~lispm-control-plane-mode~ (~auto~, ~kernel~, or ~elisp~);
      ~(lispm-control-plane-active-p)~ checks whether mode and runtime are eligible for
      kernel turns (TRAMP projects, for example, still route to Elisp). To verify actual
-     turn ownership for the current session, check
-     ~(lispm-control-session-turns-owned (lispm-control-plane-session (lispm-buffer-agent) nil))~.
+     turn ownership during an active turn (terminal events clear the flag; Elisp-only
+     sessions return ~nil~), check
+     ~(when-let* ((s (lispm-control-plane-session (lispm-buffer-agent) nil))) (lispm-control-session-turns-owned s))~.
    - Streaming decoder: ~lispm-api-stream~ uses the kernel's ~:llm-stream~ job when a live
      kernel runtime advertises it, and falls back to local Emacs ~curl~ streaming
      (~lispm-api--stream-locally~) when no kernel runtime is available.

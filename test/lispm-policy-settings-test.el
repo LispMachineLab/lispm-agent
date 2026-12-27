@@ -697,8 +697,10 @@ completes arguments, and governs outside-root write approval."
             ;; Missing `:api' defaults to `anthropic', which always sends effort.
             (lispm-chat-command a3 "/effort")
             (should (string-search "sent in requests" (car messages)))
-            ;; 2. Set effort on a1 only; role default, a2, and global `lispm-effort' stay unchanged.
+            ;; 2. Set effort on a1 (uninitialized standing agent); session opens first so override sticks.
             (lispm-chat-command a1 "/effort high")
+            (should (buffer-live-p (lispm-agent-buffer a1)))
+            (lispm-session-buffer a1)
             (should (equal (lispm-agent-session-effort a1) "high"))
             (should (equal (lispm-agent-effort a1) "low"))
             (should (equal (lispm-agent-effort* a1) "high"))
@@ -722,11 +724,14 @@ completes arguments, and governs outside-root write approval."
             (lispm-session-buffer a1 t)
             (should-not (lispm-agent-session-effort a1))
             (should (equal (lispm-agent-effort* a1) "low"))
-            ;; Adopting a different session ID clears session-effort; same ID preserves it.
+            ;; Adopting a different or missing session ID clears session-effort; same ID preserves it.
             (lispm-chat-command a1 "/effort max")
             (let ((same-id (lispm-agent-id a1)))
               (lispm--adopt-session-id a1 same-id)
               (should (equal (lispm-agent-session-effort a1) "max"))
+              (lispm--adopt-session-id a1 nil)
+              (should-not (lispm-agent-session-effort a1))
+              (lispm-chat-command a1 "/effort max")
               (lispm--adopt-session-id a1 "20261228-000000-other")
               (should-not (lispm-agent-session-effort a1))
               (should (equal (lispm-agent-effort* a1) "low")))

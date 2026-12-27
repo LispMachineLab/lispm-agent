@@ -254,10 +254,10 @@ does not call this.  No desktop or background reader is needed."
     (setf (lispm-agent-root agent) (lispm-workspace-effective-root ws))))
 
 (defun lispm--adopt-session-id (agent id)
-  "Assign session ID to AGENT, clearing session-scoped effort when ID changes."
+  "Assign session ID to AGENT, clearing session-scoped effort unless ID matches."
+  (unless (and id (equal (lispm-agent-id agent) id))
+    (lispm-set-agent-session-effort agent nil))
   (when id
-    (unless (equal (lispm-agent-id agent) id)
-      (lispm-set-agent-session-effort agent nil))
     (setf (lispm-agent-id agent) id)))
 
 (defun lispm--session-agent ()
