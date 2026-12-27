@@ -79,6 +79,7 @@ test: deps test-launcher
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
+	  -l test/lispm-windows-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \
 	  --eval '(ert-run-tests-batch-and-exit "^lispm-hyperbole-test-")'

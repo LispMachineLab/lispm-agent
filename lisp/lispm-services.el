@@ -261,7 +261,9 @@ cannot be had: it never runs outside it then."
 `lispm-service-stop-seconds'.  Return non-nil if it ran."
   (interactive (list (lispm-service--read)))
   (when-let* ((process (lispm-service-process id)))
-    (signal-process process 'TERM)
+    (if (eq system-type 'windows-nt)
+        (ignore-errors (interrupt-process process))
+      (signal-process process 'TERM))
     (let ((deadline (+ (float-time) lispm-service-stop-seconds)))
       (while (and (process-live-p process) (< (float-time) deadline))
         (accept-process-output process 0.1)))

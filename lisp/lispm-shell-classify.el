@@ -349,6 +349,15 @@ Return `(BASENAME . ARGS)' or nil when unsafe or unrecognized."
                   done t))))))
     result))
 
+(defun lispm-shell--windows-cmd-shell-p ()
+  "Return non-nil when local commands run under a non-POSIX Windows shell."
+  (and (eq system-type 'windows-nt)
+       (not (file-remote-p default-directory))
+       (let ((base (downcase (file-name-nondirectory (or shell-file-name "")))))
+         (not (member base '("sh" "sh.exe" "bash" "bash.exe"
+                             "dash" "dash.exe" "zsh" "zsh.exe"
+                             "ash" "ash.exe" "ksh" "ksh.exe"))))))
+
 (defun lispm-shell-read-only-p (command)
   "Non-nil if the shell COMMAND only reads, as far as can be told.
 It does when it runs only programs of `lispm-shell-read-only-programs',
@@ -356,8 +365,11 @@ each as that says it only reads, joined by pipes, && || or ;, writing
 nowhere but /dev/null, with nothing the shell would run or expand into
 a command (see `lispm-shell--words').  Leading safe `VAR=VALUE'
 assignments, `env'/`nice'/`timeout' wrappers, and standard system bin
-paths are unwrapped.  Any doubt answers nil."
-  (when (stringp command)
+paths are unwrapped.  Returns nil conservatively for non-POSIX local
+Windows shells (such as `cmdproxy.exe' or `cmd.exe').  Any doubt
+answers nil."
+  (when (and (stringp command)
+             (not (lispm-shell--windows-cmd-shell-p)))
     (let ((commands (lispm-shell--words command)))
       (and (listp commands)
            (seq-every-p

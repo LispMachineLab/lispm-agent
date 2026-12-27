@@ -170,6 +170,82 @@ rest (see `lispm-journal--snapshot').  It prints the snapshot's tree
 and commit, or only the tree when that is LISPM_SAME, the tree a turn
 began with: a turn that changed nothing leaves no ref.")
 
+(defun lispm-journal--list-non-git-files (top)
+  "Return relative file paths under non-git directory TOP, excluding `.git'."
+  (let ((dir (file-name-as-directory (expand-file-name top))))
+    (mapcar (lambda (file) (file-relative-name file dir))
+            (directory-files-recursively
+             dir "" nil
+             (lambda (sub)
+               (not (equal (file-name-nondirectory (directory-file-name sub))
+                           ".git")))))))
+
+(defun lispm-journal--eligible-files (top files)
+  "Filter FILES under TOP to regular non-symlink files within the size limit."
+  (let ((limit (1+ lispm-journal-max-file-size))
+        kept)
+    (dolist (file files)
+      (let* ((abs (expand-file-name file top))
+             (attrs (file-attributes abs 'integer))
+             (ftype (and attrs (file-attribute-type attrs)))
+             (size (and attrs (file-attribute-size attrs))))
+        (when (and attrs (null ftype) size (< size limit))
+          (push file kept))))
+    (nreverse kept)))
+
+(defun lispm-journal--commit-direct (top dir index files ref message author parent same callback)
+  "Commit FILES of TOP to journal DIR using direct `git' invocations.
+INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME, and CALLBACK are as for
+`lispm-journal--snapshot'."
+  (run-at-time
+   0 nil
+   (lambda ()
+     (with-demoted-errors "LispM: taking a snapshot: %S"
+       (let* ((process-environment (cons (concat "GIT_INDEX_FILE=" index)
+                                         (lispm-journal--environment dir top)))
+              (default-directory top)
+              (eligible (lispm-journal--eligible-files top files)))
+         (call-process "git" nil nil nil "add" "-u")
+         (when eligible
+           (with-temp-buffer
+             (dolist (file eligible)
+               (insert "./" file "\0"))
+             (call-process-region (point-min) (point-max) "git" nil nil nil
+                                  "add" "-f" "-A" "--pathspec-from-file=-"
+                                  "--pathspec-file-nul")))
+         (let ((tree (with-temp-buffer
+                       (when (zerop (call-process "git" nil '(t nil) nil "write-tree"))
+                         (string-trim (buffer-string))))))
+           (cond
+            ((or (null tree) (string-empty-p tree))
+             (funcall callback nil nil))
+            ((and (stringp same) (not (string-empty-p same)) (equal tree same))
+             (call-process "git" nil nil nil "update-ref" "-d" ref)
+             (funcall callback tree nil))
+            (t
+             (let* ((commit-args
+                     (append (list "-c" "commit.gpgSign=false"
+                                   "-c" (concat "user.name=" author)
+                                   "-c" (concat "user.email=" author "@lispm.invalid")
+                                   "commit-tree" "--no-gpg-sign" tree)
+                             (when parent (list "-p" parent))
+                             (list "-m" message)))
+                    (commit (with-temp-buffer
+                              (when (zerop (apply #'call-process "git" nil '(t nil) nil commit-args))
+                                (string-trim (buffer-string))))))
+               (if (or (null commit) (string-empty-p commit))
+                   (funcall callback nil nil)
+                 (call-process "git" nil nil nil "update-ref" ref commit)
+                 (let ((refs (with-temp-buffer
+                               (when (zerop (call-process "git" nil '(t nil) nil
+                                                          "for-each-ref" "--sort=-refname"
+                                                          "--format=%(refname)"
+                                                          (file-name-directory ref)))
+                                 (split-string (buffer-string) "\r?\n" t)))))
+                   (dolist (old (nthcdr lispm-journal-turns refs))
+                     (call-process "git" nil nil nil "update-ref" "-d" old)))
+                 (funcall callback tree commit)))))))))))
+
 (cl-defun lispm-journal--snapshot (top dir &key index ref message author parent same callback)
   "Take a snapshot of the work tree TOP in the journal DIR, asynchronously.
 INDEX is the index file to use, which keeps what files were like at
@@ -181,74 +257,81 @@ CALLBACK gets the tree and the commit, the commit nil if none was
 made, or nil and nil if the snapshot failed.  An error in it, or in
 taking the snapshot, is reported, never signaled: it would be an
 error in a process sentinel, which ends a batch Emacs."
-  (let* ((files nil)
-         (git-p (file-exists-p (expand-file-name ".git" top)))
+  (let* ((git-p (file-exists-p (expand-file-name ".git" top)))
          (process-environment (lispm-git-environment))
          (default-directory top))
-    (make-process
-     :name "lispm-journal-files" :buffer (generate-new-buffer " *lispm-journal*") :noquery t
-     :connection-type 'pipe
-     :command (if git-p
-                  (list "git" "-C" top "ls-files" "-z" "--cached" "--others" "--exclude-standard")
-                (list "find" "." "-path" "./.git" "-prune" "-o" "-type" "f" "-print0"))
-     :sentinel
-     (lambda (process _event)
-       (unless (process-live-p process)
-         (with-demoted-errors "LispM: taking a snapshot: %S"
-           (let ((ok (and (zerop (process-exit-status process)) (file-directory-p top)))
-                 (buffer (process-buffer process)))
-             (when ok
-               ;; Which are regular files small enough, the script asks
-               ;; find: looking at each here took this sentinel 0.1 s in a
-               ;; project of 5,000 files, twice a turn.
-               (setq files (split-string (with-current-buffer buffer (buffer-string)) "\0" t))
-               (unless git-p
-                 (setq files (mapcar (lambda (file) (string-remove-prefix "./" file)) files))))
-             (kill-buffer buffer)
-             ;; A snapshot that fails, its project gone say, is no journal
-             ;; entry: never an error in a sentinel.
-             (if (not ok)
+    (if (not git-p)
+        (run-at-time
+         0 nil
+         (lambda ()
+           (with-demoted-errors "LispM: taking a snapshot: %S"
+             (if (not (file-directory-p top))
                  (funcall callback nil nil)
-               (condition-case nil
-                   (lispm-journal--commit top dir index files ref message author parent same callback)
-                 (error (funcall callback nil nil)))))))))))
+               (let ((files (condition-case nil
+                                (lispm-journal--list-non-git-files top)
+                              (error nil))))
+                 (condition-case nil
+                     (lispm-journal--commit top dir index files ref message author parent same callback)
+                   (error (funcall callback nil nil))))))))
+      (make-process
+       :name "lispm-journal-files" :buffer (generate-new-buffer " *lispm-journal*") :noquery t
+       :connection-type 'pipe
+       :command (list "git" "-C" top "ls-files" "-z" "--cached" "--others" "--exclude-standard")
+       :sentinel
+       (lambda (process _event)
+         (unless (process-live-p process)
+           (with-demoted-errors "LispM: taking a snapshot: %S"
+             (let* ((ok (and (zerop (process-exit-status process)) (file-directory-p top)))
+                    (buffer (process-buffer process))
+                    (files (when ok
+                             (split-string (with-current-buffer buffer (buffer-string)) "\0" t))))
+               (kill-buffer buffer)
+               ;; A snapshot that fails, its project gone say, is no journal
+               ;; entry: never an error in a sentinel.
+               (if (not ok)
+                   (funcall callback nil nil)
+                 (condition-case nil
+                     (lispm-journal--commit top dir index files ref message author parent same callback)
+                   (error (funcall callback nil nil))))))))))))
 
 (defun lispm-journal--commit (top dir index files ref message author parent same callback)
   "Add FILES of TOP to the journal DIR, and commit them.
 INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME and CALLBACK are as for
 `lispm-journal--snapshot'."
-  (let* ((process-environment
-          (append (list (concat "GIT_INDEX_FILE=" index)
-                        (concat "LISPM_FILES=" (if files "1" ""))
-                        (concat "LISPM_LIMIT=" (number-to-string (1+ lispm-journal-max-file-size)))
-                        (concat "LISPM_SAME=" (or same ""))
-                        (concat "LISPM_REF=" ref)
-                        (concat "LISPM_REFS=" (file-name-directory ref))
-                        (concat "LISPM_KEEP=" (number-to-string lispm-journal-turns))
-                        (concat "LISPM_AUTHOR=" author)
-                        (concat "LISPM_MESSAGE=" message)
-                        (concat "LISPM_PARENT=" (if parent (concat "-p " parent) "")))
-                  (lispm-journal--environment dir top)))
-         (default-directory top)
-         (process
-          (make-process
-           :name "lispm-journal" :buffer (generate-new-buffer " *lispm-journal*") :noquery t
-           :connection-type 'pipe
-           :command (list "sh" "-c" lispm-journal--script)
-           :sentinel
-           (lambda (process _event)
-             (unless (process-live-p process)
-               (with-demoted-errors "LispM: taking a snapshot: %S"
-                 (let* ((buffer (process-buffer process))
-                        (words (and (zerop (process-exit-status process))
-                                    (split-string (with-current-buffer buffer (buffer-string))))))
-                   (kill-buffer buffer)
-                   (funcall callback (car words) (cadr words)))))))))
-    ;; After ./, no name is taken for an option of find or a magic
-    ;; pathspec of git.
-    (process-send-string process (mapconcat (lambda (file) (concat "./" file "\0")) files ""))
-    (process-send-eof process)
-    process))
+  (if (or (eq system-type 'windows-nt) (not (executable-find "sh")))
+      (lispm-journal--commit-direct top dir index files ref message author parent same callback)
+    (let* ((process-environment
+            (append (list (concat "GIT_INDEX_FILE=" index)
+                          (concat "LISPM_FILES=" (if files "1" ""))
+                          (concat "LISPM_LIMIT=" (number-to-string (1+ lispm-journal-max-file-size)))
+                          (concat "LISPM_SAME=" (or same ""))
+                          (concat "LISPM_REF=" ref)
+                          (concat "LISPM_REFS=" (file-name-directory ref))
+                          (concat "LISPM_KEEP=" (number-to-string lispm-journal-turns))
+                          (concat "LISPM_AUTHOR=" author)
+                          (concat "LISPM_MESSAGE=" message)
+                          (concat "LISPM_PARENT=" (if parent (concat "-p " parent) "")))
+                    (lispm-journal--environment dir top)))
+           (default-directory top)
+           (process
+            (make-process
+             :name "lispm-journal" :buffer (generate-new-buffer " *lispm-journal*") :noquery t
+             :connection-type 'pipe
+             :command (list "sh" "-c" lispm-journal--script)
+             :sentinel
+             (lambda (process _event)
+               (unless (process-live-p process)
+                 (with-demoted-errors "LispM: taking a snapshot: %S"
+                   (let* ((buffer (process-buffer process))
+                          (words (and (zerop (process-exit-status process))
+                                      (split-string (with-current-buffer buffer (buffer-string))))))
+                     (kill-buffer buffer)
+                     (funcall callback (car words) (cadr words)))))))))
+      ;; After ./, no name is taken for an option of find or a magic
+      ;; pathspec of git.
+      (process-send-string process (mapconcat (lambda (file) (concat "./" file "\0")) files ""))
+      (process-send-eof process)
+      process)))
 
 (defun lispm-journal--stamp ()
   "A name for a turn's ref: the time, to the millisecond, so they sort."

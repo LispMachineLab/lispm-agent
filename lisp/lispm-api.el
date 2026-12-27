@@ -200,7 +200,7 @@ It is fed on stdin, so keys stay off the command line."
                  :buffer nil
                  :noquery t
                  :connection-type 'pipe
-                 :coding '(utf-8-unix . utf-8-unix)
+                 :coding '(utf-8 . utf-8-unix)
                  :command (list lispm-curl-program "--silent" "--show-error" "--no-buffer"
                                 "-H" "Expect:"
                                 "--connect-timeout" "30"
@@ -391,7 +391,7 @@ Calls CALLBACK with `(MODELS ERROR-STRING)'."
                :buffer nil
                :noquery t
                :connection-type 'pipe
-               :coding '(utf-8-unix . utf-8-unix)
+               :coding '(utf-8 . utf-8-unix)
                :command (list lispm-curl-program "--silent" "--show-error"
                               "--connect-timeout" "10" "--max-time" "15"
                               "--config" "-"

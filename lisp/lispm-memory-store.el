@@ -1053,6 +1053,99 @@ Optional DELAY overrides the batching delay (default `lispm-git-debounce')."
     (when complete
       (delete-dups (nreverse all-paths)))))
 
+(defconst lispm-git--exclude-patterns
+  '("*.images/" "journal.git/" "merkle.git/" "inbox/" "inbox.org"
+    "inbox.org.migrated" "sandbox/" ".rag-index.eld")
+  "Git exclude patterns maintained in `.git/info/exclude' for archival repos.")
+
+(defun lispm-git--ensure-excludes (repo)
+  "Ensure `lispm-git--exclude-patterns' are listed in REPO's `.git/info/exclude'."
+  (let* ((info-dir (expand-file-name ".git/info" repo))
+         (exclude-file (expand-file-name "exclude" info-dir))
+         (existing (when (file-readable-p exclude-file)
+                     (with-temp-buffer
+                       (insert-file-contents exclude-file)
+                       (split-string (buffer-string) "\r?\n" t))))
+         (missing (seq-remove (lambda (pat) (member pat existing))
+                              lispm-git--exclude-patterns)))
+    (when missing
+      (make-directory info-dir t)
+      (let ((coding-system-for-write 'utf-8-unix))
+        (write-region (concat (mapconcat #'identity missing "\n") "\n")
+                      nil exclude-file t 'silent)))))
+
+(defun lispm-git--finish-flush (repo entries lock-conflict-p)
+  "Finalize a flush for REPO and ENTRIES; retry when LOCK-CONFLICT-P."
+  (lispm-git--slot-set repo :process nil)
+  (let ((retries (or (lispm-git--slot-get repo :retries) 0)))
+    (if (and lock-conflict-p (< retries 5))
+        (progn
+          (lispm-git--slot-set
+           repo :queue (append entries (lispm-git--slot-get repo :queue)))
+          (lispm-git--slot-set repo :retries (1+ retries))
+          (lispm-git--schedule repo (* lispm-git-debounce (expt 2 retries))))
+      (lispm-git--slot-set repo :retries 0)
+      (if (lispm-git--slot-get repo :queue)
+          (lispm-git--schedule repo lispm-git-debounce)
+        (unless (or (equal repo (lispm-git--default-repo))
+                    (lispm-git--slot-get repo :timer)
+                    (process-live-p (lispm-git--slot-get repo :process)))
+          (remhash repo lispm-git--partitions))))))
+
+(defun lispm-git--call-sync (repo args)
+  "Run `git' with ARGS synchronously in REPO; return `(EXIT . OUTPUT)'."
+  (let ((process-environment (lispm-git-environment))
+        (default-directory repo))
+    (with-temp-buffer
+      (let ((status (apply #'call-process "git" nil '(t t) nil args)))
+        (cons status (buffer-string))))))
+
+(defun lispm-git--lock-conflict-p (repo output)
+  "Return non-nil when REPO or OUTPUT indicates an active `.git/index.lock'."
+  (or (string-search "index.lock" (or output ""))
+      (file-exists-p (expand-file-name ".git/index.lock" repo))))
+
+(defun lispm-git--stage-and-commit (repo pname entries author message pathspecs)
+  "Stage PATHSPECS (or all changes) and commit ENTRIES in REPO."
+  (unless (file-directory-p (expand-file-name ".git" repo))
+    (lispm-git--call-sync repo '("init" "-q")))
+  (lispm-git--ensure-excludes repo)
+  (if (file-exists-p (expand-file-name ".git/index.lock" repo))
+      (lispm-git--finish-flush repo entries t)
+    (let* ((add-args (if pathspecs (append '("add" "-A" "--") pathspecs) '("add" "-A")))
+           (add-res (lispm-git--call-sync repo add-args)))
+      (cond
+       ((not (eql (car add-res) 0))
+        (lispm-git--finish-flush repo entries (lispm-git--lock-conflict-p repo (cdr add-res))))
+       ((eql (car (lispm-git--call-sync repo '("diff" "--cached" "--quiet"))) 0)
+        (lispm-git--finish-flush repo entries nil))
+       (t
+        (let ((process-environment (lispm-git-environment))
+              (default-directory repo)
+              (buf (generate-new-buffer " *lispm-git*")))
+          (lispm-git--slot-set
+           repo :process
+           (make-process
+            :name pname :buffer buf :noquery t :connection-type 'pipe
+            :command (list "git"
+                           "-c" (concat "user.name=" author)
+                           "-c" (concat "user.email=" author "@lispm.invalid")
+                           "commit" "-q" "-m" message)
+            :sentinel
+            (lambda (p _event)
+              (unless (process-live-p p)
+                (let ((status (process-exit-status p))
+                      (output (when (buffer-live-p buf)
+                                (with-current-buffer buf (buffer-string)))))
+                  (when (buffer-live-p buf) (kill-buffer buf))
+                  (when (eq (lispm-git--slot-get repo :process) p)
+                    (lispm-git--slot-set repo :process nil))
+                  (with-demoted-errors "LispM: archival git commit: %S"
+                    (lispm-git--finish-flush
+                     repo entries
+                     (and (not (eql status 0))
+                          (lispm-git--lock-conflict-p repo output)))))))))))))))
+
 (defun lispm-git--flush (&optional repo)
   "Commit queued changes for REPO (default `lispm-directory') asynchronously."
   (let ((repo (file-name-as-directory (expand-file-name (or repo (lispm-git--default-repo))))))
@@ -1072,57 +1165,13 @@ Optional DELAY overrides the batching delay (default `lispm-git-debounce')."
                                     (mapconcat #'cadr entries "\n"))
                           (cadar entries)))
                (pathspecs (lispm-git--pathspecs repo entries))
-               (add-cmd (if pathspecs
-                            (concat "git add -A -- "
-                                    (mapconcat #'shell-quote-argument pathspecs " "))
-                          "git add -A"))
-               (default-directory repo))
+               (pname (if (equal repo (lispm-git--default-repo))
+                          "lispm-git"
+                        (format "lispm-git:%s" (file-name-nondirectory
+                                                (directory-file-name repo))))))
           (lispm-git--slot-set repo :queue nil)
           (make-directory repo t)
-          (lispm-git--slot-set
-           repo :process
-           (let ((process-environment (lispm-git-environment))
-                 (pname (if (equal repo (lispm-git--default-repo))
-                            "lispm-git"
-                          (format "lispm-git:%s" (file-name-nondirectory
-                                                  (directory-file-name repo))))))
-             (make-process
-              :name pname :buffer nil :noquery t
-              :command
-              (list "sh" "-c"
-                    (concat "{ [ -d .git ] || git init -q; } && "
-                            "for p in '*.images/' 'journal.git/' 'merkle.git/' 'inbox/' 'inbox.org' 'inbox.org.migrated' 'sandbox/' '.rag-index.eld'; do"
-                            " grep -qxF \"$p\" .git/info/exclude 2>/dev/null"
-                            " || { mkdir -p .git/info && echo \"$p\" >> .git/info/exclude; }; done && "
-                            "if [ -e .git/index.lock ]; then exit 75; fi && "
-                            "err=$({ " add-cmd " && "
-                            "{ git diff --cached --quiet || git"
-                            " -c user.name=" (shell-quote-argument author)
-                            " -c user.email=" (shell-quote-argument (concat author "@lispm.invalid"))
-                            " commit -q -m " (shell-quote-argument message) "; }; } 2>&1) "
-                            "|| { rc=$?; case \"$err\" in *index.lock*) exit 75;; esac; "
-                            "if [ -e .git/index.lock ]; then exit 75; fi; exit $rc; }"))
-              :sentinel
-              (lambda (p _event)
-                (unless (process-live-p p)
-                  (when (eq (lispm-git--slot-get repo :process) p)
-                    (lispm-git--slot-set repo :process nil))
-                  (let ((status (process-exit-status p))
-                        (retries (or (lispm-git--slot-get repo :retries) 0)))
-                    (if (and (= status 75) (< retries 5))
-                        (progn
-                          (lispm-git--slot-set
-                           repo :queue (append entries (lispm-git--slot-get repo :queue)))
-                          (lispm-git--slot-set repo :retries (1+ retries))
-                          (lispm-git--schedule
-                           repo (* lispm-git-debounce (expt 2 retries))))
-                      (lispm-git--slot-set repo :retries 0)
-                      (if (lispm-git--slot-get repo :queue)
-                          (lispm-git--schedule repo lispm-git-debounce)
-                        (unless (or (equal repo (lispm-git--default-repo))
-                                    (lispm-git--slot-get repo :timer)
-                                    (process-live-p (lispm-git--slot-get repo :process)))
-                          (remhash repo lispm-git--partitions))))))))))))))))
+          (lispm-git--stage-and-commit repo pname entries author message pathspecs)))))))
 
 (defun lispm-git--on-kill-emacs ()
   "Cancel pending archival timers cleanly without blocking Emacs shutdown."

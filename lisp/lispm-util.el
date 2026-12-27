@@ -370,16 +370,33 @@ repository, as that author, not to the one in `default-directory'."
                  entry))
               process-environment))
 
+(defun lispm-diff--command (label a b)
+  "Return `(PROGRAM . ARGS)' to compute a unified diff of A and B with LABEL."
+  (let ((diff-cmd (or (bound-and-true-p diff-command) "diff")))
+    (cond
+     ((executable-find diff-cmd)
+      (cons diff-cmd
+            (list "-u" "--label" (concat "a/" label) "--label" (concat "b/" label) a b)))
+     ((executable-find "git")
+      (cons "git"
+            (list "diff" "--no-index" "--no-color" "-u" a b)))
+     (t
+      (cons diff-cmd
+            (list "-u" "--label" (concat "a/" label) "--label" (concat "b/" label) a b))))))
+
 (defun lispm-diff (old new label &optional callback)
   "Unified diff from string OLD to string NEW, with file LABEL.
 With CALLBACK, return nil, and call CALLBACK with the diff instead,
-once `diff' has run in the background (see `lispm-exec'), or with nil
-and a sentence saying why it did not: later, never before this returns."
+once `diff' (or `git diff --no-index' when `diff' is absent) has run in
+the background (see `lispm-exec'), or with nil and a sentence saying why
+it did not: later, never before this returns."
   (if (equal old new)
       (if callback (ignore (run-at-time 0 nil callback "(no changes)")) "(no changes)")
     (let* ((a (make-temp-file "lispm-a"))
            (b (make-temp-file "lispm-b"))
-           (args (list "-u" "--label" (concat "a/" label) "--label" (concat "b/" label) a b))
+           (cmd (lispm-diff--command label a b))
+           (program (car cmd))
+           (args (cdr cmd))
            ;; The files are named in full: a directory that is remote,
            ;; or gone, would only keep diff from running.
            (default-directory temporary-file-directory)
@@ -391,9 +408,9 @@ and a sentence saying why it did not: later, never before this returns."
             (if (not callback)
                 (with-temp-buffer
                   (let ((coding-system-for-read 'utf-8))
-                    (apply #'call-process "diff" nil t nil args))
+                    (apply #'call-process program nil t nil args))
                   (buffer-string))
-              (lispm-exec "diff" args
+              (lispm-exec program args
                           (lambda (exit output errors)
                             (delete-file a)
                             (delete-file b)

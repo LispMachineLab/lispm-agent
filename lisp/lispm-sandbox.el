@@ -96,6 +96,12 @@
   "Signal that the sandbox cannot be had, because of WHY."
   (signal 'lispm-sandbox-error (list "Sandbox unavailable" why)))
 
+(defun lispm-sandbox--check-platform ()
+  "Signal `lispm-sandbox-error' on platforms where `srt' is unsupported."
+  (when (eq system-type 'windows-nt)
+    (lispm-sandbox--fail
+     "OS sandboxing (srt) is not supported on Windows; set `lispm-sandbox-level' to `none'")))
+
 (defconst lispm-sandbox-levels
   `((none . ,(lispm-tr-noop "no sandbox"))
     (low . ,(lispm-tr-noop "reads all but secrets; writes the project, temporary files and package caches; reaches package registries, code hosts and allowed domains"))
@@ -243,9 +249,11 @@ It is made if need be, readable by you alone."
 
 (defun lispm-sandbox--temporary ()
   "The directories of temporary files, as given and as they really are."
-  (delete-dups (list "/tmp" (file-truename "/tmp")
-                     (directory-file-name temporary-file-directory)
-                     (directory-file-name (file-truename temporary-file-directory)))))
+  (let ((dirs (list (directory-file-name temporary-file-directory)
+                    (directory-file-name (file-truename temporary-file-directory)))))
+    (unless (eq system-type 'windows-nt)
+      (setq dirs (append (list "/tmp" (file-truename "/tmp")) dirs)))
+    (delete-dups dirs)))
 
 (defun lispm-sandbox--server-places ()
   "Where the running Emacs can be reached: the server's socket directory
@@ -528,6 +536,7 @@ later) into the sandbox directory of `lispm-directory', which
 sandboxed commands cannot change.  This happens on its own the first
 time a level other than none is used."
   (interactive)
+  (lispm-sandbox--check-platform)
   (unless (process-live-p lispm-sandbox--installer)
     (setq lispm-sandbox--install-failure nil)
     (cond
@@ -656,6 +665,7 @@ with its `lispm-sandbox-run-command', then give it to
 `lispm-sandbox-attach'.  When the sandbox cannot be had, signal
 `lispm-sandbox-error' rather than let COMMAND run outside it."
   (let* ((started (or level lispm-sandbox-level))
+         (_ (unless (eq started 'none) (lispm-sandbox--check-platform)))
          (settings (lispm-sandbox-settings started extra))
          (run (lispm-sandbox--make-run :name name :level level :started started
                                        :extra extra :settings settings :command command)))
@@ -677,6 +687,7 @@ with its `lispm-sandbox-run-command', then give it to
 Calls CALLBACK with `(RUN ERR-MSG)', where RUN is a `lispm-sandbox-run'
 struct on success or nil when sandbox setup failed with ERR-MSG."
   (let* ((started (or level lispm-sandbox-level))
+         (_ (unless (eq started 'none) (lispm-sandbox--check-platform)))
          (settings (lispm-sandbox-settings started extra))
          (run (lispm-sandbox--make-run :name name :level level :started started
                                        :extra extra :settings settings :command command)))
