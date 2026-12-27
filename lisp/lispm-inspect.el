@@ -235,20 +235,33 @@ objects: readers must not change them.  No transcript or diary is read."
     total))
 
 (defvar-local lispm-inspect--metrics-cache nil
-  "Cached `(TICK LIMIT . SCAN-PLIST)' from `lispm-transcript-metrics-scan'.")
+  "Cached `(LIMIT . SCAN-PLIST)' from `lispm-transcript-metrics-scan'.")
+
+(defvar-local lispm-inspect--metrics-dirty-pos nil
+  "Earliest modified buffer position since `lispm-inspect--metrics-cache'.")
+
+(defun lispm-inspect--metrics-note-change (beg _end _len)
+  "Record BEG as the earliest edit position for metrics cache invalidation."
+  (when (or (null lispm-inspect--metrics-dirty-pos)
+            (< beg lispm-inspect--metrics-dirty-pos))
+    (setq lispm-inspect--metrics-dirty-pos beg)))
 
 (defun lispm-inspect--transcript-scan (buf)
-  "Return cached metadata-only metrics scan for transcript BUF."
+  "Return cached metadata-only metrics scan for transcript BUF.
+Edits confined to the excluded live streaming region preserve the cache."
   (with-current-buffer buf
+    (add-hook 'after-change-functions #'lispm-inspect--metrics-note-change nil t)
     (let* ((live (and (fboundp 'lispm-live-region) (lispm-live-region buf)))
            (limit (and (consp live) (car live)))
-           (tick (buffer-chars-modified-tick)))
+           (dirty lispm-inspect--metrics-dirty-pos)
+           (prefix-clean (or (null dirty) (and limit (>= dirty limit)))))
       (if (and lispm-inspect--metrics-cache
-               (eql (car lispm-inspect--metrics-cache) tick)
-               (eql (cadr lispm-inspect--metrics-cache) limit))
-          (cddr lispm-inspect--metrics-cache)
+               (eql (car lispm-inspect--metrics-cache) limit)
+               prefix-clean)
+          (cdr lispm-inspect--metrics-cache)
         (let ((scan (lispm-transcript-metrics-scan limit)))
-          (setq lispm-inspect--metrics-cache (cons tick (cons limit scan)))
+          (setq lispm-inspect--metrics-cache (cons limit scan)
+                lispm-inspect--metrics-dirty-pos nil)
           scan)))))
 
 (defun lispm-inspect-session-metrics (target &optional assignment now)
@@ -269,6 +282,8 @@ or tool payloads."
          (intervals nil))
     (when (and assignment (not (and (integerp assignment) (> assignment 0))))
       (error "assignment must be a positive integer"))
+    (when (and assignment (not (buffer-live-p buf)))
+      (error "No live transcript buffer for assignment %d" assignment))
     (when (buffer-live-p buf)
       (let ((scan (lispm-inspect--transcript-scan buf)))
         (setq assignments (plist-get scan :assignments)
@@ -299,8 +314,8 @@ or tool payloads."
                     ((or "approve" "allow" "deny")
                      (setq unmatched-request nil)
                      (when (and open-start ts (<= open-start ts))
-                       (push (cons open-start ts) intervals)
-                       (setq open-start nil))
+                       (push (cons open-start ts) intervals))
+                     (setq open-start nil)
                      (cond
                       ((and (equal src "allowance")
                             (member ev-name '("approve" "allow")))
@@ -308,7 +323,7 @@ or tool payloads."
                       ((and (equal src "supervisor")
                             (equal ev-name "deny"))
                        (setq supervisor-denials (1+ supervisor-denials)))
-                      (t
+                      ((equal src "user")
                        (setq user-decisions (1+ user-decisions))
                        (pcase ev-name
                          ("approve" (setq user-approvals (1+ user-approvals)))

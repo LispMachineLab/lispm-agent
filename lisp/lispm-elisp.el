@@ -52,40 +52,55 @@
   "Set lispm-elisp-program to an executable absolute Emacs path and retry run_elisp."
   "Recovery guidance when `lispm-elisp-program' is missing or not executable.")
 
+(defconst lispm-elisp--handshake-recovery-hint
+  "Wait for the LispM Kernel handshake to complete and retry run_elisp."
+  "Recovery guidance while a live kernel's initial hello is still pending.")
+
+(defun lispm-elisp--program-executable-p (path)
+  "Non-nil when PATH is an absolute, regular, executable file (not a directory)."
+  (and (stringp path)
+       (file-name-absolute-p path)
+       (file-regular-p path)
+       (file-executable-p path)))
+
 (defun lispm-elisp--peek-runtime ()
-  "Return the currently held exec kernel runtime without starting one."
+  "Return `(ok . RUNTIME)' or `(unpeekable . nil)' without starting a kernel."
   (when (and (featurep 'lispm-kernel-exec)
              (boundp 'lispm-kernel-exec-runtime-function)
              lispm-kernel-exec-runtime-function)
-    (ignore-errors
-      (cond
-       ((memq lispm-kernel-exec-runtime-function
-              '(lispm-kernel-desktop-runtime lispm-kernel-exec--sessions-runtime))
-        (when (and (fboundp 'lispm-kernel-desktop-peek-runtime)
-                   (or (eq lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
-                       (bound-and-true-p lispm-kernel-desktop-mode)))
-          (lispm-kernel-desktop-peek-runtime)))
-       (t
-        (funcall lispm-kernel-exec-runtime-function))))))
+    (cond
+     ((memq lispm-kernel-exec-runtime-function
+            '(lispm-kernel-desktop-runtime lispm-kernel-exec--sessions-runtime))
+      (cons 'ok
+            (when (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                       (or (eq lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
+                           (bound-and-true-p lispm-kernel-desktop-mode)))
+              (ignore-errors (lispm-kernel-desktop-peek-runtime)))))
+     (t (cons 'unpeekable nil)))))
 
 (defun lispm-elisp-worker-status ()
   "Return an alist of `run_elisp' worker readiness without loading libraries."
-  (let* ((exec-ok (and (file-name-absolute-p lispm-elisp-program)
-                       (file-executable-p lispm-elisp-program)))
-         (runtime (lispm-elisp--peek-runtime))
+  (let* ((exec-ok (lispm-elisp--program-executable-p lispm-elisp-program))
+         (peek (lispm-elisp--peek-runtime))
+         (unpeekable (eq (car peek) 'unpeekable))
+         (runtime (and (eq (car peek) 'ok) (cdr peek)))
          (live (and runtime (fboundp 'lispm-kernel-live-p)
                     (lispm-kernel-live-p runtime)))
-         (has-exec (and live (fboundp 'lispm-kernel-runtime-hello)
-                        (memq :exec (plist-get (lispm-kernel-runtime-hello runtime) :jobs))))
+         (hello (and live (fboundp 'lispm-kernel-runtime-hello)
+                     (lispm-kernel-runtime-hello runtime)))
+         (has-exec (and hello (memq :exec (plist-get hello :jobs))))
          (reason (cond
                   ((not exec-ok) "Emacs executable not found")
                   ((not (featurep 'lispm-kernel-exec)) "lispm-kernel-exec not loaded")
+                  (unpeekable "custom runtime provider cannot be peeked")
                   ((not live) "no live kernel runtime")
+                  ((null hello) "kernel handshake pending")
                   ((not has-exec) "kernel lacks :exec job")
                   (t nil)))
          (ready (null reason))
          (recovery (cond (ready :null)
                          ((not exec-ok) lispm-elisp--program-recovery-hint)
+                         ((and live (null hello)) lispm-elisp--handshake-recovery-hint)
                          (t lispm-elisp--recovery-hint))))
     (list (cons 'ready (if ready t :false))
           (cons 'reason (or reason :null))
@@ -176,8 +191,7 @@ No worker is started in Emacs when the kernel is unavailable."
       (error "timeout must be an integer from 1 to 86400 seconds"))
     (unless (file-directory-p cwd)
       (error "No worker directory: %s" directory))
-    (unless (and (file-name-absolute-p lispm-elisp-program)
-                 (file-executable-p lispm-elisp-program))
+    (unless (lispm-elisp--program-executable-p lispm-elisp-program)
       (error "No Emacs executable for run_elisp: %s" lispm-elisp-program))
     (let* ((runtime (lispm-elisp--runtime))
            (collector (lispm-chunk-collector-create (max 0 lispm-tool-output-limit)))

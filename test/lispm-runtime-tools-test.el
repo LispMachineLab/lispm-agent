@@ -146,11 +146,23 @@
             (should-not started)
             (should (eq (alist-get 'ready st) :false))
             (should (equal (alist-get 'reason st) "no live kernel runtime")))))
-      ;; Missing executable gives executable-specific recovery hint.
-      (let ((lispm-elisp-program "/no/such/emacs-binary"))
-        (let ((st (lispm-elisp-worker-status)))
-          (should (eq (alist-get 'ready st) :false))
-          (should (string-search "lispm-elisp-program" (alist-get 'recovery st)))))
+      ;; Missing or directory executable gives executable-specific recovery hint.
+      (dolist (bad (list "/no/such/emacs-binary" project))
+        (let ((lispm-elisp-program bad))
+          (let ((st (lispm-elisp-worker-status)))
+            (should (eq (alist-get 'ready st) :false))
+            (should (string-search "lispm-elisp-program" (alist-get 'recovery st))))))
+      ;; Pending handshake is distinguished from missing :exec job.
+      (let ((lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime))
+        (cl-letf (((symbol-function 'featurep)
+                   (lambda (f &optional _sub) (eq f 'lispm-kernel-exec)))
+                  ((symbol-function 'lispm-kernel-desktop-peek-runtime)
+                   (lambda (&rest _) 'fake-rt))
+                  ((symbol-function 'lispm-kernel-live-p) (lambda (_) t))
+                  ((symbol-function 'lispm-kernel-runtime-hello) (lambda (_) nil)))
+          (let ((st (lispm-elisp-worker-status)))
+            (should (eq (alist-get 'ready st) :false))
+            (should (equal (alist-get 'reason st) "kernel handshake pending")))))
       ;; Small output limit truncation must not mutate fallback recovery for later calls.
       (let ((orig (symbol-function 'lispm-elisp-worker-status)))
         (unwind-protect

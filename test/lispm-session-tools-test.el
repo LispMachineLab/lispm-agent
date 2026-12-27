@@ -341,6 +341,7 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
                 "{\"time\":\"2026-12-27T10:00:08Z\",\"event\":\"allow\",\"call_id\":\"tc_3\",\"tool\":\"run_shell\",\"source\":\"allowance\"}\n"
                 "#+end_src\n"
                 "** DENIED run_shell\n"
+                "CLOSED: [2026-12-27 Sun 10:00]\n"
                 ":PROPERTIES:\n:TOOL_ID: tc_4\n:TOOL: run_shell\n:END:\n"
                 "*** Approval\n#+begin_src json\n"
                 "{\"time\":\"2026-12-27T10:00:09Z\",\"event\":\"deny\",\"call_id\":\"tc_4\",\"tool\":\"run_shell\",\"source\":\"supervisor\"}\n"
@@ -359,6 +360,9 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
                 "** FAILED run_shell\n"
                 ":PROPERTIES:\n:TOOL_ID: tc_6\n:TOOL: run_shell\n:END:\n"
                 "*** Error\n#+begin_src text\nThe call was interrupted: Emacs restarted.\n#+end_src\n"
+                "** FAILED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_7\n:TOOL: run_shell\n:END:\n"
+                "*** Error\n#+begin_src text\nInterrupted system call\n#+end_src\n"
                 "\n* User\n"))
       ;; Out-of-range assignment signals an error instead of returning a fake 0-call report.
       (should-error (lispm-inspect-session-metrics agent 10))
@@ -366,7 +370,7 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
       (let ((m1 (lispm-inspect-session-metrics agent 1))
             (mall (lispm-inspect-session-metrics agent nil (float-time (parse-iso8601-time-string "2026-12-27T10:10:00Z"))))
             (txt (lispm-inspect-text agent 'compact 1)))
-        ;; Assignment 1: 4 real calls (quoted Reply drawer excluded), 2 human decisions, 7s merged pending.
+        ;; Assignment 1: 4 real calls (quoted Reply drawer excluded; CLOSED planning line accepted), 2 human decisions, 7s merged pending.
         (should (= (plist-get m1 :assignments) 2))
         (should (= (plist-get m1 :calls) 4))
         (should (= (plist-get m1 :completed) 3))
@@ -378,9 +382,9 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
         (should (= (round (plist-get m1 :pending-seconds)) 7))
         (should (eq (plist-get m1 :active-seconds) 'unknown))
         (should (eq (plist-get m1 :usage) 'unknown))
-        ;; Whole session: tc_5 (abort) + tc_6 (restart) -> 6 calls, 2 failed, 2 interrupted, 0 pending, 7s pending.
-        (should (= (plist-get mall :calls) 6))
-        (should (= (plist-get mall :failed) 2))
+        ;; Whole session: tc_5 (abort) + tc_6 (restart) are interrupted; tc_7 ("Interrupted system call") is failed only.
+        (should (= (plist-get mall :calls) 7))
+        (should (= (plist-get mall :failed) 3))
         (should (= (plist-get mall :interrupted) 2))
         (should (= (plist-get mall :pending) 0))
         (should (= (plist-get mall :user-decisions) 2))
