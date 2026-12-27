@@ -139,6 +139,9 @@ see `lispm-agents-running-p'."
 
 (defun lispm-agents-eat-make (name program &rest args)
   "Run PROGRAM with ARGS in an Eat terminal named *NAME*; return its buffer."
+  (when (eq system-type 'windows-nt)
+    (user-error
+     "Eat terminals require POSIX PTYs and are unavailable on Windows; use ACP adapters (`lispm-agents-acp') or set `lispm-agents-terminal-make-function'"))
   (unless (require 'eat nil t)
     (user-error (lispm-tr "Agents run in Eat's terminals; install the package eat")))
   (apply #'eat-make name program nil args))

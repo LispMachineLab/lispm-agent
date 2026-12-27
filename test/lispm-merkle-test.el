@@ -266,7 +266,8 @@
         (should (file-exists-p (expand-file-name "src.txt" fork-dir)))
         (should-not (file-exists-p (expand-file-name ".env" fork-dir)))
         (should-not (file-exists-p (expand-file-name "debug.log" fork-dir)))
-        (should (= (logand (file-modes fork-dir) #o777) #o700))
+        (unless (eq system-type 'windows-nt)
+          (should (= (logand (file-modes fork-dir) #o777) #o700)))
         ;; A regular file named `.git' inside the fork is excluded from snapshots.
         (lispm-merkle-test--write (expand-file-name ".git" fork-dir) "gitdir: /evil\n")
         (should-not (member ".git" (car (lispm-merkle--collect-files fork-dir))))
