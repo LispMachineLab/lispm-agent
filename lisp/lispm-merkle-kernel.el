@@ -111,8 +111,14 @@ Calls CALLBACK with `(STATUS VALUE)' when complete.  Return request id or nil."
 
 (defun lispm-merkle-kernel-call (job payload &optional directory timeout)
   "Synchronously execute Merkle JOB with PAYLOAD on `lispm-kernel'.
-Return `(STATUS . VALUE)', or nil if no live kernel is available."
+Return `(STATUS . VALUE)', or nil if no live kernel is available.
+Signals immediately if called while the resolved runtime is actively
+dispatching a callback (prevents 30s dispatcher self-stall)."
   (when-let* ((rt (lispm-merkle-kernel-runtime directory)))
+    (when (and (fboundp 'lispm-kernel-runtime-dispatching)
+               (lispm-kernel-runtime-dispatching rt))
+      (error "Synchronous lispm-merkle-kernel-call (%S) forbidden inside active kernel callback; use async API"
+             job))
     (let* ((limit (or timeout lispm-merkle-kernel-timeout))
            (deadline (+ (float-time) limit))
            done status value)

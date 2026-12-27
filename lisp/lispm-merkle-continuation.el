@@ -194,58 +194,69 @@ Signals on backend failure or timeout rather than conflating error with absence.
 
 (defun lispm-merkle-continuation--validate-commit-result (res)
   "Validate native `merkle-commit' RES, rejecting skipped or malformed stats.
-Requires nested `:stats' (`(:files 1 :skipped 0 ...)') fail-closed."
+Requires nested `:stats' with integer `:files 1' and `:skipped 0' fail-closed."
   (let* ((commit (or (plist-get res :commit) (plist-get res :commit-oid)))
          (stats (plist-get res :stats))
          (skipped (and (consp stats) (plist-get stats :skipped)))
          (files (and (consp stats) (plist-get stats :files))))
     (unless (stringp commit)
       (error "Kernel Merkle continuation commit failed: %S" res))
-    (unless (and (consp stats) (numberp files) (numberp skipped))
+    (unless (and (consp stats) (integerp files) (integerp skipped))
       (error "Kernel Merkle continuation commit missing valid :stats: %S" res))
-    (when (> skipped 0)
-      (error "Kernel Merkle continuation commit skipped %d file(s): %S" skipped res))
-    (unless (= files 1)
-      (error "Kernel Merkle continuation commit captured %d file(s), expected 1: %S" files res))
+    (unless (and (= files 1) (= skipped 0))
+      (error "Kernel Merkle continuation commit invalid stats (files=%S skipped=%S): %S"
+             files skipped res))
     commit))
 
 (defun lispm-merkle-continuation--kernel-store (store ref text)
-  "Store TEXT as a 1-file commit pinned at REF in native kernel Merkle STORE."
+  "Store TEXT as a 1-file commit pinned at REF in native kernel Merkle STORE.
+Uses `:require-zero-skips t' so skipped files never overwrite an existing REF."
   (let ((tmp-dir (make-temp-file "lispm-cont-kernel-" t)))
     (unwind-protect
         (let ((data-file (expand-file-name lispm-merkle-continuation--filename tmp-dir)))
           (with-temp-file data-file
             (set-buffer-file-coding-system 'utf-8-unix)
             (insert text))
-          (let ((res (lispm-merkle-kernel-commit store tmp-dir nil ref "continuation snapshot")))
-            (lispm-merkle-continuation--validate-commit-result res)))
+          (let ((res (lispm-merkle-kernel-call
+                      'merkle-commit
+                      (list :store (expand-file-name store)
+                            :root (expand-file-name tmp-dir)
+                            :ref ref
+                            :message "continuation snapshot"
+                            :require-zero-skips t)
+                      tmp-dir)))
+            (unless (eq (car res) 'success)
+              (error "Kernel Merkle continuation commit failed: %S" (cdr res)))
+            (lispm-merkle-continuation--validate-commit-result (cdr res))))
       (ignore-errors (delete-directory tmp-dir t)))))
 
 (defun lispm-merkle-continuation--kernel-load (store ref)
   "Load continuation payload text from REF in native kernel Merkle STORE.
-Materializes directly by commit OID (O(1), no `merkle-graph' traversal)."
-  (let ((commit (ignore-errors (lispm-merkle-kernel-resolve-ref store ref))))
+Returns nil only on confirmed absence; signals on ref-read or materialize error."
+  (let ((commit (lispm-merkle-kernel-resolve-ref store ref)))
     (when (stringp commit)
       (let ((tmp-dir (make-temp-file "lispm-cont-restore-" t)))
         (unwind-protect
-            (let ((res (ignore-errors
-                         (lispm-merkle-kernel-call
-                          'merkle-materialize
-                          (list :store (expand-file-name store)
-                                :commit commit
-                                :target-dir (expand-file-name tmp-dir))))))
-              (when (eq (car res) 'success)
-                (let ((data-file (expand-file-name lispm-merkle-continuation--filename tmp-dir)))
-                  (when (file-readable-p data-file)
-                    (with-temp-buffer
-                      (insert-file-contents data-file)
-                      (buffer-string))))))
+            (let ((res (lispm-merkle-kernel-call
+                        'merkle-materialize
+                        (list :store (expand-file-name store)
+                              :commit commit
+                              :target-dir (expand-file-name tmp-dir)))))
+              (unless (eq (car res) 'success)
+                (error "Kernel Merkle continuation load %s failed: %S" ref (cdr res)))
+              (let ((data-file (expand-file-name lispm-merkle-continuation--filename tmp-dir)))
+                (unless (file-readable-p data-file)
+                  (error "Kernel Merkle continuation %s missing payload file %s"
+                         ref lispm-merkle-continuation--filename))
+                (with-temp-buffer
+                  (insert-file-contents data-file)
+                  (buffer-string))))
           (ignore-errors (delete-directory tmp-dir t)))))))
 
 (defun lispm-merkle-continuation-load-async (root session-id cont-id callback)
   "Asynchronously load persisted continuation for SESSION-ID and CONT-ID.
 Safe inside `lispm-kernel' callbacks (no dispatcher re-entry or graph scan).
-Calls CALLBACK once with `(STATUS VALUE)' where VALUE is decoded plist or nil."
+Calls CALLBACK once with `(STATUS VALUE)'; `(success nil)' means absent."
   (let ((sync-status nil)
         (sync-val nil)
         (dispatched nil)
@@ -256,7 +267,7 @@ Calls CALLBACK once with `(STATUS VALUE)' where VALUE is decoded plist or nil."
           (if (not (and store (file-directory-p store)))
               (setq sync-status 'success sync-val nil)
             (if (lispm-merkle-kernel-use-p store)
-                (let ((commit (ignore-errors (lispm-merkle-kernel-resolve-ref store ref))))
+                (let ((commit (lispm-merkle-kernel-resolve-ref store ref)))
                   (if (not (stringp commit))
                       (setq sync-status 'success sync-val nil)
                     (let ((tmp-dir (make-temp-file "lispm-cont-restore-" t))
@@ -277,13 +288,15 @@ Calls CALLBACK once with `(STATUS VALUE)' where VALUE is decoded plist or nil."
                                                    (let ((data-file (expand-file-name
                                                                      lispm-merkle-continuation--filename
                                                                      tmp-dir)))
+                                                     (unless (file-readable-p data-file)
+                                                       (error "Missing continuation payload file %s"
+                                                              lispm-merkle-continuation--filename))
                                                      (setq cb-st 'success
                                                            cb-val
-                                                           (when (file-readable-p data-file)
-                                                             (lispm-merkle-continuation--decode
-                                                              (with-temp-buffer
-                                                                (insert-file-contents data-file)
-                                                                (buffer-string))))))
+                                                           (lispm-merkle-continuation--decode
+                                                            (with-temp-buffer
+                                                              (insert-file-contents data-file)
+                                                              (buffer-string)))))
                                                  (error
                                                   (setq cb-st 'failed
                                                         cb-val (error-message-string rerr))))
@@ -365,7 +378,8 @@ Calls CALLBACK exactly once with `(STATUS VALUE)'."
                                (list :store (expand-file-name store)
                                      :root (expand-file-name tmp-dir)
                                      :ref ref
-                                     :message "continuation snapshot")
+                                     :message "continuation snapshot"
+                                     :require-zero-skips t)
                                (lambda (status val)
                                  (ignore-errors (delete-directory tmp-dir t))
                                  (let ((cb-st 'failed) (cb-val nil))

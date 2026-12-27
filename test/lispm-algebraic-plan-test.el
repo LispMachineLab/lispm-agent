@@ -368,6 +368,18 @@
                       ((symbol-function 'lispm-merkle-kernel-call)
                        (lambda (job payload &rest _args)
                          (pcase job
+                           ('merkle-commit
+                            (should (plist-get payload :require-zero-skips))
+                            (setq stored-ref (plist-get payload :ref)
+                                  saved-text (with-temp-buffer
+                                               (insert-file-contents
+                                                (expand-file-name "continuation.eld"
+                                                                  (plist-get payload :root)))
+                                               (buffer-string)))
+                            (cons 'success
+                                  (list :commit "0123456789abcdef0123456789abcdef01234567"
+                                        :tree "fedcba9876543210fedcba9876543210fedcba98"
+                                        :stats (list :files 1 :cached 0 :hashed 1 :skipped 0))))
                            ('merkle-materialize
                             (with-temp-file (expand-file-name "continuation.eld"
                                                               (plist-get payload :target-dir))
@@ -467,17 +479,21 @@
             (should-error (lispm-merkle-continuation-store ws "sess-1" "big" (make-string 200 ?a))))
           (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
                     ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
-                    ((symbol-function 'lispm-merkle-kernel-commit)
-                     (lambda (&rest _args)
-                       (list :commit "deadbeef" :tree "cafebabe"
-                             :stats (list :files 0 :cached 0 :hashed 0 :skipped 1)))))
+                    ((symbol-function 'lispm-merkle-kernel-call)
+                     (lambda (job _payload &rest _args)
+                       (should (eq job 'merkle-commit))
+                       (cons 'success
+                             (list :commit "deadbeef" :tree "cafebabe"
+                                   :stats (list :files 0 :cached 0 :hashed 0 :skipped 1))))))
             (should-error (lispm-merkle-continuation-store ws "sess-n" "empty" '(:a 1))))
-          ;; Missing :stats rejected fail-closed (A1)
+          ;; Missing or negative :stats rejected fail-closed (A1)
           (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
                     ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
-                    ((symbol-function 'lispm-merkle-kernel-commit)
-                     (lambda (&rest _args) (list :commit "deadbeef" :tree "cafebabe"))))
-            (should-error (lispm-merkle-continuation-store ws "sess-n" "nostats" '(:a 1))))
+                    ((symbol-function 'lispm-merkle-kernel-call)
+                     (lambda (_job _payload &rest _args)
+                       (cons 'success (list :commit "deadbeef" :tree "cafebabe"
+                                            :stats (list :files 1 :skipped -1))))))
+            (should-error (lispm-merkle-continuation-store ws "sess-n" "negstats" '(:a 1))))
           ;; A3: Synchronous native call inside active kernel dispatch fails immediately
           (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
                     ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
