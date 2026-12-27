@@ -348,7 +348,8 @@
                                              (expand-file-name "continuation.eld" dir))
                                             (buffer-string)))
                          (list :commit "0123456789abcdef0123456789abcdef01234567"
-                               :tree "fedcba9876543210fedcba9876543210fedcba98")))
+                               :tree "fedcba9876543210fedcba9876543210fedcba98"
+                               :stats (list :files 1 :cached 0 :hashed 1 :skipped 0))))
                       ((symbol-function 'lispm-merkle-kernel-resolve-ref)
                        (lambda (_store ref)
                          (when (equal ref stored-ref)
@@ -471,6 +472,23 @@
                        (list :commit "deadbeef" :tree "cafebabe"
                              :stats (list :files 0 :cached 0 :hashed 0 :skipped 1)))))
             (should-error (lispm-merkle-continuation-store ws "sess-n" "empty" '(:a 1))))
+          ;; Missing :stats rejected fail-closed (A1)
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
+                    ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
+                    ((symbol-function 'lispm-merkle-kernel-commit)
+                     (lambda (&rest _args) (list :commit "deadbeef" :tree "cafebabe"))))
+            (should-error (lispm-merkle-continuation-store ws "sess-n" "nostats" '(:a 1))))
+          ;; A3: Synchronous native call inside active kernel dispatch fails immediately
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
+                    ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
+                    ((symbol-function 'lispm-merkle-kernel-runtime) (lambda (_) 'fake-rt))
+                    ((symbol-function 'lispm-kernel-runtime-dispatching) (lambda (_) t)))
+            (should-error (lispm-merkle-continuation-store ws "sess-n" "reenter" '(:a 1))))
+          ;; A9: Git load timeout signals error rather than returning nil absence
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) nil))
+                    ((symbol-function 'lispm-merkle-continuation--git)
+                     (lambda (&rest _args) (cons 124 "git show-ref timed out"))))
+            (should-error (lispm-merkle-continuation-load ws "sess-1" "cont-1")))
           ;; 9. H1/A6/A7: Async store & load avoid dispatcher stall; throwing callback runs only ONCE
           (let ((async-res nil)
                 (cb-calls 0))
