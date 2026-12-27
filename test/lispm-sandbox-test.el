@@ -351,6 +351,53 @@ No level lets commands write where Emacs and LispM keep their files."
       (should (equal (lispm-sandbox-settings) (lispm-sandbox-settings lispm-sandbox-level)))
       (should-error (lispm-sandbox-settings 'extreme) :type 'lispm-sandbox-error))))
 
+(ert-deftest lispm-test-shell-short-option-classification ()
+  "Short-option inspection handles ordinary sort/man flags without signaling."
+  (should-not (lispm-shell--short-option-has-p '("-n") '(?o)))
+  (should (lispm-shell--short-option-has-p '("-ro") '(?o)))
+  (should-not (lispm-shell--short-option-has-p '("--" "-o") '(?o)))
+  (should (lispm-shell-read-only-p "sort -n file.txt"))
+  (should (lispm-shell-read-only-p "sort -rn file.txt"))
+  (should (lispm-shell-read-only-p "sort -- -ro"))
+  (should-not (lispm-shell-read-only-p "sort -ro out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -o out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort --output=out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort --compress-program=sh file.txt")))
+
+(ert-deftest lispm-test-sandbox-linux-home-srt-seccomp ()
+  "On Linux, `high' sandbox exposes only `srt' `vendor/seccomp' when hidden by `~'."
+  (lispm-test-env
+    (let* ((fake-home (make-temp-file "lispm-srt-home-" t))
+           (lispm-directory (expand-file-name ".lispm/" fake-home))
+           (seccomp-dir (lispm-sandbox--package-file "vendor/seccomp"))
+           (adjacent-secret (expand-file-name "private-secret.txt" fake-home))
+           (lispm-sandbox-srt-program nil))
+      (unwind-protect
+          (progn
+            (make-directory (expand-file-name "x64" seccomp-dir) t)
+            (with-temp-file adjacent-secret (insert "top-secret"))
+            (let ((system-type 'gnu/linux)
+                  (process-environment (cons (concat "HOME=" fake-home) process-environment)))
+              (let-alist (json-parse-string
+                          (json-serialize (lispm-sandbox-settings 'high))
+                          :object-type 'alist :array-type 'list)
+                (should (member (directory-file-name (file-truename seccomp-dir))
+                                .filesystem.allowRead))
+                ;; Adjacent private files and fake-home itself must NOT be exposed.
+                (should-not (member fake-home .filesystem.allowRead))
+                (should-not (member (directory-file-name (file-truename fake-home))
+                                    .filesystem.allowRead))
+                (should-not (member adjacent-secret .filesystem.allowRead))))
+            ;; Non-Linux does not add vendor/seccomp.
+            (let ((system-type 'darwin)
+                  (process-environment (cons (concat "HOME=" fake-home) process-environment)))
+              (let-alist (json-parse-string
+                          (json-serialize (lispm-sandbox-settings 'high))
+                          :object-type 'alist :array-type 'list)
+                (should-not (member (directory-file-name (file-truename seccomp-dir))
+                                    .filesystem.allowRead)))))
+        (delete-directory fake-home t)))))
+
 (ert-deftest lispm-test-sandbox-server-places ()
   "The Emacs server's places are its socket directory and its authentication
 directory, as given and as they really are; a Unix socket rule that

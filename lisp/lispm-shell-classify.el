@@ -392,7 +392,7 @@ paths are unwrapped.  Any doubt answers nil."
                  (eq (aref arg 0) ?-)
                  (not (eq (aref arg 1) ?-)))
         (dolist (ch chars)
-          (when (seq-position arg ch 1)
+          (when (cl-position ch arg :start 1)
             (throw 'found t)))))
     nil))
 

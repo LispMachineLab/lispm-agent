@@ -362,6 +362,56 @@ They are a plist, as `lispm-sandbox-custom' describes; those of
           (lispm-sandbox--fail
            (format "the Unix socket rule %s would open the Emacs server's %s to commands" rule place)))))))
 
+(defun lispm-sandbox--path-under-p (path dir)
+  "Non-nil when PATH is DIR or inside DIR."
+  (let ((p (directory-file-name (expand-file-name path)))
+        (d (directory-file-name (expand-file-name dir))))
+    (or (string= p d)
+        (string-prefix-p (file-name-as-directory d) p))))
+
+(defun lispm-sandbox--srt-seccomp-dir ()
+  "Return the existing `vendor/seccomp' directory for the configured `srt', or nil."
+  (let* ((entry (cond
+                 (lispm-sandbox-srt-program
+                  (when-let* ((program (executable-find lispm-sandbox-srt-program)))
+                    (file-truename program)))
+                 (t
+                  (lispm-sandbox--package-file "vendor/seccomp"))))
+         (seccomp (cond
+                   ((not entry) nil)
+                   ((and (not lispm-sandbox-srt-program) (file-directory-p entry))
+                    entry)
+                   (t
+                    (when-let* ((root (locate-dominating-file
+                                       (file-name-directory entry) "vendor/seccomp")))
+                      (expand-file-name "vendor/seccomp" root))))))
+    (when (and seccomp (file-directory-p seccomp))
+      (directory-file-name (file-truename seccomp)))))
+
+(defun lispm-sandbox--srt-runtime-allow-read (deny-read)
+  "On Linux, return `srt' seccomp helper dirs hidden by DENY-READ.
+When `high' (or a custom rule) denies reading `$HOME' and `srt' is
+installed under `$HOME', bubblewrap would otherwise hide `srt''s own
+`vendor/seccomp/<arch>/apply-seccomp' helper during startup.  Only the
+`vendor/seccomp' directory itself is returned, never adjacent files."
+  (when (and (eq system-type 'gnu/linux) deny-read)
+    (when-let* ((seccomp (lispm-sandbox--srt-seccomp-dir)))
+      (let* ((candidates (delete-dups
+                          (list seccomp
+                                (directory-file-name (expand-file-name seccomp)))))
+             (hidden (seq-some
+                      (lambda (rule)
+                        (and (stringp rule)
+                             (not (string-match-p "[*?\\[]" rule))
+                             (let ((r (directory-file-name (expand-file-name rule)))
+                                   (rt (directory-file-name (file-truename (expand-file-name rule)))))
+                               (seq-some (lambda (c)
+                                           (or (lispm-sandbox--path-under-p c r)
+                                               (lispm-sandbox--path-under-p c rt)))
+                                         candidates))))
+                      deny-read)))
+        (when hidden candidates)))))
+
 (defun lispm-sandbox-settings (&optional level extra)
   "srt's settings for LEVEL, by default `lispm-sandbox-level', with the
 rules EXTRA, a plist, on top (see `lispm-sandbox-merge-rules').
@@ -369,15 +419,17 @@ A plist for `json-serialize', or nil for `none'.  Relative file
 names are relative to a sandboxed command's directory: its project."
   (when-let* ((rules (lispm-sandbox-merge-rules (lispm-sandbox-rules level) extra)))
     (lispm-sandbox--check rules)
-    (let ((array (lambda (&rest lists) (vconcat (seq-uniq (apply #'append lists))))))
+    (let* ((array (lambda (&rest lists) (vconcat (seq-uniq (apply #'append lists)))))
+           (deny-read (append (plist-get rules :deny-read)
+                              (lispm-sandbox--server-places))))
       `(:network (:allowedDomains ,(funcall array (plist-get rules :allowed-domains))
                   :deniedDomains ,(funcall array (plist-get rules :denied-domains))
                   ,@(and (plist-get rules :local-binding) '(:allowLocalBinding t))
                   ,@(and (plist-get rules :unix-sockets)
                          (list :allowUnixSockets (funcall array (plist-get rules :unix-sockets)))))
-        :filesystem (:denyRead ,(funcall array (plist-get rules :deny-read)
-                                         (lispm-sandbox--server-places))
-                     :allowRead ,(funcall array (plist-get rules :allow-read))
+        :filesystem (:denyRead ,(funcall array deny-read)
+                     :allowRead ,(funcall array (plist-get rules :allow-read)
+                                          (lispm-sandbox--srt-runtime-allow-read deny-read))
                      :allowWrite ,(funcall array (plist-get rules :allow-write)
                                            (list (lispm-sandbox--tmpdir)))
                      :denyWrite ,(funcall array (plist-get rules :deny-write)
