@@ -675,12 +675,12 @@ completes arguments, and governs outside-root write approval."
                         :model "m2" :features (streaming))
               (anth-default :url "http://example.invalid" :model "c1" :features (streaming))))
            (root (make-temp-file "lispm-effort-root-" t))
-           (a1 (lispm-agent--create :name "effort-a1" :role 'assistant :root root
+           (a1 (lispm-agent--create :name 'effort-a1 :role 'assistant :root root
                                     :backend 'oa-supported :model "m1" :effort "low"
                                     :standing t))
-           (a2 (lispm-agent--create :name "effort-a2" :role 'assistant :root root
+           (a2 (lispm-agent--create :name 'effort-a2 :role 'assistant :root root
                                     :backend 'oa-plain :model "m2"))
-           (a3 (lispm-agent--create :name "effort-a3" :role 'assistant :root root
+           (a3 (lispm-agent--create :name 'effort-a3 :role 'assistant :root root
                                     :backend 'anth-default :model "c1"))
            (messages nil))
       (unwind-protect
@@ -722,6 +722,14 @@ completes arguments, and governs outside-root write approval."
             (lispm-session-buffer a1 t)
             (should-not (lispm-agent-session-effort a1))
             (should (equal (lispm-agent-effort* a1) "low"))
+            ;; Adopting a different session ID clears session-effort; same ID preserves it.
+            (lispm-chat-command a1 "/effort max")
+            (let ((same-id (lispm-agent-id a1)))
+              (lispm--adopt-session-id a1 same-id)
+              (should (equal (lispm-agent-session-effort a1) "max"))
+              (lispm--adopt-session-id a1 "20261228-000000-other")
+              (should-not (lispm-agent-session-effort a1))
+              (should (equal (lispm-agent-effort* a1) "low")))
             ;; 6. Chat completion offers `lispm-efforts' keys.
             (with-temp-buffer
               (setq-local lispm-chat-input-start (point-min))

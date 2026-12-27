@@ -237,7 +237,7 @@ Each is called with the character's name and `defined' or `removed'.")
   ;; Identity (inherits name id role root character waiting-on from `lispm-principal').
   standing                   ; non-nil for agents declared with `lispm-defagent'
   ;; Capabilities, copied from its role (inherits tools policy ceiling from `lispm-principal').
-  description instructions backend model effort session-effort
+  description instructions backend model effort
   ;; Runtime state (inherits allowed loaded-tools from `lispm-principal').
   (state 'idle)              ; idle, requesting, acting, waiting
   status                     ; short description of the current activity
@@ -271,7 +271,8 @@ Each is called with the character's name and `defined' or `removed'.")
   system                     ; non-nil for an agent of the whole system, in no project
   parent                     ; session id of the agent that started it, for a helper or an agent started for another
   workspace                  ; `lispm-workspace' attached to this agent, or nil
-  workspace-policy)          ; declarative workspace policy (`shared', `isolated', etc.)
+  workspace-policy           ; declarative workspace policy (`shared', `isolated', etc.)
+  session-effort)            ; session-scoped effort override set via `/effort', or nil
 
 (defvar lispm--agents nil
   "Alist of (NAME . AGENT) of the live agents, oldest first.")

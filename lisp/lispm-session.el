@@ -253,6 +253,13 @@ does not call this.  No desktop or background reader is needed."
     (lispm-workspace-attach agent ws)
     (setf (lispm-agent-root agent) (lispm-workspace-effective-root ws))))
 
+(defun lispm--adopt-session-id (agent id)
+  "Assign session ID to AGENT, clearing session-scoped effort when ID changes."
+  (when id
+    (unless (equal (lispm-agent-id agent) id)
+      (setf (lispm-agent-session-effort agent) nil))
+    (setf (lispm-agent-id agent) id)))
+
 (defun lispm--session-agent ()
   "The agent of the session in the current buffer, resumed if need be.
 A live agent with the session's id is it; a standing agent named in
@@ -268,7 +275,7 @@ the session's agent is started again from its role."
        ((and standing (lispm-agent-standing standing)
              (not (lispm-agent-character standing))
              (not (buffer-live-p (lispm-agent-buffer standing))))
-        (when id (setf (lispm-agent-id standing) id))
+        (lispm--adopt-session-id standing id)
         (lispm--restore-session-workspace standing keywords)
         standing)
        ;; A character's conversation goes on in the agent it has there.
@@ -282,7 +289,7 @@ the session's agent is started again from its role."
                                                 :character (lispm-character-name character))))
                 (lispm--restore-session-workspace resumed keywords)
                 resumed)
-            (when id (setf (lispm-agent-id agent) id))
+            (lispm--adopt-session-id agent id)
             (lispm--restore-session-workspace agent keywords)
             agent)))
        ((lispm-get-role (intern (or (cdr (assoc "role" keywords)) "")) t)
@@ -655,16 +662,14 @@ is none, a fresh session starts."
                        (lispm--latest-session-file agent))))
         ;; A standing agent goes on with its session: its id is the session's.
         (when-let* ((kw (and file (lispm--file-keywords file))))
-          (when-let* ((id (cdr (assoc "id" kw))))
-            (setf (lispm-agent-id agent) id))
+          (lispm--adopt-session-id agent (cdr (assoc "id" kw)))
           (lispm--restore-session-workspace agent kw))
         (unless file
           (when new
             ;; What waits for the agent waits for it in the new session.
             (lispm-inbox-forget agent)
             (lispm-workspace-detach agent)
-            (setf (lispm-agent-session-effort agent) nil)
-            (setf (lispm-agent-id agent) (lispm-new-id)))
+            (lispm--adopt-session-id agent (lispm-new-id)))
           (setq file (lispm-session-create-file agent)))
         (prog1 (lispm-session-visit agent file)
           (when (lispm-journal-workspace-needed-p agent)
