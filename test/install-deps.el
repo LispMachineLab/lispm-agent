@@ -25,6 +25,8 @@
 (package-initialize)
 (let ((missing (seq-remove (lambda (dep)
                              (or (eq (car dep) 'emacs)
+                                 ;; `eat' requires POSIX PTYs and is unavailable on Windows.
+                                 (and (eq system-type 'windows-nt) (eq (car dep) 'eat))
                                  (package-installed-p (car dep) (cadr dep))
                                  ;; LispM's own, as lispm-kit and
                                  ;; lispm-ui, are in no archive: a
