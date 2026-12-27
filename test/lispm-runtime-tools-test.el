@@ -100,5 +100,34 @@
         (should (<= (length (car result)) 500))
         (should (eq (alist-get 'libraries_truncated (lispm-json-decode (car result))) t))))))
 
+(ert-deftest lispm-runtime-tools-test-exec-worker-readiness ()
+  "runtime_status reports exec_worker readiness and recovery guidance without loading."
+  (lispm-test-env
+    (let ((agent (lispm-defagent tester :root project)))
+      ;; Unavailable kernel reports ready=false with actionable recovery hint.
+      (cl-letf (((symbol-function 'lispm-elisp-worker-status)
+                 (lambda ()
+                   '((ready . :false)
+                     (reason . "no live kernel runtime")
+                     (active_workers . 0)
+                     (recovery . "Enable LispM Kernel with :exec and retry run_elisp.")))))
+        (let* ((res (lispm-test--call agent "runtime_status" '((libraries . ["lispm-elisp"]))))
+               (data (lispm-json-decode (car res)))
+               (ew (alist-get 'exec_worker data)))
+          (should-not (cdr res))
+          (should-not (eq (alist-get 'ready ew) t))
+          (should (equal (alist-get 'reason ew) "no live kernel runtime"))
+          (should (string-search "run_elisp" (alist-get 'recovery ew)))))
+      ;; Ready kernel reports ready=t and null recovery.
+      (cl-letf (((symbol-function 'lispm-elisp-worker-status)
+                 (lambda ()
+                   '((ready . t) (reason . :null) (active_workers . 1) (recovery . :null)))))
+        (let* ((res (lispm-test--call agent "runtime_status" '((libraries . ["lispm-elisp"]))))
+               (data (lispm-json-decode (car res)))
+               (ew (alist-get 'exec_worker data)))
+          (should-not (cdr res))
+          (should (eq (alist-get 'ready ew) t))
+          (should (= (alist-get 'active_workers ew) 1)))))))
+
 (provide 'lispm-runtime-tools-test)
 ;;; lispm-runtime-tools-test.el ends here

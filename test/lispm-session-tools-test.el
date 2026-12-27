@@ -296,5 +296,88 @@
         (should (= (length (alist-get 'sessions result)) 1))
         (should (= (alist-get 'errors_total result) 0))))))
 
+(ert-deftest lispm-test-inspect-structured-assignment-metrics ()
+  "Structured metrics merge overlapping pending intervals, ignore escaped copies,
+distinguish allowance reuses and supervisor denials, and leak no payloads."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent metrics-agent :root project))
+           (buf (lispm-session-buffer agent)))
+      (with-current-buffer buf
+        (erase-buffer)
+        (insert "#+title: Metrics fixture\n\n"
+                "* User\nSECRET_PROMPT_PAYLOAD\n\n"
+                "* Assistant\n"
+                "** DONE run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_1\n:TOOL: run_shell\n:END:\n"
+                "#+begin_src json\n{\"command\":\"SECRET_TOOL_INPUT\"}\n#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:00Z\",\"event\":\"requested\",\"call_id\":\"tc_1\",\"tool\":\"run_shell\"}\n"
+                "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:05Z\",\"event\":\"approve\",\"call_id\":\"tc_1\",\"tool\":\"run_shell\",\"source\":\"user\",\"scope\":\"once\"}\n"
+                "#+end_src\n"
+                "*** Result\n#+begin_src text\n"
+                "SECRET_TOOL_OUTPUT\n"
+                ",*** Approval\n"
+                ",#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:00Z\",\"event\":\"requested\",\"call_id\":\"tc_fake\"}\n"
+                "{\"time\":\"2026-12-27T10:00:10Z\",\"event\":\"approve\",\"call_id\":\"tc_fake\",\"source\":\"user\"}\n"
+                ",#+end_src\n"
+                "#+end_src\n"
+                "** DONE run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_2\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:02Z\",\"event\":\"requested\",\"call_id\":\"tc_2\",\"tool\":\"run_shell\"}\n"
+                "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:07Z\",\"event\":\"approve\",\"call_id\":\"tc_2\",\"tool\":\"run_shell\",\"source\":\"user\",\"scope\":\"once\"}\n"
+                "#+end_src\n"
+                "** DONE run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_3\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:08Z\",\"event\":\"allow\",\"call_id\":\"tc_3\",\"tool\":\"run_shell\",\"source\":\"allowance\"}\n"
+                "#+end_src\n"
+                "** DENIED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_4\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:09Z\",\"event\":\"deny\",\"call_id\":\"tc_4\",\"tool\":\"run_shell\",\"source\":\"supervisor\"}\n"
+                "#+end_src\n"
+                "\n* User\nSecond assignment\n\n"
+                "* Assistant\n"
+                "** FAILED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_5\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:01:00Z\",\"event\":\"requested\",\"call_id\":\"tc_5\",\"tool\":\"run_shell\"}\n"
+                "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:01:03Z\",\"event\":\"allow\",\"call_id\":\"tc_5\",\"tool\":\"run_shell\",\"source\":\"user\"}\n"
+                "#+end_src\n"))
+      (let ((m1 (lispm-inspect-session-metrics agent 1))
+            (mall (lispm-inspect-session-metrics agent))
+            (txt (lispm-inspect-text agent 'compact 1)))
+        ;; Assignment 1: 4 real calls, 2 human decisions (allowance reuse + supervisor deny excluded), 7s merged pending.
+        (should (= (plist-get m1 :assignments) 2))
+        (should (= (plist-get m1 :calls) 4))
+        (should (= (plist-get m1 :completed) 3))
+        (should (= (plist-get m1 :denied) 1))
+        (should (= (plist-get m1 :user-decisions) 2))
+        (should (= (plist-get m1 :user-approvals) 2))
+        (should (= (plist-get m1 :allowance-reuses) 1))
+        (should (= (plist-get m1 :supervisor-denials) 1))
+        (should (= (round (plist-get m1 :pending-seconds)) 7))
+        (should (eq (plist-get m1 :usage) 'unknown))
+        ;; Whole session includes assignment 2 (+1 call, +1 user allowance, +3s pending = 10s).
+        (should (= (plist-get mall :calls) 5))
+        (should (= (plist-get mall :failed) 1))
+        (should (= (plist-get mall :user-decisions) 3))
+        (should (= (plist-get mall :user-allowances) 1))
+        (should (= (round (plist-get mall :pending-seconds)) 10))
+        ;; Inspector text exposes metrics and leaks zero prompt/tool payloads.
+        (should (string-search "# Metrics" txt))
+        (should (string-search "pending 7.0s" txt))
+        (should-not (string-search "SECRET_PROMPT_PAYLOAD" txt))
+        (should-not (string-search "SECRET_TOOL_INPUT" txt))
+        (should-not (string-search "SECRET_TOOL_OUTPUT" txt))))))
+
 (provide 'lispm-session-tools-test)
 ;;; lispm-session-tools-test.el ends here

@@ -586,7 +586,7 @@ See `lispm-transcript-parts'."
          ((assoc "TOOL_ID" props)
           (let* ((json (lispm-transcript--block bbeg own-end))
                  (input (and json (condition-case nil (lispm-json-decode json) (json-error nil))))
-                 result preview reasons stopped)
+                 result preview reasons stopped approvals)
             (pcase-dolist (`(,kbeg ,kbody ,kend) kids)
               (let* ((kid (lispm-transcript--heading kbeg))
                      (title (plist-get kid :title)))
@@ -598,6 +598,12 @@ See `lispm-transcript-parts'."
                       ((and (equal title "Preview") (not preview) (not reasons))
                        (setq preview (lispm-transcript--block kbody kend)
                              reasons (lispm-transcript--reasons kbody kend)))
+                      ((equal title "Approval")
+                       (when-let* ((raw (lispm-transcript--block kbody kend))
+                                   (ev (condition-case nil (lispm-json-decode raw)
+                                         (json-error nil)))
+                                   ((consp ev)))
+                         (push ev approvals)))
                       ((and (equal title "Stopped") (not stopped))
                        (setq stopped (lispm-transcript--text kbody kend))))))
             (push (append (list :kind 'tool
@@ -609,6 +615,7 @@ See `lispm-transcript-parts'."
                                 :properties props
                                 :preview preview
                                 :reasons reasons
+                                :approvals (nreverse approvals)
                                 :stopped (and (assoc "CONDITION" props) stopped))
                           result)
                   parts)))

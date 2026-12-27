@@ -30,19 +30,32 @@
       (loaded_file . ,(or (car loaded) :null))
       (available_file . ,(or located :null)))))
 
+(declare-function lispm-elisp-worker-status "lispm-elisp" ())
+
+(defun lispm-runtime-tools--exec-worker ()
+  "Report `run_elisp' worker readiness without loading `lispm-elisp' or kernel."
+  (if (fboundp 'lispm-elisp-worker-status)
+      (lispm-elisp-worker-status)
+    '((ready . :false)
+      (reason . "lispm-elisp not loaded")
+      (active_workers . 0)
+      (recovery . "Load lispm-elisp and enable LispM Kernel with :exec before calling run_elisp."))))
+
 (lispm-deftool runtime_status
     ((libraries array "Library names to inspect, at most 20; defaults to LispM components."
                 :items ((type . "string")) :optional t))
-  "Inspect the running Emacs version, executable, PID, init file and LispM
-library paths. Reports which libraries are loaded and which are available
-on load-path, without loading them. Use this for runtime installation,
-source provenance and missing capability diagnostics. A loaded file can
-differ from the file found on load-path after an update. Use describe_symbol
-for function availability or variable values, inspect_agent for LispM
-permissions, approval policy, pending calls and agent state."
+  "Inspect the running Emacs version, executable, PID, init file, exec_worker
+readiness (for isolated run_elisp batch workers) and LispM library paths.
+Reports which libraries are loaded and which are available on load-path,
+without loading them. Use this for runtime installation, source provenance,
+exec_worker availability before dispatching run_elisp, and missing capability
+diagnostics. A loaded file can differ from the file found on load-path after
+an update. Use describe_symbol for function availability or variable values,
+inspect_agent for LispM permissions, approval policy, pending calls and agent
+state."
   :permission read
   :deferred t
-  :keywords '("runtime" "Emacs version" "loaded libraries" "installation" "capabilities")
+  :keywords '("runtime" "Emacs version" "loaded libraries" "installation" "capabilities" "exec_worker" "run_elisp")
   (let ((names (if libraries (append libraries nil) lispm-runtime-tools--libraries)))
     (unless (and (<= (length names) 20)
                  (seq-every-p (lambda (name)
@@ -58,6 +71,7 @@ permissions, approval policy, pending calls and agent state."
                    (executable . ,(expand-file-name invocation-name invocation-directory))
                    (init_file . ,(or user-init-file :null))
                    (registered_tools . ,(lispm-tools-count))
+                   (exec_worker . ,(lispm-runtime-tools--exec-worker))
                    (libraries_truncated . :false)
                    (libraries . ,(vconcat records))))
            (result (lispm-json-encode data)))
@@ -65,6 +79,9 @@ permissions, approval policy, pending calls and agent state."
         (setq records (butlast records))
         (setf (alist-get 'libraries data) (vconcat records)
               (alist-get 'libraries_truncated data) t)
+        (setq result (lispm-json-encode data)))
+      (when (> (length result) lispm-tool-output-limit)
+        (setf (alist-get 'recovery (alist-get 'exec_worker data)) :null)
         (setq result (lispm-json-encode data)))
       (when (> (length result) lispm-tool-output-limit)
         (error "Tool output limit is too small for runtime status"))
