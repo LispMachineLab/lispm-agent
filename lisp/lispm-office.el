@@ -112,15 +112,20 @@
   (if (and (boundp 'lispm-office-enabled) lispm-office-enabled)
       (progn
         (add-hook 'lispm-agents-open-project-functions #'lispm-office-open-project)
-        (add-hook 'lispm-chat-mode-hook #'lispm-office--maybe-attach-header))
+        (add-hook 'lispm-chat-mode-hook #'lispm-office--maybe-attach-header)
+        (add-hook 'lispm-session-mode-hook #'lispm-office--maybe-attach-header))
     (remove-hook 'lispm-agents-open-project-functions #'lispm-office-open-project)
     (remove-hook 'lispm-chat-mode-hook #'lispm-office--maybe-attach-header)
+    (remove-hook 'lispm-session-mode-hook #'lispm-office--maybe-attach-header)
     (dolist (buf (buffer-list))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (when (and (derived-mode-p 'lispm-chat-mode)
-                     (equal header-line-format '(:eval (lispm-office--header-line))))
-            (kill-local-variable 'header-line-format)))))))
+          (when (equal header-line-format '(:eval (lispm-office--header-line)))
+            (cond
+             ((derived-mode-p 'lispm-chat-mode)
+              (kill-local-variable 'header-line-format))
+             ((bound-and-true-p lispm-session-mode)
+              (setq-local header-line-format lispm-session-default-header-line)))))))))
 
 (defgroup lispm-office nil
   "Spatial Office view for live LispM agents."
@@ -176,10 +181,31 @@
   "<header-line> <mouse-2>" #'lispm-office--click-header-tab
   "<header-line> <down-mouse-1>" #'ignore)
 
+(defun lispm-office--buffer-agent (&optional buffer)
+  "Return the LispM agent associated with BUFFER (default: current buffer)."
+  (let ((buf (or buffer (current-buffer))))
+    (when (buffer-live-p buf)
+      (or (buffer-local-value 'lispm-chat-agent buf)
+          (buffer-local-value 'lispm-session-agent buf)))))
+
+(defun lispm-office--transcript-agent ()
+  "Return the LispM agent whose Org transcript can be opened from this buffer."
+  (or (lispm-office--buffer-agent (current-buffer))
+      (when (derived-mode-p 'lispm-office-mode)
+        (let* ((records (lispm-office-scope-records lispm-office-scope))
+               (selected-buf (and lispm-office--selected
+                                  (lispm-office-scope-conversation-buffer
+                                   lispm-office--selected records))))
+          (or (lispm-office--buffer-agent selected-buf)
+              (lispm-office--buffer-agent lispm-office--origin-buffer))))))
+
 (defun lispm-office--switch-to-office ()
-  "Switch from the current conversation buffer to its project Office view."
+  "Switch from the current conversation or transcript to its project Office view."
   (interactive)
-  (let* ((origin (current-buffer))
+  (let* ((agent (lispm-office--buffer-agent (current-buffer)))
+         (chat (and agent (let ((v (lispm-agent-view agent)))
+                            (and (buffer-live-p v) v))))
+         (origin (or chat (current-buffer)))
          (scope (lispm-office-scope-buffer-directory origin))
          (office (lispm-office scope)))
     (when (buffer-live-p office)
@@ -187,24 +213,42 @@
         (setq lispm-office--origin-buffer origin)))
     office))
 
-(defun lispm-office--switch-to-conversation ()
-  "Switch from the current Office buffer back to a live conversation."
+(defun lispm-office--switch-to-transcript ()
+  "Switch in-place to the Org transcript of the active LispM agent."
   (interactive)
-  (let* ((records (lispm-office-scope-records lispm-office-scope))
-         (selected-buf (and lispm-office--selected
-                            (lispm-office-scope-conversation-buffer
-                             lispm-office--selected records)))
-         (target (or (and (buffer-live-p selected-buf) selected-buf)
-                     (and (buffer-live-p lispm-office--origin-buffer)
-                          lispm-office--origin-buffer)
-                     (seq-some (lambda (rec)
-                                 (let ((buf (lispm-office-scope-conversation-buffer
-                                             (plist-get rec :key) records)))
-                                   (and (buffer-live-p buf) buf)))
-                               records))))
-    (if (buffer-live-p target)
-        (lispm-agents-show target)
-      (message "%s" (lispm-tr "No active conversation in this Office scope")))))
+  (let ((agent (lispm-office--transcript-agent)))
+    (if (not agent)
+        (message "%s" (lispm-tr "No Org transcript for this session"))
+      (let ((buf (lispm-session-buffer agent)))
+        (with-current-buffer buf
+          (when buffer-file-name
+            (rename-buffer (file-name-nondirectory buffer-file-name) t))
+          (when (fboundp 'lispm-session-refresh-display)
+            (lispm-session-refresh-display)))
+        (switch-to-buffer buf)
+        buf))))
+
+(defun lispm-office--switch-to-conversation ()
+  "Switch from the current Transcript or Office buffer back to a live conversation."
+  (interactive)
+  (if (and (bound-and-true-p lispm-session-mode)
+           (bound-and-true-p lispm-session-agent))
+      (switch-to-buffer (lispm-chat lispm-session-agent))
+    (let* ((records (lispm-office-scope-records lispm-office-scope))
+           (selected-buf (and lispm-office--selected
+                              (lispm-office-scope-conversation-buffer
+                               lispm-office--selected records)))
+           (target (or (and (buffer-live-p selected-buf) selected-buf)
+                       (and (buffer-live-p lispm-office--origin-buffer)
+                            lispm-office--origin-buffer)
+                       (seq-some (lambda (rec)
+                                   (let ((buf (lispm-office-scope-conversation-buffer
+                                               (plist-get rec :key) records)))
+                                     (and (buffer-live-p buf) buf)))
+                                 records))))
+      (if (buffer-live-p target)
+          (lispm-agents-show target)
+        (message "%s" (lispm-tr "No active conversation in this Office scope"))))))
 
 (defun lispm-office-switch ()
   "Toggle between the current conversation buffer and its spatial Office view."
@@ -214,7 +258,7 @@
     (lispm-office--switch-to-office)))
 
 (defun lispm-office--click-header-tab (event)
-  "Handle mouse click EVENT on Conversation | Office header-line tabs."
+  "Handle mouse click EVENT on Conversation | Transcript | Office header-line tabs."
   (interactive "e")
   (when-let* ((posn (event-start event))
               (win (posn-window posn))
@@ -225,39 +269,51 @@
     (with-selected-window win
       (pcase tab
         ('conversation (lispm-office--switch-to-conversation))
+        ('transcript (lispm-office--switch-to-transcript))
         ('office (lispm-office--switch-to-office))))))
 
 (defun lispm-office--header-line ()
-  "Render Conversation | Office header tabs for the selected window."
+  "Render Conversation | Transcript | Office header tabs for the selected window."
   (unless lispm-ui-current-palette
     (lispm-ui-palette-follow-theme))
   (let* ((tty (lispm-ui-tty-p))
          (width (max 16 (window-body-width nil (not tty))))
-         (in-office (derived-mode-p 'lispm-office-mode)))
+         (in-office (derived-mode-p 'lispm-office-mode))
+         (in-transcript (and (not in-office) (bound-and-true-p lispm-session-mode)))
+         (has-transcript (and (or in-transcript (lispm-office--transcript-agent)) t)))
     (lispm-ui-tabs
-     `((,(lispm-tr "Conversation") ,(not in-office)
-        lispm-office-tab conversation
-        action lispm-office--switch-to-conversation
-        keymap ,lispm-office--header-tab-map
-        ;; Explicit mouse bindings: do not translate short left clicks to mouse-2.
-        follow-link nil
-        mouse-face highlight
-        help-echo ,(lispm-tr "View agent conversation"))
-       (,(lispm-tr "Office") ,in-office
-        lispm-office-tab office
-        action lispm-office--switch-to-office
-        keymap ,lispm-office--header-tab-map
-        ;; Explicit mouse bindings: do not translate short left clicks to mouse-2.
-        follow-link nil
-        mouse-face highlight
-        help-echo ,(lispm-tr "View spatial Office")))
+     `(,(list (lispm-tr "Conversation") (and (not in-office) (not in-transcript))
+              'lispm-office-tab 'conversation
+              'action #'lispm-office--switch-to-conversation
+              'keymap lispm-office--header-tab-map
+              ;; Explicit mouse bindings: do not translate short left clicks to mouse-2.
+              'follow-link nil
+              'mouse-face 'highlight
+              'help-echo (lispm-tr "View agent conversation"))
+       ,@(when has-transcript
+           (list (list (lispm-tr "Transcript") in-transcript
+                       'lispm-office-tab 'transcript
+                       'action #'lispm-office--switch-to-transcript
+                       'keymap lispm-office--header-tab-map
+                       'follow-link nil
+                       'mouse-face 'highlight
+                       'help-echo (lispm-tr "View Org transcript (C-c C-x f to fork at point)"))))
+       ,(list (lispm-tr "Office") in-office
+              'lispm-office-tab 'office
+              'action #'lispm-office--switch-to-office
+              'keymap lispm-office--header-tab-map
+              'follow-link nil
+              'mouse-face 'highlight
+              'help-echo (lispm-tr "View spatial Office")))
      width)))
 
 (defun lispm-office--maybe-attach-header ()
-  "Attach Conversation | Office header tabs when chat opens without a custom bar."
+  "Attach Conversation | Transcript | Office tabs unless a custom bar owns it."
   (when (and lispm-office-enabled
              lispm-office-show-tabs
-             (null header-line-format))
+             (or (null header-line-format)
+                 (and (bound-and-true-p lispm-session-mode)
+                      (equal header-line-format lispm-session-default-header-line))))
     (setq-local header-line-format '(:eval (lispm-office--header-line)))))
 
 ;;;; Persistence & lazy observer/timer lifecycle

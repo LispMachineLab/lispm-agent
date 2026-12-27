@@ -272,10 +272,36 @@ or show the item at point in full, or act as one of
         (lispm-tell agent text)
         (lispm-chat-schedule agent)))))
 
-(defun lispm-chat-context-menu (menu _click)
-  "Add the attachment command to the chat's context MENU."
+(defun lispm-chat--fork-at-section (agent section-pos isolate)
+  "Fork AGENT at transcript SECTION-POS (isolated when ISOLATE) and show chat."
+  (let* ((buffer (lispm-agent-buffer agent))
+         (forked (with-current-buffer buffer
+                   (lispm-session-fork-at-point section-pos isolate))))
+    (pop-to-buffer (lispm-chat forked))
+    forked))
+
+(defun lispm-chat-context-menu (menu click)
+  "Add attachment and message-fork commands to the chat's context MENU."
   (define-key-after menu [lispm-chat-attach]
     `(menu-item ,(lispm-tr "Attach file…") lispm-chat-attach))
+  (when (and lispm-chat-agent
+             (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
+    (let* ((pos (or (and (consp click) (posn-point (event-start click))) (point)))
+           (sec-pos (and (integerp pos)
+                         (or (get-text-property pos 'lispm-section-pos)
+                             (and (> pos (point-min))
+                                  (get-text-property (1- pos) 'lispm-section-pos)))))
+           (agent lispm-chat-agent))
+      (when (integerp sec-pos)
+        (define-key-after menu [lispm-chat-fork-sep] '(menu-item "--"))
+        (define-key-after menu [lispm-chat-fork-here]
+          `(menu-item ,(lispm-tr "Fork from here")
+                      ,(lambda () (interactive)
+                         (lispm-chat--fork-at-section agent sec-pos nil))))
+        (define-key-after menu [lispm-chat-fork-here-isolated]
+          `(menu-item ,(lispm-tr "Fork from here (isolated)")
+                      ,(lambda () (interactive)
+                         (lispm-chat--fork-at-section agent sec-pos t)))))))
   menu)
 
 (defun lispm-chat-attach (file)
@@ -516,6 +542,7 @@ while the menu of / commands shows, to the command chosen there."
   `(("help" lispm-chat-help ,(lispm-tr-noop "List commands and keys"))
     ("clear" lispm-chat-clear ,(lispm-tr-noop "Start a new conversation (this one stays on record)"))
     ("compact" lispm-chat-compact ,(lispm-tr-noop "Summarize the conversation and continue from the summary"))
+    ("fork" lispm-chat-fork ,(lispm-tr-noop "Fork this conversation into a new session"))
     ("resume" lispm-chat-resume ,(lispm-tr-noop "Resume a recorded conversation here"))
     ("model" lispm-chat-model ,(lispm-tr-noop "Show the model, or switch with /model NAME"))
     ("sandbox" lispm-chat-sandbox ,(lispm-tr-noop "Choose the sandbox level; /sandbox edit, the Custom one's rules"))
@@ -543,6 +570,7 @@ The descriptions are English, translated where shown.")
     ("C-c M-w" ,(lispm-tr-noop "copy the code block at or before point without indentation"))
     ("C-c C-a" ,(lispm-tr-noop "attach a file: an image or a video the agent sees (pasting or dropping one attaches it too)"))
     ("C-c C-y" ,(lispm-tr-noop "review the call awaiting approval, in full, in the org transcript"))
+    ("C-c C-f" ,(lispm-tr-noop "fork the conversation at the message at point, or the end"))
     ("C-c C-t" ,(lispm-tr-noop "the org transcript")))
   "The keys /help lists: (KEYS DESCRIPTION), the description English,
 translated where shown.")
@@ -604,6 +632,80 @@ Return the chat of the new conversation."
   "Hand AGENT's conversation over to a summary of it."
   (lispm-stop-at-condition agent)
   (lispm-compact agent))
+
+(defun lispm-chat--resolve-fork-target (buffer token)
+  "Resolve turn-number or commit/tree-prefix TOKEN to a position in BUFFER."
+  (with-current-buffer buffer
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let* ((org-p (derived-mode-p 'org-mode))
+               (sections (lispm-transcript-sections))
+               (turns (seq-filter (lambda (s) (eq (plist-get s :kind) 'assistant))
+                                  sections)))
+          (cond
+           ((string-match-p "\\`[0-9]+\\'" token)
+            (let* ((n (string-to-number token))
+                   (sec (and (> n 0) (nth (1- n) turns))))
+              (unless sec
+                (user-error "Turn %d not found (%d assistant turns in session)"
+                            n (length turns)))
+              (plist-get sec :start)))
+           ((string-match-p "\\`[0-9a-fA-F]\\{4,40\\}\\'" token)
+            (let* ((prefix (downcase token))
+                   (match (seq-find
+                           (lambda (s)
+                             (let* ((start (plist-get s :start))
+                                    (commit (if org-p
+                                                (org-entry-get start "COMMIT")
+                                              (cdr (assoc "COMMIT" (lispm-transcript-properties
+                                                                    (plist-get s :body)
+                                                                    (plist-get s :end))))))
+                                    (tree (if org-p
+                                              (org-entry-get start "TREE")
+                                            (cdr (assoc "TREE" (lispm-transcript-properties
+                                                                (plist-get s :body)
+                                                                (plist-get s :end)))))))
+                               (or (and (stringp commit) (string-prefix-p prefix (downcase commit)))
+                                   (and (stringp tree) (string-prefix-p prefix (downcase tree))))))
+                           sections)))
+              (unless match
+                (user-error "No turn matching commit or tree prefix %s" token))
+              (plist-get match :start)))
+           (t
+            (user-error "Unknown /fork argument: %s (use turn number, commit prefix, or isolated)"
+                        token))))))))
+
+(defun lispm-chat-fork (agent &optional argument)
+  "Fork AGENT's conversation at the message at point, turn number, or end.
+ARGUMENT may combine a 1-based turn number or commit/tree prefix with
+\"isolated\" / \"--isolated\" (for example `/fork 1 isolated').  Opens the
+forked session's chat in a window and returns the forked agent."
+  (let* ((tokens (and (stringp argument) (split-string (string-trim argument) "[ \t]+" t)))
+         (iso-words '("isolated" "--isolated" "isolate"))
+         (isolate (or current-prefix-arg
+                      (cl-some (lambda (tok) (member (downcase tok) iso-words)) tokens)))
+         (target-tok (cl-find-if-not (lambda (tok) (member (downcase tok) iso-words)) tokens))
+         (buffer (lispm-agent-buffer agent))
+         (section-pos (cond
+                       (target-tok
+                        (lispm-chat--resolve-fork-target buffer target-tok))
+                       ((eq lispm-chat-agent agent)
+                        (or (get-text-property (point) 'lispm-section-pos)
+                            (and (> (point) (point-min))
+                                 (get-text-property (1- (point)) 'lispm-section-pos))))))
+         (forked (with-current-buffer buffer
+                   (lispm-session-fork-at-point (or section-pos (point-max)) isolate))))
+    (pop-to-buffer (lispm-chat forked))
+    forked))
+
+(defun lispm-chat-fork-command ()
+  "Fork the current chat conversation at the message at point, or at the end.
+With a prefix argument, isolate the fork in a hidden Merkle workspace."
+  (interactive)
+  (unless lispm-chat-agent
+    (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)")))
+  (lispm-chat-fork lispm-chat-agent))
 
 (defun lispm-chat-resume (agent _argument)
   "Resume a recorded conversation where AGENT's chat is."
@@ -692,13 +794,21 @@ ARGUMENT edit edits the rules of the level Custom instead."
   (funcall lispm-open-dashboard-function))
 
 (defun lispm-chat-transcript (agent &optional _argument)
-  "Show the org transcript of AGENT's conversation."
+  "Show the org transcript of AGENT's conversation.
+When called from a chat buffer with header tabs active, switch in-place
+so Transcript behaves as a peer tab alongside Conversation and Office."
   (interactive (list lispm-chat-agent))
   (let ((buffer (lispm-session-buffer agent)))
     (with-current-buffer buffer
       (when buffer-file-name
-        (rename-buffer (file-name-nondirectory buffer-file-name) t)))
-    (pop-to-buffer buffer)))
+        (rename-buffer (file-name-nondirectory buffer-file-name) t))
+      (when (fboundp 'lispm-session-refresh-display)
+        (lispm-session-refresh-display)))
+    (if (and (derived-mode-p 'lispm-chat-mode)
+             (bound-and-true-p lispm-office-enabled)
+             (bound-and-true-p lispm-office-show-tabs))
+        (switch-to-buffer buffer)
+      (pop-to-buffer buffer))))
 
 (defun lispm-chat-review ()
   "Show the call awaiting approval in the org transcript, and decide."
@@ -897,6 +1007,7 @@ When invoked by mouse EVENT, select the clicked window first."
   "C-c C-c" #'lispm-chat-interrupt
   "C-c C-k" #'lispm-chat-interrupt
   "C-c C-t" #'lispm-chat-transcript
+  "C-c C-f" #'lispm-chat-fork-command
   "C-c C-y" #'lispm-chat-review
   "C-c C-a" #'lispm-chat-attach
   "C-c M-w" #'lispm-chat-copy-code-block)

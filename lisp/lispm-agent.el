@@ -286,7 +286,7 @@ say whether to go on, others go on.  Return the agents resumed."
   "Convert native SESSION description into a `lispm-agents' session plist."
   (list :agent 'lispm
         :id (plist-get session :id)
-        :cwd (plist-get session :root)
+        :cwd (or (plist-get session :origin) (plist-get session :root))
         :title (plist-get session :title)
         :started (plist-get session :started)
         :time (plist-get session :time)
@@ -336,6 +336,218 @@ Archived sessions are omitted unless INCLUDE-ARCHIVED or `current-prefix-arg'."
   "Switch to the session of a running AGENT."
   (interactive (list (lispm--read-agent (lispm-tr "Switch to agent: "))))
   (lispm-show agent))
+
+;;;###autoload
+(defun lispm-fork-at-point (&optional pos isolate)
+  "Fork the current org session transcript at POS (default: point).
+Copies the transcript verbatim from the start through the end of the
+top-level section containing POS into a new session file with a fresh
+session id, resumes it as a new agent, and shows it when called
+interactively.  When invoked from a chat buffer, forks at the message
+at point (or the end of the transcript).  With ISOLATE (or a prefix
+argument interactively), materialize the Merkle `:TREE:' snapshot at
+POS into a hidden workspace for parallel edits.  Return the forked agent."
+  (interactive (list nil current-prefix-arg))
+  (let* ((buffer (cond (lispm-session-mode (current-buffer))
+                       ((and (bound-and-true-p lispm-chat-agent)
+                             (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
+                        (lispm-agent-buffer lispm-chat-agent))
+                       (t (current-buffer))))
+         (chat-pos (and (not (eq buffer (current-buffer)))
+                        (or (get-text-property (point) 'lispm-section-pos)
+                            (and (> (point) (point-min))
+                                 (get-text-property (1- (point)) 'lispm-section-pos)))))
+         (cut-pos (cond (pos pos)
+                        ((eq buffer (current-buffer)) (point))
+                        (chat-pos chat-pos)
+                        (t (with-current-buffer buffer (point-max)))))
+         (agent (with-current-buffer buffer
+                  (lispm-session-fork-at-point cut-pos isolate))))
+    (when (and (boundp 'lispm-agents-root-cache) (hash-table-p lispm-agents-root-cache))
+      (remhash (directory-file-name (expand-file-name (lispm-agent-root agent)))
+               lispm-agents-root-cache))
+    (lispm--agent-changed agent)
+    (when (called-interactively-p 'any)
+      (lispm-show agent))
+    agent))
+
+;;;###autoload
+(defun lispm-fork-diff (&optional agent)
+  "Show the unified diff of isolated fork AGENT against its Merkle base."
+  (interactive)
+  (let* ((target (or agent (lispm-buffer-agent)))
+         (diff (lispm-session-fork-diff target)))
+    (if (called-interactively-p 'any)
+        (if (string-empty-p diff)
+            (message "LispM: no changes in fork %s" (lispm-agent-name target))
+          (let ((buf (get-buffer-create (format "*LispM fork diff: %s*" (lispm-agent-name target)))))
+            (with-current-buffer buf
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (insert diff)
+                (diff-mode)
+                (goto-char (point-min))))
+            (pop-to-buffer buf)))
+      diff)))
+
+;;;###autoload
+(defun lispm-fork-merge (&optional agent keep-workspace target write-conflicts)
+  "DAG-merge isolated fork AGENT into TARGET (default: origin directory).
+With KEEP-WORKSPACE (or prefix arg interactively), keep the hidden
+workspace directory after a clean merge for further DAG syncs.
+When WRITE-CONFLICTS is non-nil, materialize conflict markers on overlap.
+Return the merge result plist."
+  (interactive (list nil current-prefix-arg nil nil))
+  (let* ((source (or agent (lispm-buffer-agent)))
+         (res (lispm-session-fork-merge source keep-workspace target write-conflicts)))
+    (when (eq (plist-get res :status) 'merged)
+      (lispm--agent-changed source)
+      (when target (lispm--agent-changed target)))
+    (when (called-interactively-p 'any)
+      (pcase (plist-get res :status)
+        ('no-changes
+         (message "LispM: fork %s has no file changes to merge" (lispm-agent-name source)))
+        ('merged
+         (message "LispM: merged fork %s (%d written, %d deleted)"
+                  (lispm-agent-name source)
+                  (length (plist-get res :written))
+                  (length (plist-get res :deleted))))
+        ('conflict-markers
+         (message "LispM: conflict markers written in %s"
+                  (string-join (plist-get res :conflicts) ", ")))
+        ('conflict
+         (message "LispM: merge conflict in %s"
+                  (string-join (plist-get res :conflicts) ", ")))
+        (_
+         (message "LispM: merge failed: %s" (or (plist-get res :message)
+                                                (plist-get res :output))))))
+    res))
+
+;;;###autoload
+(defun lispm-fork-graph (&optional agent)
+  "Display the Merkle Commit DAG for AGENT's project in `*LispM Merkle DAG*'."
+  (interactive)
+  (let* ((target (or agent (lispm-buffer-agent)))
+         (buf (lispm-agent-buffer target))
+         (kw (and (buffer-live-p buf) (with-current-buffer buf (lispm-transcript-keywords))))
+         (raw-store (cdr (assoc "merkle_store" kw)))
+         (store (if (and raw-store (lispm-merkle-store-path-p raw-store))
+                    (expand-file-name raw-store)
+                  (lispm-merkle-store-directory (lispm-agent-root target))))
+         (graph (lispm-merkle-dag-graph store)))
+    (when (called-interactively-p 'any)
+      (let ((gbuf (get-buffer-create "*LispM Merkle DAG*")))
+        (with-current-buffer gbuf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert graph)
+            (special-mode)
+            (goto-char (point-min))))
+        (pop-to-buffer gbuf)))
+    graph))
+
+;;;###autoload
+(defun lispm-fork-prune (&optional all)
+  "Prune inactive orphan Merkle fork workspaces and run Merkle GC.
+With prefix argument ALL, prune all inactive orphan workspaces regardless
+of `lispm-merkle-orphan-ttl-days'."
+  (interactive "P")
+  (let* ((agent (ignore-errors (lispm-buffer-agent)))
+         (root (if agent (lispm-agent-root agent) default-directory))
+         (store (lispm-merkle-store-directory root))
+         (live-ids (delq nil (mapcar #'lispm-agent-id (lispm-agents))))
+         (res (lispm-merkle-dag-prune store live-ids (if all 0 nil))))
+    (when (called-interactively-p 'any)
+      (message "LispM: pruned %d orphan fork workspaces and %d refs"
+               (plist-get res :workspaces-removed)
+               (plist-get res :refs-removed)))
+    res))
+
+(defun lispm--merkle-session-store (session)
+  "Resolve the trusted Merkle store directory for recorded LispM SESSION, or nil."
+  (let* ((file (plist-get session :file))
+         (kw (and file (file-readable-p file)
+                  (with-temp-buffer
+                    (insert-file-contents file nil 0 8192)
+                    (lispm-transcript-keywords))))
+         (raw-store (cdr (assoc "merkle_store" kw)))
+         (origin (or (cdr (assoc "merkle_origin" kw))
+                     (plist-get session :cwd))))
+    (cond
+     ((and raw-store (lispm-merkle-store-path-p raw-store))
+      (expand-file-name raw-store))
+     ((and (stringp origin) (not (file-remote-p origin)))
+      (let ((candidate (lispm-merkle-store-directory origin)))
+        (and (file-directory-p candidate) candidate))))))
+
+(defun lispm--merkle-on-session-archived (session archived)
+  "Release Merkle refs and inactive workspace when LispM SESSION is ARCHIVED."
+  (when (and archived (eq (plist-get session :agent) 'lispm))
+    (let* ((id (plist-get session :id))
+           (live (cl-some (lambda (a) (equal (lispm-agent-id a) id)) (lispm-agents)))
+           (store (lispm--merkle-session-store session)))
+      (when (and id (not live))
+        (lispm-merkle-dag-release-session store id t)))))
+
+(defun lispm--merkle-on-session-deleted (session)
+  "Release Merkle refs and hidden workspace when LispM SESSION is deleted."
+  (when (eq (plist-get session :agent) 'lispm)
+    (let ((id (plist-get session :id))
+          (store (lispm--merkle-session-store session)))
+      (when id
+        (lispm-merkle-dag-release-session store id t)))))
+
+(add-hook 'lispm-agents-archive-functions #'lispm--merkle-on-session-archived)
+(add-hook 'lispm-agents-delete-functions #'lispm--merkle-on-session-deleted)
+
+(keymap-set lispm-session-mode-map "C-c C-x f" #'lispm-fork-at-point)
+
+;;;; Native Org Link Types
+
+(defun lispm--org-follow-buffer (name &optional _arg)
+  "Follow a `buffer:' Org link by displaying buffer NAME."
+  (let ((buf (get-buffer name)))
+    (if (buffer-live-p buf)
+        (pop-to-buffer buf)
+      (user-error "Buffer %s is not open" name))))
+
+(defun lispm--org-follow-agent (name &optional _arg)
+  "Follow an `agent:' Org link by showing live agent NAME."
+  (let ((agent (lispm-get-agent (intern name) t)))
+    (if agent
+        (lispm-show agent)
+      (user-error "Agent %s is not running" name))))
+
+(defun lispm--org-follow-merkle (oid &optional _arg)
+  "Follow a `merkle:' Org link by diffing OID against the session's root."
+  (unless (lispm-merkle-oid-p oid)
+    (user-error "Invalid Merkle tree OID: %s" oid))
+  (let* ((agent (lispm-buffer-agent))
+         (root (lispm-agent-root agent))
+         (buf (lispm-agent-buffer agent))
+         (kw (and (buffer-live-p buf) (with-current-buffer buf (lispm-transcript-keywords))))
+         (raw-store (cdr (assoc "merkle_store" kw)))
+         (store (if (and raw-store (lispm-merkle-store-path-p raw-store))
+                    (expand-file-name raw-store)
+                  (lispm-merkle-store-directory root)))
+         (cur (or (lispm-merkle-snapshot root store)
+                  (user-error "Cannot snapshot %s for Merkle diff" root)))
+         (diff (lispm-merkle-diff store oid cur)))
+    (if (string-empty-p diff)
+        (message "LispM: working tree matches %s" (substring oid 0 8))
+      (let ((buf (get-buffer-create (format "*LispM merkle diff: %s*" (substring oid 0 8)))))
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert diff)
+            (diff-mode)
+            (goto-char (point-min))))
+        (pop-to-buffer buf)))))
+
+(with-eval-after-load 'ol
+  (org-link-set-parameters "buffer" :follow #'lispm--org-follow-buffer)
+  (org-link-set-parameters "agent" :follow #'lispm--org-follow-agent)
+  (org-link-set-parameters "merkle" :follow #'lispm--org-follow-merkle))
 
 (defun lispm-new-session ()
   "Start a fresh session like the current one: same role, same project.
@@ -636,6 +848,37 @@ its session transcript so every live agent appears once."
       (lispm-agents-user-wrote 'lispm (lispm-agent-id agent)))
     (run-hooks 'lispm-agents-changed-hook)))
 
+(defun lispm--merkle-worktree (directory)
+  "Resolve an isolated Merkle fork workspace DIRECTORY to its origin project.
+Returns `(:root ORIGIN :label LABEL)' when DIRECTORY sits inside
+`lispm-merkle-forks-root' and its origin project is known, else nil."
+  (let* ((dir (file-name-as-directory (expand-file-name directory)))
+         (forks-root (file-name-as-directory (expand-file-name (lispm-merkle-forks-root)))))
+    (when (and (string-prefix-p forks-root dir)
+               (not (equal dir forks-root)))
+      (let* ((rel (directory-file-name (substring dir (length forks-root))))
+             (fork-id (car (split-string rel "/" t)))
+             (short-id (car (last (split-string fork-id "-"))))
+             (origin
+              (or (cl-some (lambda (agent)
+                             (when (equal (file-name-as-directory
+                                           (expand-file-name (lispm-agent-root agent)))
+                                          dir)
+                               (when-let* ((buf (lispm-agent-buffer agent))
+                                           ((buffer-live-p buf))
+                                           (o (with-current-buffer buf
+                                                (cdr (assoc "merkle_origin"
+                                                            (lispm-transcript-keywords))))))
+                                 (directory-file-name (expand-file-name o)))))
+                           (lispm-agents))
+                  (cl-some (lambda (s)
+                             (when (and (equal (plist-get s :id) fork-id)
+                                        (plist-get s :origin))
+                               (directory-file-name (expand-file-name (plist-get s :origin)))))
+                           (lispm-sessions)))))
+        (when origin
+          (list :root origin :label (format "fork %s" short-id)))))))
+
 (unless (assq 'lispm lispm-agents-defined)
   (lispm-agents-define
    'lispm
@@ -653,6 +896,7 @@ its session transcript so every live agent appears once."
    :submit #'lispm-agent-submit
    :rename #'lispm-agent-rename
    :files #'lispm-agent-files
+   :worktree #'lispm--merkle-worktree
    :short-id (lambda (id) (car (last (split-string id "-")))))
   (when-let* ((entry (assq 'lispm lispm-agents-defined)))
     (setq lispm-agents-defined
