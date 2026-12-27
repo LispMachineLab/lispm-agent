@@ -362,6 +362,9 @@ No level lets commands write where Emacs and LispM keep their files."
   (should-not (lispm-shell-read-only-p "sort -ro out.txt file.txt"))
   (should-not (lispm-shell-read-only-p "sort -o out.txt file.txt"))
   (should-not (lispm-shell-read-only-p "sort --output=out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -n --out=out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -n --o out.txt file.txt"))
+  (should-not (lispm-shell-read-only-p "sort -n --co=sh file.txt"))
   (should-not (lispm-shell-read-only-p "sort --compress-program=sh file.txt")))
 
 (ert-deftest lispm-test-sandbox-linux-home-srt-seccomp ()
@@ -417,7 +420,7 @@ No level lets commands write where Emacs and LispM keep their files."
               (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[!^]") "/a/!"))
               (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[!^]") "/a/^"))
               (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[z-a]") "/a/[z-a]")))
-            ;; 4. Symlinked vendor/seccomp preserves paths and sets seccomp.applyPath.
+            ;; 4. Symlinked vendor/seccomp sets seccomp.applyPath only for matching arch.
             (let* ((sym-target (expand-file-name "real-seccomp" fake-home))
                    (sym-home (make-temp-file "lispm-srt-sym-" t))
                    (lispm-directory (expand-file-name ".lispm/" sym-home))
@@ -430,6 +433,7 @@ No level lets commands write where Emacs and LispM keep their files."
                     (make-directory (file-name-directory sym-seccomp) t)
                     (make-symbolic-link sym-target sym-seccomp)
                     (let ((system-type 'gnu/linux)
+                          (system-configuration "x86_64-pc-linux-gnu")
                           (process-environment (cons (concat "HOME=" sym-home) process-environment)))
                       (let-alist (json-parse-string
                                   (json-serialize (lispm-sandbox-settings 'high))
@@ -438,9 +442,17 @@ No level lets commands write where Emacs and LispM keep their files."
                                         .filesystem.allowRead))
                         (should (member (directory-file-name (file-truename sym-target))
                                         .filesystem.allowRead))
-                        (should (equal (file-truename sym-bin) .seccomp.applyPath)))))
+                        (should (equal (file-truename sym-bin) .seccomp.applyPath))))
+                    ;; Wrong architecture must NOT emit x64 binary as seccomp.applyPath.
+                    (let ((system-type 'gnu/linux)
+                          (system-configuration "aarch64-unknown-linux-gnu")
+                          (process-environment (cons (concat "HOME=" sym-home) process-environment)))
+                      (let-alist (json-parse-string
+                                  (json-serialize (lispm-sandbox-settings 'high))
+                                  :object-type 'alist :array-type 'list)
+                        (should-not .seccomp.applyPath))))
                 (delete-directory sym-home t)))
-            ;; 5. Brackets in HOME itself still match literal `~' and serialize as {path, literal: true}.
+            ;; 5. Brackets in HOME, literal existing bracketed deny path, and relative globs.
             (let* ((bracket-home (expand-file-name "home-[1]" fake-home))
                    (lispm-directory (expand-file-name ".lispm/" bracket-home))
                    (glob-seccomp (lispm-sandbox--package-file "vendor/seccomp"))
@@ -457,7 +469,30 @@ No level lets commands write where Emacs and LispM keep their files."
                                           (equal (alist-get 'path entry)
                                                  (directory-file-name (file-truename glob-seccomp)))
                                           (eq (alist-get 'literal entry) t)))
-                                   .filesystem.allowRead)))))
+                                   .filesystem.allowRead)))
+                ;; Existing literal bracketed deny path matches even without `~'.
+                (let ((lispm-sandbox-custom (list :deny-read (list bracket-home) :allow-write '("."))))
+                  (let-alist (json-parse-string
+                              (json-serialize (lispm-sandbox-settings 'custom))
+                              :object-type 'alist :array-type 'list)
+                    (should (cl-some (lambda (entry)
+                                       (and (listp entry)
+                                            (equal (alist-get 'path entry)
+                                                   (directory-file-name (file-truename glob-seccomp)))
+                                            (eq (alist-get 'literal entry) t)))
+                                     .filesystem.allowRead))))
+                ;; Relative glob resolves against `default-directory'.
+                (let ((default-directory (file-name-as-directory bracket-home))
+                      (lispm-sandbox-custom (list :deny-read '("./.lispm/**") :allow-write '("."))))
+                  (let-alist (json-parse-string
+                              (json-serialize (lispm-sandbox-settings 'custom))
+                              :object-type 'alist :array-type 'list)
+                    (should (cl-some (lambda (entry)
+                                       (and (listp entry)
+                                            (equal (alist-get 'path entry)
+                                                   (directory-file-name (file-truename glob-seccomp)))
+                                            (eq (alist-get 'literal entry) t)))
+                                     .filesystem.allowRead))))))
             ;; 6. Non-Linux does not add vendor/seccomp.
             (let ((system-type 'darwin)
                   (process-environment (cons (concat "HOME=" fake-home) process-environment)))
