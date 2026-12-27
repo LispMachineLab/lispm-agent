@@ -511,13 +511,14 @@ Called as (FN RUNTIME &key HANDLE SNAPSHOT RESOLUTIONS ROOT ON-RESULT OWNER).")
 (cl-defun lispm-algebraic-plan-run-with-handlers
     (runtime plan &key root sandbox owner on-llm on-human on-done
              (consistency :snapshot) workflow-id (max-steps 16)
-             (handler-timeout 300) workflow-timeout)
+             (handler-timeout 300) (workflow-timeout 600))
   "Execute PLAN on RUNTIME with outer Emacs handlers for `:llm' and `:human'.
 ON-LLM is `(fn REQ RESOLVE)' and ON-HUMAN is `(fn REQ RESOLVE)' where
 RESOLVE is called with `(VAL)' once the host effect completes.
 ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result.
 HANDLER-TIMEOUT bounds each suspended wave in seconds (nil disables).
-WORKFLOW-TIMEOUT optionally bounds the entire workflow in seconds.
+WORKFLOW-TIMEOUT bounds the entire workflow (default 600s, nil disables)
+so superseded or abandoned RPCs never stay pending forever.
 Returns a cancellation function `(fn &optional REASON)' that immediately
 aborts any active continuation and settles ON-DONE with `cancelled'."
   (let ((steps 0)

@@ -366,11 +366,18 @@
                          (list :refs (list (list stored-ref "0123456789abcdef0123456789abcdef01234567")))))
                       ((symbol-function 'lispm-merkle-kernel-call)
                        (lambda (job payload &rest _args)
-                         (should (eq job 'merkle-release))
-                         (if (equal (plist-get payload :ref) stored-ref)
-                             (progn (setq stored-ref nil)
-                                    (cons 'success (list :released t)))
-                           (cons 'success (list :released nil))))))
+                         (pcase job
+                           ('merkle-materialize
+                            (with-temp-file (expand-file-name "continuation.eld"
+                                                              (plist-get payload :target-dir))
+                              (insert saved-text))
+                            (cons 'success (list :files 1)))
+                           ('merkle-release
+                            (if (equal (plist-get payload :ref) stored-ref)
+                                (progn (setq stored-ref nil)
+                                       (cons 'success (list :released t)))
+                              (cons 'success (list :released nil))))
+                           (_ (ert-fail (format "Unexpected kernel job: %S" job)))))))
               (let ((payload (list :snapshot-v1 (list :version 1 :workflow-id "wf-native")
                                    :mac "deadbeef")))
                 (should (equal "0123456789abcdef0123456789abcdef01234567"
@@ -454,27 +461,40 @@
                     ((symbol-function 'lispm-merkle-continuation--git)
                      (lambda (&rest _args) (cons 128 "fatal: bad object"))))
             (should-error (lispm-merkle-continuation-release ws "sess-1" "cont-1")))
-          ;; 8. H5: Native Merkle store rejects skipped/oversized payloads fail-closed
+          ;; 8. H5/A1: Native Merkle store rejects skipped/oversized payloads using real nested :stats
           (let ((lispm-merkle-continuation-max-bytes 64))
             (should-error (lispm-merkle-continuation-store ws "sess-1" "big" (make-string 200 ?a))))
           (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
                     ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
                     ((symbol-function 'lispm-merkle-kernel-commit)
-                     (lambda (&rest _args) (list :commit "deadbeef" :files 0 :skipped 1))))
+                     (lambda (&rest _args)
+                       (list :commit "deadbeef" :tree "cafebabe"
+                             :stats (list :files 0 :cached 0 :hashed 0 :skipped 1)))))
             (should-error (lispm-merkle-continuation-store ws "sess-n" "empty" '(:a 1))))
-          ;; 9. H1/M6: Async Merkle continuation store submits without blocking dispatcher
-          (let ((async-res nil))
+          ;; 9. H1/A6/A7: Async store & load avoid dispatcher stall; throwing callback runs only ONCE
+          (let ((async-res nil)
+                (cb-calls 0))
             (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
                       ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
                       ((symbol-function 'lispm-merkle-kernel-submit)
                        (lambda (job _payload cb &rest _args)
                          (should (eq job 'merkle-commit))
-                         (funcall cb 'success (list :commit "aaaabbbbccccdddd" :files 1 :skipped 0))
+                         (funcall cb 'success
+                                  (list :commit "aaaabbbbccccdddd" :tree "1111"
+                                        :stats (list :files 1 :cached 0 :hashed 1 :skipped 0)))
                          1)))
               (lispm-merkle-continuation-store-async
                ws "sess-a" "c-async" '(:snapshot-v1 (:version 1) :mac "abcd")
                (lambda (st val) (setq async-res (cons st val))))
-              (should (equal async-res '(success . "aaaabbbbccccdddd")))))
+              (should (equal async-res '(success . "aaaabbbbccccdddd")))
+              ;; A7: Throwing callback is NOT called a second time with 'failed
+              (should-error
+               (lispm-merkle-continuation-store-async
+                ws "sess-a" "c-throw" '(:snapshot-v1 (:version 1) :mac "abcd")
+                (lambda (_st _val)
+                  (setq cb-calls (1+ cb-calls))
+                  (error "caller-cb-boom"))))
+              (should (= cb-calls 1))))
           ;; 10. H6: Explicit cancellation hook settles on-done once and aborts handle
           (let* ((done-count 0)
                  (aborted nil)
@@ -500,12 +520,14 @@
             (should (= done-count 1))
             (should (eq final-status 'cancelled))
             (should (equal aborted "kh-cancel-1")))
-          ;; 11. M3: Git release with mismatched expected-oid does NOT delete newer snapshot
+          ;; 11. M3/A5: Git release with mismatched expected-oid preserves ref; double-release returns nil
           (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) nil)))
             (let ((oid (lispm-merkle-continuation-store ws "sess-cas" "c1" '(:v 1))))
               (should-not (lispm-merkle-continuation-release ws "sess-cas" "c1" "0000000000000000000000000000000000000000"))
               (should (equal '(:v 1) (lispm-merkle-continuation-load ws "sess-cas" "c1")))
               (should (lispm-merkle-continuation-release ws "sess-cas" "c1" oid))
+              ;; Second release on already-absent Git ref must return nil without signaling (A5)
+              (should-not (lispm-merkle-continuation-release ws "sess-cas" "c1"))
               (should-not (lispm-merkle-continuation-load ws "sess-cas" "c1")))))
       (delete-directory tmp t))))
 
