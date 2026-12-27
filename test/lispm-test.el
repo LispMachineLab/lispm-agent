@@ -7867,8 +7867,7 @@ triggers and `/v1/embeddings' vectors) and generates images via ComfyUI."
 
 (defun lispm-test--git-settled-p ()
   "Non-nil when every queued change has been committed."
-  (and (null lispm-git--queue) (null lispm-git--timer)
-       (not (process-live-p lispm-git--process))))
+  (lispm-git-settled-p))
 
 (ert-deftest lispm-test-memory-and-tasks ()
   (lispm-test-env

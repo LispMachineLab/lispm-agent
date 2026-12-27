@@ -200,51 +200,62 @@ INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME, and CALLBACK are as for
   (run-at-time
    0 nil
    (lambda ()
-     (with-demoted-errors "LispM: taking a snapshot: %S"
-       (let* ((process-environment (cons (concat "GIT_INDEX_FILE=" index)
-                                         (lispm-journal--environment dir top)))
-              (default-directory top)
-              (eligible (lispm-journal--eligible-files top files)))
-         (call-process "git" nil nil nil "add" "-u")
-         (when eligible
-           (with-temp-buffer
-             (dolist (file eligible)
-               (insert "./" file "\0"))
-             (call-process-region (point-min) (point-max) "git" nil nil nil
-                                  "add" "-f" "-A" "--pathspec-from-file=-"
-                                  "--pathspec-file-nul")))
-         (let ((tree (with-temp-buffer
-                       (when (zerop (call-process "git" nil '(t nil) nil "write-tree"))
-                         (string-trim (buffer-string))))))
-           (cond
-            ((or (null tree) (string-empty-p tree))
-             (funcall callback nil nil))
-            ((and (stringp same) (not (string-empty-p same)) (equal tree same))
-             (call-process "git" nil nil nil "update-ref" "-d" ref)
-             (funcall callback tree nil))
-            (t
-             (let* ((commit-args
-                     (append (list "-c" "commit.gpgSign=false"
-                                   "-c" (concat "user.name=" author)
-                                   "-c" (concat "user.email=" author "@lispm.invalid")
-                                   "commit-tree" "--no-gpg-sign" tree)
-                             (when parent (list "-p" parent))
-                             (list "-m" message)))
-                    (commit (with-temp-buffer
-                              (when (zerop (apply #'call-process "git" nil '(t nil) nil commit-args))
-                                (string-trim (buffer-string))))))
-               (if (or (null commit) (string-empty-p commit))
-                   (funcall callback nil nil)
-                 (call-process "git" nil nil nil "update-ref" ref commit)
-                 (let ((refs (with-temp-buffer
-                               (when (zerop (call-process "git" nil '(t nil) nil
-                                                          "for-each-ref" "--sort=-refname"
-                                                          "--format=%(refname)"
-                                                          (file-name-directory ref)))
-                                 (split-string (buffer-string) "\r?\n" t)))))
-                   (dolist (old (nthcdr lispm-journal-turns refs))
-                     (call-process "git" nil nil nil "update-ref" "-d" old)))
-                 (funcall callback tree commit)))))))))))
+     (let ((tree nil)
+           (commit nil))
+       (condition-case err
+           (let* ((process-environment (cons (concat "GIT_INDEX_FILE=" index)
+                                             (lispm-journal--environment dir top)))
+                  (default-directory top)
+                  (eligible (lispm-journal--eligible-files top files)))
+             (call-process "git" nil nil nil "add" "-u")
+             (when (or (null eligible)
+                       (zerop
+                        (with-temp-buffer
+                          (dolist (file eligible)
+                            (insert "./" file "\0"))
+                          (call-process-region
+                           (point-min) (point-max) "git" nil nil nil
+                           "add" "-f" "-A" "--pathspec-from-file=-"
+                           "--pathspec-file-nul"))))
+               (let ((written (with-temp-buffer
+                                (when (zerop (call-process "git" nil '(t nil) nil "write-tree"))
+                                  (string-trim (buffer-string))))))
+                 (cond
+                  ((or (null written) (string-empty-p written))
+                   nil)
+                  ((and (stringp same) (not (string-empty-p same)) (equal written same))
+                   (call-process "git" nil nil nil "update-ref" "-d" ref)
+                   (setq tree written
+                         commit nil))
+                  (t
+                   (let* ((commit-args
+                           (append (list "-c" "commit.gpgSign=false"
+                                         "-c" (concat "user.name=" author)
+                                         "-c" (concat "user.email=" author "@lispm.invalid")
+                                         "commit-tree" "--no-gpg-sign" written)
+                                   (when parent (list "-p" parent))
+                                   (list "-m" message)))
+                          (created (with-temp-buffer
+                                     (when (zerop (apply #'call-process "git" nil '(t nil) nil commit-args))
+                                       (string-trim (buffer-string))))))
+                     (when (and created (not (string-empty-p created))
+                                (zerop (call-process "git" nil nil nil "update-ref" ref created)))
+                       (let ((refs (with-temp-buffer
+                                     (when (zerop (call-process "git" nil '(t nil) nil
+                                                                "for-each-ref" "--sort=-refname"
+                                                                "--format=%(refname)"
+                                                                (file-name-directory ref)))
+                                       (split-string (buffer-string) "\r?\n" t)))))
+                         (dolist (old (nthcdr lispm-journal-turns refs))
+                           (call-process "git" nil nil nil "update-ref" "-d" old)))
+                       (setq tree written
+                             commit created))))))))
+         (error
+          (setq tree nil
+                commit nil)
+          (message "LispM: taking a snapshot: %S" err)))
+       (with-demoted-errors "LispM: taking a snapshot: %S"
+         (funcall callback tree commit))))))
 
 (cl-defun lispm-journal--snapshot (top dir &key index ref message author parent same callback)
   "Take a snapshot of the work tree TOP in the journal DIR, asynchronously.

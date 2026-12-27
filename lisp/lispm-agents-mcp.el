@@ -127,7 +127,7 @@ SERVER stops.  Return the file."
     (error "Not a value bin/lispm-tool can find: %s" value))
   (let* ((directory (file-name-as-directory (expand-file-name lispm-agents-mcp-peer-directory)))
          (safe-value (if (eq system-type 'windows-nt)
-                         (string-replace ":" "_" value)
+                         (string-replace ":" "%3A" (string-replace "%" "%25" value))
                        value))
          (file (expand-file-name (concat variable "=" safe-value) directory))
          temporary)

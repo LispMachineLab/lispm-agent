@@ -134,9 +134,9 @@ $emacsArgs = [System.Collections.Generic.List[string]]::new()
 $emacsArgs.Add('-Q')
 $emacsArgs.Add('--batch')
 if (-not [string]::IsNullOrWhiteSpace($pkgDir)) {
-    $escapedPkg = $pkgDir.Replace('\', '/')
+    $env:LISPM_BATCH_PKG_DIR = $pkgDir
     $emacsArgs.Add('--eval')
-    $emacsArgs.Add("(require 'package) (setq package-user-dir `"$escapedPkg`") (package-initialize)")
+    $emacsArgs.Add('(progn (require (quote package)) (setq package-user-dir (getenv (symbol-name (quote LISPM_BATCH_PKG_DIR)))) (package-initialize))')
 }
 foreach ($lp in @($uiLisp, $authLisp, $agentsLisp, $kernelLisp, (Join-Path $rootDir 'lisp'))) {
     $emacsArgs.Add('-L')

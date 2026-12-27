@@ -79,7 +79,8 @@ function Resolve-ServerFile {
             if ($varName -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
             $current = [Environment]::GetEnvironmentVariable($varName)
             if (-not [string]::IsNullOrEmpty($current)) {
-                if ($current -eq $val -or $current.Replace(':', '_') -eq $val) {
+                $encoded = $current.Replace('%', '%25').Replace(':', '%3A')
+                if ($encoded -eq $val) {
                     return $item.FullName
                 }
             }

@@ -20,6 +20,8 @@
 (require 'lispm-agents-mcp)
 (require 'lispm-agents-core)
 (require 'lispm-mcp-server)
+(require 'lispm-journal)
+(require 'lispm-batch)
 
 (ert-deftest lispm-windows-test-shell-classify-cmdproxy ()
   "On `windows-nt', local `cmdproxy.exe' and `cmd.exe' are never read-only."
@@ -91,7 +93,7 @@
                   :type 'user-error)))
 
 (ert-deftest lispm-windows-test-mcp-announce-sanitizes-colon ()
-  "Peer announce replaces `:' with `_' on `windows-nt' to avoid illegal NTFS names."
+  "Peer announce percent-encodes `:' on `windows-nt' without colliding `ns:peer' and `ns_peer'."
   (let* ((tmp (make-temp-file "lispm-win-peers-" t))
          (lispm-agents-mcp-peer-directory tmp)
          (lispm-agents-mcp--announced nil)
@@ -100,9 +102,76 @@
     (unwind-protect
         (let ((system-type 'windows-nt))
           (cl-letf (((symbol-function 'w32-convert-standard-filename) #'identity))
-            (let ((file (lispm-agents-mcp-announce server "AGENT_ID" "ns:peer:1")))
-              (should (file-exists-p file))
-              (should (equal (file-name-nondirectory file) "AGENT_ID=ns_peer_1")))))
+            (let ((file-multi (lispm-agents-mcp-announce server "AGENT_ID" "ns:peer:1"))
+                  (file-colon (lispm-agents-mcp-announce server "AGENT_ID" "ns:peer"))
+                  (file-under (lispm-agents-mcp-announce server "AGENT_ID" "ns_peer")))
+              (should (file-exists-p file-multi))
+              (should (equal (file-name-nondirectory file-multi) "AGENT_ID=ns%3Apeer%3A1"))
+              (should (file-exists-p file-colon))
+              (should (file-exists-p file-under))
+              (should (equal (file-name-nondirectory file-colon) "AGENT_ID=ns%3Apeer"))
+              (should (equal (file-name-nondirectory file-under) "AGENT_ID=ns_peer"))
+              (should-not (equal file-colon file-under)))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-windows-test-journal-commit-direct-failure ()
+  "`lispm-journal--commit-direct' rejects failed staging and always calls CALLBACK."
+  (let* ((tmp (make-temp-file "lispm-win-jrn-" t))
+         (sample (expand-file-name "a.txt" tmp))
+         (write-tree-called nil)
+         (results nil))
+    (unwind-protect
+        (progn
+          (write-region "hello\n" nil sample nil 'silent)
+          (cl-letf (((symbol-function 'call-process)
+                     (lambda (_prog &rest args)
+                       (when (member "write-tree" args)
+                         (setq write-tree-called t))
+                       0))
+                    ((symbol-function 'call-process-region)
+                     (lambda (&rest _args) 128)))
+            (lispm-journal--commit-direct
+             tmp tmp (expand-file-name "index" tmp) '("a.txt")
+             "refs/turns/1" "msg" "author" nil nil
+             (lambda (tree commit) (push (list tree commit) results)))
+            (accept-process-output nil 0.05)
+            (should-not write-tree-called)
+            (should (equal results '((nil nil)))))
+          (setq results nil)
+          (cl-letf (((symbol-function 'lispm-journal--eligible-files)
+                     (lambda (&rest _args) (error "boom"))))
+            (lispm-journal--commit-direct
+             tmp tmp (expand-file-name "index" tmp) '("a.txt")
+             "refs/turns/1" "msg" "author" nil nil
+             (lambda (tree commit) (push (list tree commit) results)))
+            (accept-process-output nil 0.05)
+            (should (equal results '((nil nil))))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-windows-test-merkle-direct-async-error ()
+  "`lispm-merkle--snapshot-direct-async' still invokes CALLBACK with nil on error."
+  (let ((calls nil))
+    (cl-letf (((symbol-function 'lispm-merkle-snapshot)
+               (lambda (&rest _args) (error "snapshot failed"))))
+      (lispm-merkle--snapshot-direct-async
+       temporary-file-directory temporary-file-directory
+       "refs/lispm/turns/1" nil
+       (lambda (oid) (push oid calls)))
+      (accept-process-output nil 0.05)
+      (should (equal calls '(nil))))))
+
+(ert-deftest lispm-windows-test-batch-workspace-files-empty-git ()
+  "`lispm-batch--workspace-files' returns nil for an empty Git repo without walking ignored files."
+  (let ((tmp (make-temp-file "lispm-win-empty-git-" t)))
+    (unwind-protect
+        (progn
+          (let ((default-directory tmp))
+            (should (eql 0 (call-process "git" nil nil nil "init" "-q")))
+            (write-region "*.ignored\n.gitignore\n" nil
+                          (expand-file-name ".gitignore" tmp) nil 'silent)
+            (write-region "secret\n" nil
+                          (expand-file-name "skip.ignored" tmp) nil 'silent))
+          (should-not (lispm-batch--workspace-files tmp)))
       (delete-directory tmp t))))
 
 (ert-deftest lispm-windows-test-mcp-descriptor-crlf ()

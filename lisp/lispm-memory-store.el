@@ -1092,13 +1092,34 @@ Optional DELAY overrides the batching delay (default `lispm-git-debounce')."
                     (process-live-p (lispm-git--slot-get repo :process)))
           (remhash repo lispm-git--partitions))))))
 
-(defun lispm-git--call-sync (repo args)
-  "Run `git' with ARGS synchronously in REPO; return `(EXIT . OUTPUT)'."
+(defun lispm-git--run-async (repo pname args callback)
+  "Run `git' with ARGS asynchronously in REPO under process name PNAME.
+Tracks the process in REPO's `:process' slot and invokes CALLBACK with
+`(STATUS OUTPUT)' once the process terminates."
   (let ((process-environment (lispm-git-environment))
-        (default-directory repo))
-    (with-temp-buffer
-      (let ((status (apply #'call-process "git" nil '(t t) nil args)))
-        (cons status (buffer-string))))))
+        (default-directory repo)
+        (buf (generate-new-buffer " *lispm-git*")))
+    (condition-case err
+        (lispm-git--slot-set
+         repo :process
+         (make-process
+          :name pname :buffer buf :noquery t :connection-type 'pipe
+          :command (cons "git" args)
+          :sentinel
+          (lambda (p _event)
+            (unless (process-live-p p)
+              (let ((status (process-exit-status p))
+                    (output (when (buffer-live-p buf)
+                              (with-current-buffer buf (buffer-string)))))
+                (when (buffer-live-p buf) (kill-buffer buf))
+                (when (eq (lispm-git--slot-get repo :process) p)
+                  (lispm-git--slot-set repo :process nil))
+                (with-demoted-errors "LispM: archival git: %S"
+                  (funcall callback status output)))))))
+      (error
+       (when (buffer-live-p buf) (kill-buffer buf))
+       (lispm-git--slot-set repo :process nil)
+       (funcall callback -1 (error-message-string err))))))
 
 (defun lispm-git--lock-conflict-p (repo output)
   "Return non-nil when REPO or OUTPUT indicates an active `.git/index.lock'."
@@ -1106,45 +1127,43 @@ Optional DELAY overrides the batching delay (default `lispm-git-debounce')."
       (file-exists-p (expand-file-name ".git/index.lock" repo))))
 
 (defun lispm-git--stage-and-commit (repo pname entries author message pathspecs)
-  "Stage PATHSPECS (or all changes) and commit ENTRIES in REPO."
-  (unless (file-directory-p (expand-file-name ".git" repo))
-    (lispm-git--call-sync repo '("init" "-q")))
-  (lispm-git--ensure-excludes repo)
-  (if (file-exists-p (expand-file-name ".git/index.lock" repo))
-      (lispm-git--finish-flush repo entries t)
-    (let* ((add-args (if pathspecs (append '("add" "-A" "--") pathspecs) '("add" "-A")))
-           (add-res (lispm-git--call-sync repo add-args)))
-      (cond
-       ((not (eql (car add-res) 0))
-        (lispm-git--finish-flush repo entries (lispm-git--lock-conflict-p repo (cdr add-res))))
-       ((eql (car (lispm-git--call-sync repo '("diff" "--cached" "--quiet"))) 0)
-        (lispm-git--finish-flush repo entries nil))
-       (t
-        (let ((process-environment (lispm-git-environment))
-              (default-directory repo)
-              (buf (generate-new-buffer " *lispm-git*")))
-          (lispm-git--slot-set
-           repo :process
-           (make-process
-            :name pname :buffer buf :noquery t :connection-type 'pipe
-            :command (list "git"
-                           "-c" (concat "user.name=" author)
-                           "-c" (concat "user.email=" author "@lispm.invalid")
-                           "commit" "-q" "-m" message)
-            :sentinel
-            (lambda (p _event)
-              (unless (process-live-p p)
-                (let ((status (process-exit-status p))
-                      (output (when (buffer-live-p buf)
-                                (with-current-buffer buf (buffer-string)))))
-                  (when (buffer-live-p buf) (kill-buffer buf))
-                  (when (eq (lispm-git--slot-get repo :process) p)
-                    (lispm-git--slot-set repo :process nil))
-                  (with-demoted-errors "LispM: archival git commit: %S"
-                    (lispm-git--finish-flush
-                     repo entries
-                     (and (not (eql status 0))
-                          (lispm-git--lock-conflict-p repo output)))))))))))))))
+  "Stage PATHSPECS (or all changes) and commit ENTRIES in REPO asynchronously."
+  (let* ((add-args (if pathspecs (append '("add" "-A" "--") pathspecs) '("add" "-A")))
+         (commit-args (list "-c" (concat "user.name=" author)
+                            "-c" (concat "user.email=" author "@lispm.invalid")
+                            "commit" "-q" "-m" message))
+         (stage
+          (lambda ()
+            (lispm-git--ensure-excludes repo)
+            (if (file-exists-p (expand-file-name ".git/index.lock" repo))
+                (lispm-git--finish-flush repo entries t)
+              (lispm-git--run-async
+               repo pname add-args
+               (lambda (add-status add-out)
+                 (if (not (eql add-status 0))
+                     (lispm-git--finish-flush
+                      repo entries (lispm-git--lock-conflict-p repo add-out))
+                   (lispm-git--run-async
+                    repo pname '("diff" "--cached" "--quiet")
+                    (lambda (diff-status _diff-out)
+                      (if (eql diff-status 0)
+                          (lispm-git--finish-flush repo entries nil)
+                        (lispm-git--run-async
+                         repo pname commit-args
+                         (lambda (commit-status commit-out)
+                           (lispm-git--finish-flush
+                            repo entries
+                            (and (not (eql commit-status 0))
+                                 (lispm-git--lock-conflict-p repo commit-out)))))))))))))))
+    (if (file-directory-p (expand-file-name ".git" repo))
+        (funcall stage)
+      (lispm-git--run-async
+       repo pname '("init" "-q")
+       (lambda (init-status init-out)
+         (if (not (eql init-status 0))
+             (lispm-git--finish-flush
+              repo entries (lispm-git--lock-conflict-p repo init-out))
+           (funcall stage)))))))
 
 (defun lispm-git--flush (&optional repo)
   "Commit queued changes for REPO (default `lispm-directory') asynchronously."
@@ -1154,7 +1173,7 @@ Optional DELAY overrides the batching delay (default `lispm-git-debounce')."
     (let ((proc (lispm-git--slot-get repo :process))
           (queue (lispm-git--slot-get repo :queue)))
       (cond
-       ((process-live-p proc)
+       (proc
         (lispm-git--schedule repo lispm-git-debounce))
        (queue
         (let* ((entries queue)

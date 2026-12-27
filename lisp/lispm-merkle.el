@@ -479,14 +479,20 @@ CALLBACK with the resulting tree OID or nil."
   (run-at-time
    0 nil
    (lambda ()
-     (with-demoted-errors "LispM: merkle async snapshot: %S"
-       (let ((tree-oid (lispm-merkle-snapshot root store nil)))
-         (when (and (lispm-merkle-oid-p tree-oid)
-                    ref
-                    (not (and (stringp same) (equal tree-oid same))))
-           (lispm-merkle-pin-tree store tree-oid ref)
-           (lispm-merkle--prune-turn-refs store (file-name-directory ref)))
-         (funcall callback (and (lispm-merkle-oid-p tree-oid) tree-oid)))))))
+     (let ((result
+            (condition-case err
+                (let ((tree-oid (lispm-merkle-snapshot root store nil)))
+                  (when (and (lispm-merkle-oid-p tree-oid)
+                             ref
+                             (not (and (stringp same) (equal tree-oid same))))
+                    (lispm-merkle-pin-tree store tree-oid ref)
+                    (lispm-merkle--prune-turn-refs store (file-name-directory ref)))
+                  (and (lispm-merkle-oid-p tree-oid) tree-oid))
+              (error
+               (message "LispM: merkle async snapshot: %S" err)
+               nil))))
+       (with-demoted-errors "LispM: merkle async snapshot: %S"
+         (funcall callback result))))))
 
 (defun lispm-merkle-snapshot-async (root store-dir ref same callback)
   "Take a stat-cached Merkle snapshot of ROOT in STORE-DIR asynchronously.

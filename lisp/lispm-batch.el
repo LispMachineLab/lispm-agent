@@ -351,23 +351,24 @@ cache_read + cache_write), while each call's `input_tokens' in
 (defun lispm-batch--workspace-files (root)
   "Return a sorted list of relative file paths under ROOT."
   (let* ((default-directory (file-name-as-directory (expand-file-name root)))
-         (git-files
+         (git-result
           (with-temp-buffer
             (when (eql 0 (ignore-errors
                            (process-file
                             "git" nil '(t nil) nil
                             "-c" "safe.directory=*"
                             "ls-files" "-z" "--cached" "--others" "--exclude-standard")))
-              (split-string (buffer-string) "\0" t))))
+              (cons t (split-string (buffer-string) "\0" t)))))
          (raw-files
-          (or git-files
-              (ignore-errors
-                (mapcar (lambda (f) (file-relative-name f default-directory))
-                        (directory-files-recursively
-                         default-directory "" nil
-                         (lambda (dir)
-                           (not (member (file-name-nondirectory (directory-file-name dir))
-                                        lispm-batch--ignored-directories))))))))
+          (if git-result
+              (cdr git-result)
+            (ignore-errors
+              (mapcar (lambda (f) (file-relative-name f default-directory))
+                      (directory-files-recursively
+                       default-directory "" nil
+                       (lambda (dir)
+                         (not (member (file-name-nondirectory (directory-file-name dir))
+                                      lispm-batch--ignored-directories))))))))
          out)
     (dolist (raw raw-files)
       (let ((clean (string-remove-prefix "./" raw)))
