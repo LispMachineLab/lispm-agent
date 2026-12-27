@@ -266,13 +266,15 @@ or tool payloads."
          (calls 0) (completed 0) (failed 0) (denied 0) (interrupted 0) (pending 0)
          (user-decisions 0) (user-approvals 0) (user-allowances 0) (user-denials 0)
          (allowance-reuses 0) (supervisor-denials 0)
-         (intervals nil) (min-ts nil) (max-ts nil))
+         (intervals nil))
     (when (and assignment (not (and (integerp assignment) (> assignment 0))))
       (error "assignment must be a positive integer"))
     (when (buffer-live-p buf)
       (let ((scan (lispm-inspect--transcript-scan buf)))
         (setq assignments (plist-get scan :assignments)
               handover (plist-get scan :handover))
+        (when (and assignment (> assignment assignments))
+          (error "Assignment %d not found (%d in transcript)" assignment assignments))
         (dolist (tool (plist-get scan :tools))
           (when (or (null assignment) (= (plist-get tool :assignment) assignment))
             (let* ((state (plist-get tool :state))
@@ -289,9 +291,6 @@ or tool payloads."
                 (let* ((ev-name (alist-get 'event ev))
                        (src (or (alist-get 'source ev) "user"))
                        (ts (lispm-inspect--parse-iso-time (alist-get 'time ev))))
-                  (when ts
-                    (setq min-ts (if min-ts (min min-ts ts) ts)
-                          max-ts (if max-ts (max max-ts ts) ts)))
                   (pcase ev-name
                     ((or "requested" "resumed")
                      (setq unmatched-request t)
@@ -320,12 +319,8 @@ or tool payloads."
               (when waiting-p
                 (setq pending (1+ pending))
                 (when (and open-start (<= open-start now-ts))
-                  (push (cons open-start now-ts) intervals)
-                  (setq max-ts (if max-ts (max max-ts now-ts) now-ts)))))))))
+                  (push (cons open-start now-ts) intervals))))))))
     (let* ((pending-sec (lispm-inspect--merge-intervals intervals))
-           (active-sec (if (and min-ts max-ts (>= max-ts min-ts))
-                           (max 0.0 (- (- max-ts min-ts) pending-sec))
-                         'unknown))
            (scope-kind (cond (assignment 'assignment)
                              (handover 'segment)
                              (t 'session))))
@@ -345,7 +340,7 @@ or tool payloads."
             :allowance-reuses allowance-reuses
             :supervisor-denials supervisor-denials
             :pending-seconds pending-sec
-            :active-seconds active-sec
+            :active-seconds 'unknown
             :usage 'unknown))))
 
 (defun lispm-inspect--metrics-section (agent &optional assignment)

@@ -128,13 +128,17 @@
           (should-not (cdr res))
           (should (eq (alist-get 'ready ew) t))
           (should (= (alist-get 'active_workers ew) 1))))
-      ;; Non-starting peek: default provider must NOT invoke `lispm-kernel-desktop-runtime'.
+      ;; Non-starting peek: default sessions-runtime must NOT invoke `lispm-kernel-desktop-runtime'.
       (defvar lispm-kernel-exec-runtime-function)
-      (let ((lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
+      (defvar lispm-kernel-desktop-mode)
+      (let ((lispm-kernel-exec-runtime-function #'lispm-kernel-exec--sessions-runtime)
+            (lispm-kernel-desktop-mode t)
             (started nil))
         (cl-letf (((symbol-function 'featurep)
                    (lambda (f &optional _sub) (eq f 'lispm-kernel-exec)))
                   ((symbol-function 'lispm-kernel-desktop-runtime)
+                   (lambda (&rest _) (setq started t) nil))
+                  ((symbol-function 'lispm-kernel-exec--sessions-runtime)
                    (lambda (&rest _) (setq started t) nil))
                   ((symbol-function 'lispm-kernel-desktop-peek-runtime)
                    (lambda (&rest _) nil)))
@@ -142,6 +146,11 @@
             (should-not started)
             (should (eq (alist-get 'ready st) :false))
             (should (equal (alist-get 'reason st) "no live kernel runtime")))))
+      ;; Missing executable gives executable-specific recovery hint.
+      (let ((lispm-elisp-program "/no/such/emacs-binary"))
+        (let ((st (lispm-elisp-worker-status)))
+          (should (eq (alist-get 'ready st) :false))
+          (should (string-search "lispm-elisp-program" (alist-get 'recovery st)))))
       ;; Small output limit truncation must not mutate fallback recovery for later calls.
       (let ((orig (symbol-function 'lispm-elisp-worker-status)))
         (unwind-protect

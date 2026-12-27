@@ -305,8 +305,11 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
       (with-current-buffer buf
         (erase-buffer)
         (insert "#+title: Metrics fixture\n\n"
+                "* User :ignore:\nIgnored user input\n\n"
+                "* Assistant :ignore:\n** FAILED run_shell\n:PROPERTIES:\n:TOOL_ID: tc_ignored\n:TOOL: run_shell\n:END:\n\n"
                 "* User\nSECRET_PROMPT_PAYLOAD\n\n"
                 "* Assistant\n"
+                "** Reply\nQuoted drawer:\n:PROPERTIES:\n:TOOL_ID: tc_quoted\n:TOOL: run_shell\n:END:\n"
                 "** DONE run_shell\n"
                 ":PROPERTIES:\n:TOOL_ID: tc_1\n:TOOL: run_shell\n:END:\n"
                 "#+begin_src json\n{\"command\":\"SECRET_TOOL_INPUT\"}\n#+end_src\n"
@@ -353,12 +356,17 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
                 "{\"time\":\"2026-12-27T10:01:00Z\",\"event\":\"requested\",\"call_id\":\"tc_5\",\"tool\":\"run_shell\"}\n"
                 "#+end_src\n"
                 "*** Error\n#+begin_src text\nInterrupted: the user aborted the turn.\n#+end_src\n"
+                "** FAILED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_6\n:TOOL: run_shell\n:END:\n"
+                "*** Error\n#+begin_src text\nThe call was interrupted: Emacs restarted.\n#+end_src\n"
                 "\n* User\n"))
-      ;; Empty trailing `* User' is excluded; aborted `FAILED' call is interrupted, NOT pending.
+      ;; Out-of-range assignment signals an error instead of returning a fake 0-call report.
+      (should-error (lispm-inspect-session-metrics agent 10))
+      ;; Empty trailing `* User' and `:ignore:' sections are excluded; restart & abort interruptions counted.
       (let ((m1 (lispm-inspect-session-metrics agent 1))
             (mall (lispm-inspect-session-metrics agent nil (float-time (parse-iso8601-time-string "2026-12-27T10:10:00Z"))))
             (txt (lispm-inspect-text agent 'compact 1)))
-        ;; Assignment 1: 4 real calls, 2 human decisions (allowance reuse + supervisor deny + wrong call_id excluded), 7s merged pending.
+        ;; Assignment 1: 4 real calls (quoted Reply drawer excluded), 2 human decisions, 7s merged pending.
         (should (= (plist-get m1 :assignments) 2))
         (should (= (plist-get m1 :calls) 4))
         (should (= (plist-get m1 :completed) 3))
@@ -368,11 +376,12 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
         (should (= (plist-get m1 :allowance-reuses) 1))
         (should (= (plist-get m1 :supervisor-denials) 1))
         (should (= (round (plist-get m1 :pending-seconds)) 7))
+        (should (eq (plist-get m1 :active-seconds) 'unknown))
         (should (eq (plist-get m1 :usage) 'unknown))
-        ;; Whole session: tc_5 was aborted while awaiting approval -> failed + interrupted, 0 pending, still 7s pending.
-        (should (= (plist-get mall :calls) 5))
-        (should (= (plist-get mall :failed) 1))
-        (should (= (plist-get mall :interrupted) 1))
+        ;; Whole session: tc_5 (abort) + tc_6 (restart) -> 6 calls, 2 failed, 2 interrupted, 0 pending, 7s pending.
+        (should (= (plist-get mall :calls) 6))
+        (should (= (plist-get mall :failed) 2))
+        (should (= (plist-get mall :interrupted) 2))
         (should (= (plist-get mall :pending) 0))
         (should (= (plist-get mall :user-decisions) 2))
         (should (= (round (plist-get mall :pending-seconds)) 7))
