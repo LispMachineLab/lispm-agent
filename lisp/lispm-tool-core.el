@@ -31,6 +31,7 @@
 (require 'lispm-documents)
 (require 'lispm-agents-context)
 (require 'lispm-deftool-macros)
+(require 'lispm-tool-buffers)
 
 (defvar lispm-session-mode)
 (defvar lispm-session-agent)
@@ -48,42 +49,15 @@ reads it when approving, and it stays in the transcript."
   :type 'integer
   :group 'lispm)
 
-(defcustom lispm-save-edits t
-  "Whether file edits by agents are saved to disk at once."
-  :type 'boolean
-  :group 'lispm)
-
 (defcustom lispm-shell-timeout 120
   "Default timeout in seconds for shell commands run by agents."
   :type 'integer
-  :group 'lispm)
-
-(defcustom lispm-revert-after-calls t
-  "Whether buffers are reverted after a call that may have changed files.
-After each such call, the buffers without unsaved changes of the files
-under the agent's root that changed on disk are reverted, so the user
-sees what a shell command, Lisp or an MCP server did there.  Whatever
-this says, a tool brings a buffer it uses up to date first."
-  :type 'boolean
   :group 'lispm)
 
 (defconst lispm-tools--still-permissions '(read memory comm web lisp)
   "Permission classes whose tools change no file of the agent's.
 No buffers are reverted after their calls.  A Lisp program changes
 files only through the tools it calls, which revert them.")
-
-(defvar lispm-revert-skip-functions nil
-  "Hook of predicates `(BUFFER AGENT)' skipping `lispm-tools-revert-changed'.
-If any function returns non-nil for BUFFER after AGENT completes a call,
-that buffer is not reverted on disk-change detection.")
-
-
-(defvar lispm-tools-revert-changed-function nil
-  "Function `(ROOT &optional PATHS)' to revert changed buffers after a call.")
-
-(defvar lispm-tools-revert-paths nil
-  "Dynamic scope restricting `lispm-tools-revert-changed' to affected paths.
-May be nil (scan root), `none' (skip all), or a list of file paths.")
 
 (cl-defstruct (lispm-tool (:constructor lispm-make-tool) (:copier nil))
   "A tool callable by agents.
@@ -265,25 +239,6 @@ the model sees too.  Signal an error to report a failure to the model."
        :function ,(if async
                       `(lambda (done ,@args) (ignore done ,@args) ,@body)
                     `(lambda ,args (ignore ,@args) ,@body))))))
-
-(defun lispm-tool-normalize-resource (resource)
-  "Normalize RESOURCE key into canonical comparable form."
-  (cond
-   ((stringp resource)
-    (let ((ref (condition-case nil
-                   (if (bound-and-true-p lispm-current-agent)
-                       (lispm-tools-file resource)
-                     (expand-file-name (car (lispm-tools-reference resource))))
-                 (error (expand-file-name resource)))))
-      (if (file-remote-p ref)
-          ref
-        (condition-case nil (file-truename ref) (file-error ref)))))
-   ((and (consp resource) (eq (car resource) 'buffer) (stringp (cdr resource)))
-    (cons 'buffer
-          (condition-case nil
-              (lispm-tools-buffer-name (cdr resource))
-            (error (cdr resource)))))
-   (t resource)))
 
 (defun lispm-tool-call-resources (tool input)
   "Return deduplicated canonical resource keys targeted by TOOL on INPUT."
@@ -583,9 +538,8 @@ must not leave half done, so quitting is inhibited meanwhile."
                   (when-let* ((resources (lispm-tool-call-resources tool input)))
                     (or (seq-filter #'stringp resources) 'none)))))
           (condition-case err
-              (when lispm-tools-revert-changed-function
-                (lispm-tools-interruptibly lispm-tools-revert-changed-function
-                                           (list (lispm-principal-root agent))))
+              (lispm-tools-interruptibly #'lispm-tools-revert-changed
+                                         (list (lispm-principal-root agent)))
             (quit nil)
             (error
              (message "LispM: reverting changed buffers: %S" err))))))
@@ -732,63 +686,7 @@ one per thing it can find:
 
 ;;;; Journal
 
-(defun lispm-journal-snapshot (buffer)
-  "Record BUFFER's contents before the acting agent first changes it this turn."
-  (when-let* ((agent lispm-current-agent)
-              ((lispm-agent-p agent)))
-    (let* ((turn (lispm-agent-turn agent))
-           (cell (or (assq turn (lispm-agent-journal agent))
-                     (car (push (list turn) (lispm-agent-journal agent))))))
-      (unless (assq buffer (cdr cell))
-        (with-current-buffer buffer
-          (setcdr cell (cons (list buffer
-                                   :name (buffer-name)
-                                   :file buffer-file-name
-                                   :existed (and buffer-file-name
-                                                 (file-exists-p buffer-file-name))
-                                   :text (save-restriction
-                                           (widen)
-                                           (buffer-substring-no-properties
-                                            (point-min) (point-max))))
-                             (cdr cell)))))
-      (setf (lispm-agent-journal agent) (seq-take (lispm-agent-journal agent) 20)))))
-
 ;;;; Helpers
-
-(defun lispm-tools-root ()
-  "Root directory of the acting agent."
-  (if lispm-current-agent (lispm-principal-root lispm-current-agent) default-directory))
-
-(defun lispm-tools-reference (path)
-  "The file and line PATH refers to, as (FILE . LINE), LINE nil if none.
-PATH is a file name, or an org link to a file, with a line or not, as
-agents pass places to each other: [[file:FILE::LINE]], with a
-description or not, or file:FILE::LINE."
-  (if (string-match "\\`\\(?:\\[\\[\\)?file:\\([^]\n]+?\\)\\(?:::\\([0-9]+\\)\\)?\\(?:\\]\\(?:\\[[^]\n]*\\]\\)?\\]\\)?\\'"
-                    path)
-      (cons (match-string 1 path)
-            (and (match-string 2 path) (string-to-number (match-string 2 path))))
-    (cons path nil)))
-
-(defun lispm-tools-buffer-name (name)
-  "The name of the buffer NAME refers to: NAME, or that of a link [[buffer:NAME]]."
-  (if (string-match "\\`\\[\\[buffer:\\([^]\n]+\\)\\]\\(?:\\[[^]\n]*\\]\\)?\\]\\'" name)
-      (match-string 1 name)
-    name))
-
-(defun lispm-tools-file (path)
-  "PATH expanded against the acting agent's root.
-PATH may be a reference to a file (see `lispm-tools-reference').  On a
-remote root, an absolute PATH that names no machine names a file on the
-root's (see `lispm-expand-file-name'): the agent works there."
-  (lispm-expand-file-name (substitute-in-file-name (car (lispm-tools-reference path)))
-                           (lispm-tools-root)))
-
-(defun lispm-tools-label (file)
-  "FILE as shown in diffs: relative to the root when inside it."
-  (if (file-in-directory-p file (lispm-tools-root))
-      (file-relative-name file (lispm-tools-root))
-    (abbreviate-file-name file)))
 
 (defun lispm-tools-number-lines (text offset limit)
   "Lines of TEXT from OFFSET (1-based), at most LIMIT, with line numbers."

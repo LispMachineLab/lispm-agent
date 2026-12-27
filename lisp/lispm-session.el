@@ -411,6 +411,12 @@ sessions show AGENT's under PARENT's, see `lispm-sessions'."
 (defvar lispm-session-context-menu-function nil
   "Context-menu hook function registered in `lispm-session-mode' buffers.")
 
+(defun lispm-session--context-menu-dispatch (menu click)
+  "Forward transcript context MENU at CLICK to the registered fork handler."
+  (if (functionp lispm-session-context-menu-function)
+      (funcall lispm-session-context-menu-function menu click)
+    menu))
+
 (defconst lispm-session-default-header-line '(:eval (lispm--header-line))
   "Default `header-line-format' installed by `lispm-session-mode'.")
 
@@ -430,8 +436,7 @@ Tool calls awaiting approval are WAITING headings: review them with
         (add-hook 'kill-buffer-hook #'lispm--session-killed nil t)
         (add-hook 'after-change-functions #'lispm--update-placeholder nil t)
         (add-hook 'after-save-hook #'lispm-session-refresh-merkle-badges nil t)
-        (when lispm-session-context-menu-function
-      (add-hook 'context-menu-functions lispm-session-context-menu-function nil t))
+        (add-hook 'context-menu-functions #'lispm-session--context-menu-dispatch nil t)
         (lispm--update-placeholder)
         (lispm-session-configure-org-display)
         (setq-local header-line-format lispm-session-default-header-line)
@@ -449,8 +454,7 @@ Tool calls awaiting approval are WAITING headings: review them with
     (remove-hook 'kill-buffer-hook #'lispm--session-killed t)
     (remove-hook 'after-change-functions #'lispm--update-placeholder t)
     (remove-hook 'after-save-hook #'lispm-session-refresh-merkle-badges t)
-    (when lispm-session-context-menu-function
-      (remove-hook 'context-menu-functions lispm-session-context-menu-function t))
+    (remove-hook 'context-menu-functions #'lispm-session--context-menu-dispatch t)
     (lispm-session-clear-merkle-badges)
     (when (overlayp lispm--placeholder) (delete-overlay lispm--placeholder))
     (kill-local-variable 'header-line-format)))

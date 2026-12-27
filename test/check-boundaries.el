@@ -34,7 +34,7 @@
           "lispm-agents-terminals" "lispm-agents" "lispm-agents-actions" "lispm-agents-mcp"
           "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"
           "lispm-agents-acp"))
-    (2 . ("lispm-tool-core" "lispm-tool-buffers" "lispm-tool-permissions" "lispm-tool-search"
+    (2 . ("lispm-tool-buffers" "lispm-tool-core" "lispm-tool-permissions" "lispm-tool-search"
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
           "lispm-algebraic-plan"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-git" "lispm-memory-store" "lispm-tasks"
@@ -296,18 +296,33 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
     (insert-file-contents file)
     (count-lines (point-min) (point-max))))
 
+(defun lispm-boundaries--collect-elisp-files (dir)
+  "Return sorted regular `.el' files recursively under DIR, skipping lockfiles."
+  (let (files)
+    (dolist (entry (directory-files dir t "\\`[^.]"))
+      (let ((name (file-name-nondirectory entry)))
+        (cond
+         ((file-symlink-p entry) nil)
+         ((file-directory-p entry)
+          (setq files (nconc (lispm-boundaries--collect-elisp-files entry) files)))
+         ((and (file-regular-p entry)
+               (string-suffix-p ".el" name)
+               (not (string-prefix-p ".#" name)))
+          (push entry files)))))
+    (sort files #'string<)))
+
 (defun lispm-boundaries--check-line-counts (root)
   "Return error strings for any `.el' file in `lisp/' or `test/' over limit."
   (let (errors)
     (dolist (subdir '("lisp" "test"))
       (let ((dir (expand-file-name subdir root)))
         (when (file-directory-p dir)
-          (dolist (file (sort (directory-files dir t "\\.el\\'") #'string<))
+          (dolist (file (lispm-boundaries--collect-elisp-files dir))
             (let ((count (lispm-boundaries--line-count file)))
               (when (> count lispm-boundaries-max-lines)
-                (push (format "File exceeds %d-line bound: %s/%s (%d lines)"
-                              lispm-boundaries-max-lines subdir
-                              (file-name-nondirectory file) count)
+                (push (format "File exceeds %d-line bound: %s (%d lines)"
+                              lispm-boundaries-max-lines
+                              (file-relative-name file root) count)
                       errors)))))))
     (nreverse errors)))
 
