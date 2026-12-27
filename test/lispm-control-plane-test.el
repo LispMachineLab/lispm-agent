@@ -436,5 +436,52 @@
             (should (eq (lispm-agent-state agent) 'idle))))
       (lispm-control-plane-reset))))
 
+(ert-deftest lispm-control-plane-read-policy-defers-and-auto-resolves ()
+  "Default action hooks mark reads `:ask' for kernel, auto-approve harmless reads, and preserve vetoes."
+  (lispm-test-env
+    (unwind-protect
+        (let* ((lispm-control-plane-mode 'kernel)
+               (sent nil)
+               (prompted nil)
+               (lispm-control-plane-send-function (lambda (_rt form) (push form sent)))
+               (lispm-control-plane-approval-function nil)
+               (lispm-runtime-ask-approval-function
+                (lambda (_ag cid) (push cid prompted)))
+               (agent (lispm-register-agent
+                       'cp-read-test :root project
+                       :policy '((read . auto) (memory . auto) (comm . auto)
+                                 (write . ask) (shell . ask) (exec . ask) (lisp . ask) (web . ask))))
+               (read-tool (lispm-get-tool "read_file")))
+          (should lispm-tool-action-functions)
+          ;; 1. Kernel policy defers to Emacs (`:ask') when action hooks are active.
+          (should (eq :ask (plist-get (cdr (lispm-control-plane--tool-policy agent read-tool project))
+                                      :approval)))
+          (lispm-control-plane-register-agent agent :dialect :anthropic)
+          ;; 2. Harmless in-project read auto-resolves without prompting the user.
+          (lispm-control-plane-handle-frame
+           nil
+           `(approval-request ,(lispm-agent-id agent) "c-ok" "read_file"
+                              ,(json-serialize '((path . "README.org")))
+                              ("policy")))
+          (should-not prompted)
+          (should (cl-some (lambda (f)
+                             (and (eq (car f) 'agent-approval-decision)
+                                  (equal (nth 2 f) "c-ok")
+                                  (eq (nth 3 f) :approve)))
+                           sent))
+          ;; 3. Path-dependent veto via `lispm-tool-action-functions' still reaches Emacs.
+          (let ((lispm-tool-action-functions
+                 (cons (lambda (_ag _tool input)
+                         (when (equal (alist-get 'path input) "/etc/shadow")
+                           'ask))
+                       lispm-tool-action-functions)))
+            (lispm-control-plane-handle-frame
+             nil
+             `(approval-request ,(lispm-agent-id agent) "c-veto" "read_file"
+                                ,(json-serialize '((path . "/etc/shadow")))
+                                ("policy")))
+            (should (equal '("c-veto") prompted))))
+      (lispm-control-plane-reset))))
+
 (provide 'lispm-control-plane-test)
 ;;; lispm-control-plane-test.el ends here
