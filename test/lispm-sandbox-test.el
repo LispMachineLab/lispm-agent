@@ -398,23 +398,35 @@ No level lets commands write where Emacs and LispM keep their files."
                 (should-not (member (directory-file-name (file-truename fake-home))
                                     .filesystem.allowRead))
                 (should-not (member adjacent-secret .filesystem.allowRead)))
-              ;; 3. Custom glob `:deny-read ("~/.lispm/*")' also triggers the helper exception.
-              (let ((lispm-sandbox-custom (list :deny-read '("~/.lispm/*") :allow-write '("."))))
-                (let-alist (json-parse-string
-                            (json-serialize (lispm-sandbox-settings 'custom))
-                            :object-type 'alist :array-type 'list)
-                  (should (member (directory-file-name (file-truename seccomp-dir))
-                                  .filesystem.allowRead)))))
-            ;; 4. Symlinked vendor/seccomp preserves both original and canonical paths.
+              ;; 3. Custom globs: repeated calls, zero-depth `**/', recursive `/*/**', and SRT brackets.
+              (let ((lispm-sandbox-custom
+                     (list :deny-read '("~/.lispm/archive[]" "~/.lispm/**/sandbox" "~/.lispm/*/**")
+                           :allow-write '("."))))
+                (dotimes (_ 2)
+                  (let-alist (json-parse-string
+                              (json-serialize (lispm-sandbox-settings 'custom))
+                              :object-type 'alist :array-type 'list)
+                    (should (member (directory-file-name (file-truename seccomp-dir))
+                                    .filesystem.allowRead))
+                    (should (member (file-truename helper-bin)
+                                    .filesystem.allowRead)))))
+              ;; Zero-depth `**/' matches `~/.lispm/sandbox' directly; `[]' and `[z-a]' are literal.
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/**/b") "/a/b"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/**/b") "/a/x/y/b"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/archive[]") "/a/archive[]"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[!^]") "/a/!"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[!^]") "/a/^"))
+              (should (string-match-p (lispm-sandbox--glob-to-regexp "/a/[z-a]") "/a/[z-a]")))
+            ;; 4. Symlinked vendor/seccomp preserves paths and sets seccomp.applyPath.
             (let* ((sym-target (expand-file-name "real-seccomp" fake-home))
                    (sym-home (make-temp-file "lispm-srt-sym-" t))
                    (lispm-directory (expand-file-name ".lispm/" sym-home))
-                   (sym-seccomp (lispm-sandbox--package-file "vendor/seccomp")))
+                   (sym-seccomp (lispm-sandbox--package-file "vendor/seccomp"))
+                   (sym-bin (expand-file-name "x64/apply-seccomp" sym-target)))
               (unwind-protect
                   (progn
-                    (make-directory (expand-file-name "x64" sym-target) t)
-                    (with-temp-file (expand-file-name "x64/apply-seccomp" sym-target)
-                      (insert "#!/bin/sh\n"))
+                    (make-directory (file-name-directory sym-bin) t)
+                    (with-temp-file sym-bin (insert "#!/bin/sh\n"))
                     (make-directory (file-name-directory sym-seccomp) t)
                     (make-symbolic-link sym-target sym-seccomp)
                     (let ((system-type 'gnu/linux)
@@ -425,17 +437,18 @@ No level lets commands write where Emacs and LispM keep their files."
                         (should (member (directory-file-name (expand-file-name sym-seccomp))
                                         .filesystem.allowRead))
                         (should (member (directory-file-name (file-truename sym-target))
-                                        .filesystem.allowRead)))))
+                                        .filesystem.allowRead))
+                        (should (equal (file-truename sym-bin) .seccomp.applyPath)))))
                 (delete-directory sym-home t)))
-            ;; 5. Glob-character installation path serializes as {path, literal: true}.
-            (let* ((glob-root (expand-file-name "tools/[dev]/" fake-home))
-                   (lispm-directory (expand-file-name ".lispm/" glob-root))
+            ;; 5. Brackets in HOME itself still match literal `~' and serialize as {path, literal: true}.
+            (let* ((bracket-home (expand-file-name "home-[1]" fake-home))
+                   (lispm-directory (expand-file-name ".lispm/" bracket-home))
                    (glob-seccomp (lispm-sandbox--package-file "vendor/seccomp"))
                    (glob-bin (expand-file-name "x64/apply-seccomp" glob-seccomp)))
               (make-directory (file-name-directory glob-bin) t)
               (with-temp-file glob-bin (insert "#!/bin/sh\n"))
               (let ((system-type 'gnu/linux)
-                    (process-environment (cons (concat "HOME=" fake-home) process-environment)))
+                    (process-environment (cons (concat "HOME=" bracket-home) process-environment)))
                 (let-alist (json-parse-string
                             (json-serialize (lispm-sandbox-settings 'high))
                             :object-type 'alist :array-type 'list)
