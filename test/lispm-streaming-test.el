@@ -483,23 +483,6 @@ needs one."
     (cl-letf (((symbol-function 'lispm-secret-get) (lambda (&rest _) nil)))
       (should-error (lispm-api-key backend) :type 'user-error))))
 
-(ert-deftest lispm-test-default-backend-secret ()
-  "A backend whose key the secret store has is one whose key is at hand."
-  (let ((lispm-backends '((gateway :api openai :url "https://gateway.example/v1" :model "m"
-                                   :key (secret . lispm-backend-gateway))))
-        (lispm-backend nil)
-        (checked nil))
-    (cl-letf (((symbol-function 'lispm-secret-get)
-               (lambda (&rest _) (error "Should not call `lispm-secret-get'")))
-              ((symbol-function 'lispm-secret-exists-p)
-               (lambda (id)
-                 (push id checked)
-                 nil)))
-      (should-not (lispm-backend-name)))
-    (should (equal checked '(lispm-backend-gateway)))
-    (cl-letf (((symbol-function 'lispm-secret-exists-p) (lambda (&rest _) t)))
-      (should (eq (lispm-backend-name) 'gateway)))))
-
 (ert-deftest lispm-test-request-features ()
   "First-party extensions are only sent to backends that support them."
   (let ((tools (list '((name . "t") (input_schema (type . "object")))))

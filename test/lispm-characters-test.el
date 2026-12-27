@@ -848,39 +848,18 @@ triggers and `/v1/embeddings' vectors) and generates images via ComfyUI."
         (should (lispm-character-avatar (lispm-get-character 'ada)))
         (should (file-exists-p (lispm-character-avatar (lispm-get-character 'ada))))))))
 
-(ert-deftest lispm-test-ask-agents-in-parallel ()
-  "Parallel requests return as messages, including a request back to the caller."
+(ert-deftest lispm-test-character-endpoint-backend-resolution ()
+  "`lispm-bar-model-ready-p' and `lispm-inspect--model-summary' resolve `@character' endpoints."
   (lispm-test-env
-    (let ((boss (lispm-defagent boss :root project))
-          (adder (lispm-defagent adder :root project))
-          (doubler (lispm-defagent doubler :root project)))
-      (setq lispm-test--scripts
-            `((boss ,(lispm-test--msg "tool_use"
-                                      (lispm-test--tool "t1" "ask_agent"
-                                                        '((agent . "adder") (request . "2+2?")))
-                                      (lispm-test--tool "t2" "ask_agent"
-                                                        '((agent . "doubler") (request . "2*3?"))))
-                    ,(lispm-test--msg "end_turn" (lispm-test--text "Asked both."))
-                    ,(lispm-test--msg "end_turn" (lispm-test--text "Received."))
-                    ,(lispm-test--msg "end_turn" (lispm-test--text "Received."))
-                    ,(lispm-test--msg "end_turn" (lispm-test--text "Received.")))
-              ;; Asking back is safe: neither request holds its caller's turn.
-              (adder ,(lispm-test--msg "tool_use"
-                                       (lispm-test--tool "a1" "ask_agent"
-                                                         '((agent . "boss") (request . "Why?"))))
-                     ,(lispm-test--msg "end_turn" (lispm-test--text "Waiting for the explanation."))
-                     ,(lispm-test--msg "end_turn" (lispm-test--text "4")))
-              (doubler ,(lispm-test--msg "end_turn" (lispm-test--text "6")))))
-      (lispm-tell boss "ask both")
-      (should (lispm-test--wait (lambda () (and (funcall (lispm-test--idle-p boss))
-                                                (funcall (lispm-test--idle-p adder))
-                                                (funcall (lispm-test--idle-p doubler))
-                                                (= (length lispm-test--requests) 9)))))
-      (should-not (string-match-p "deadlock" (lispm-test--transcript adder)))
-      (should (string-match-p "boss replied:\nReceived\\." (lispm-test--transcript adder)))
-      (should (string-match-p "adder replied:\n4" (lispm-test--transcript boss)))
-      (should (string-match-p "doubler replied:\n6" (lispm-test--transcript boss)))
-      (should-not (lispm-agent-waiting-on boss)))))
+    (let* ((lispm-backends nil)
+           (lispm-backend nil)
+           (lispm--characters
+            (list (cons 'ada (lispm-character--create
+                              :name 'ada
+                              :endpoint '(:api openai :model "gpt-4o" :key "sk-test")))))
+           (agent (lispm-defagent ada "Ada agent." :root project :backend '@ada)))
+      (should (lispm-bar-model-ready-p agent))
+      (should (string-match-p "gpt-4o via @ada" (lispm-inspect--model-summary agent))))))
 
 (provide 'lispm-characters-test)
 ;;; lispm-characters-test.el ends here

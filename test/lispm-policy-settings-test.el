@@ -514,28 +514,31 @@ keys kept encrypted with them."
   "A backend whose key is kept encrypted is ready when the store has it,
 asked without decrypting or prompting."
   (lispm-test--with-settings
-    (setf (alist-get 'gateway lispm-backends)
-          '(:api openai :url "https://gateway.example/v1" :model "m"
-            :key (secret . lispm-backend-gateway)))
-    (setq lispm-backend 'gateway)
-    (let ((checked nil))
+    (let ((lispm-backends '((gateway :api openai :url "https://gateway.example/v1" :model "m"
+                                     :key (secret . lispm-backend-gateway))))
+          (lispm-backend nil)
+          (checked nil))
       (cl-letf (((symbol-function 'lispm-secret-get)
                  (lambda (&rest _) (error "Should not decrypt during status check")))
                 ((symbol-function 'lispm-secret-exists-p)
                  (lambda (id) (push id checked) nil)))
+        (should-not (lispm-backend-name))
+        (setq lispm-backend 'gateway)
         (let ((status (lispm-model-status)))
           (should (eq (plist-get status :state) 'no-key))
           (should (equal (plist-get status :message)
                          "No key: set it in LispM's settings."))
-          (should (equal checked '(lispm-backend-gateway))))))
-    (cl-letf (((symbol-function 'lispm-secret-exists-p) (lambda (&rest _) t)))
-      (let ((status (lispm-model-status)))
-        (should (eq (plist-get status :state) 'ready))
-        (should (equal (plist-get status :message)
-                       "Ready; its key is stored encrypted."))))
-    ;; An error checking store availability reports no key at hand.
-    (cl-letf (((symbol-function 'lispm-secret-exists-p) (lambda (&rest _) (error "Locked"))))
-      (should (eq (plist-get (lispm-model-status) :state) 'no-key)))))
+          (should (equal checked '(lispm-backend-gateway lispm-backend-gateway)))))
+      (cl-letf (((symbol-function 'lispm-secret-exists-p) (lambda (&rest _) t)))
+        (let ((lispm-backend nil))
+          (should (eq (lispm-backend-name) 'gateway)))
+        (let ((status (lispm-model-status)))
+          (should (eq (plist-get status :state) 'ready))
+          (should (equal (plist-get status :message)
+                         "Ready; its key is stored encrypted."))))
+      ;; An error checking store availability reports no key at hand.
+      (cl-letf (((symbol-function 'lispm-secret-exists-p) (lambda (&rest _) (error "Locked"))))
+        (should (eq (plist-get (lispm-model-status) :state) 'no-key))))))
 
 (ert-deftest lispm-test-settings-change-hook ()
   "The change hook runs once a setting changed, once for changes made
