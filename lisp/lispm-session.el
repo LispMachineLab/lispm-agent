@@ -663,6 +663,7 @@ is none, a fresh session starts."
             ;; What waits for the agent waits for it in the new session.
             (lispm-inbox-forget agent)
             (lispm-workspace-detach agent)
+            (setf (lispm-agent-session-effort agent) nil)
             (setf (lispm-agent-id agent) (lispm-new-id)))
           (setq file (lispm-session-create-file agent)))
         (prog1 (lispm-session-visit agent file)

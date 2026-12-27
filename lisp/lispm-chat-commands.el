@@ -258,52 +258,51 @@ With a prefix argument, isolate the fork in a hidden Merkle workspace."
       (message "%s" (lispm-tr "%s now uses %s" (lispm-agent-name agent) argument)))))
 
 (defun lispm-chat--effort-support (agent)
-  "Return `supported', `unsupported', or `unknown' for AGENT's backend effort."
+  "Return `sent', `omitted', or `unknown' for AGENT's backend effort field."
   (let ((backend (lispm-backend (lispm-backend-name agent))))
     (cond
      ((null backend) 'unknown)
-     ((eq (plist-get backend :api) 'anthropic) 'supported)
-     ((memq 'reasoning-effort (plist-get backend :features)) 'supported)
-     (t 'unsupported))))
+     ((eq (or (plist-get backend :api) 'anthropic) 'anthropic) 'sent)
+     ((memq 'reasoning-effort (plist-get backend :features)) 'sent)
+     (t 'omitted))))
 
 (defun lispm-chat--effort-status-note (support)
-  "Human-readable note describing backend effort SUPPORT."
+  "Translated note describing whether effort is sent for SUPPORT."
   (pcase support
-    ('supported "advertised by backend; provider may not confirm effective effort")
-    ('unsupported "not advertised by backend; omitted from requests")
-    (_ "no backend configured")))
+    ('sent (lispm-tr "sent in requests; provider may not confirm effective effort"))
+    ('omitted (lispm-tr "not sent; omitted from requests"))
+    (_ (lispm-tr "no backend configured"))))
 
 (defun lispm-chat-effort (agent argument)
   "Show AGENT's requested reasoning effort, or set it for this session to ARGUMENT.
-Validates ARGUMENT against `lispm-efforts' and updates only AGENT's own
-`lispm-agent-effort', leaving other agents and `lispm-effort' unchanged."
+Validates ARGUMENT against `lispm-efforts' and updates only AGENT's
+`lispm-agent-session-effort', leaving role/character defaults, other
+agents, and `lispm-effort' unchanged."
   (let* ((arg (string-trim argument))
          (support (lispm-chat--effort-support agent))
          (note (lispm-chat--effort-status-note support))
-         (backend-name (lispm-backend-name agent)))
+         (backend-name (lispm-backend-name agent))
+         (detail (if backend-name (format "%s: %s" backend-name note) note)))
     (if (string-empty-p arg)
         (let* ((requested (lispm-agent-effort* agent))
-               (scope (if (lispm-agent-effort agent) "session" "default"))
-               (msg (if backend-name
-                        (format "%s effort: %s (%s; %s: %s)"
-                                (lispm-agent-name agent) requested scope backend-name note)
-                      (format "%s effort: %s (%s; %s)"
-                              (lispm-agent-name agent) requested scope note))))
+               (msg (if (lispm-agent-session-effort agent)
+                        (lispm-tr "%s effort: %s (session; %s)"
+                                  (lispm-agent-name agent) requested detail)
+                      (lispm-tr "%s effort: %s (default; %s)"
+                                (lispm-agent-name agent) requested detail))))
           (message "%s" msg)
           msg)
       (let ((level (downcase arg)))
         (unless (assoc level lispm-efforts)
-          (user-error "Unknown effort %S (expected one of: %s)"
-                      arg (mapconcat #'car lispm-efforts ", ")))
-        (setf (lispm-agent-effort agent) level)
+          (user-error "%s"
+                      (lispm-tr "Unknown effort %s (expected one of: %s)"
+                                arg (mapconcat #'car lispm-efforts ", "))))
+        (setf (lispm-agent-session-effort agent) level)
         (when (buffer-live-p (lispm-agent-view agent))
           (with-current-buffer (lispm-agent-view agent)
             (lispm-chat-redraw-now)))
-        (let ((msg (if backend-name
-                       (format "%s effort set to %s for this session (%s: %s)"
-                               (lispm-agent-name agent) level backend-name note)
-                     (format "%s effort set to %s for this session (%s)"
-                             (lispm-agent-name agent) level note))))
+        (let ((msg (lispm-tr "%s effort set to %s for this session (%s)"
+                             (lispm-agent-name agent) level detail)))
           (message "%s" msg)
           msg)))))
 

@@ -665,35 +665,44 @@ completes arguments, and governs outside-root write approval."
         (delete-directory outside t)))))
 
 (ert-deftest lispm-test-chat-effort-command ()
-  "Session-scoped `/effort' inspects, validates, completes, and applies effort."
+  "Session-scoped `/effort' inspects, validates, completes, resets on `/clear', and applies effort."
   (lispm-test--with-settings
     (let* ((lispm-effort "medium")
            (lispm-backends
             '((oa-supported :api openai :url "http://example.invalid/v1"
                             :model "m1" :features (streaming reasoning-effort))
               (oa-plain :api openai :url "http://example.invalid/v1"
-                        :model "m2" :features (streaming))))
+                        :model "m2" :features (streaming))
+              (anth-default :url "http://example.invalid" :model "c1" :features (streaming))))
            (root (make-temp-file "lispm-effort-root-" t))
            (a1 (lispm-agent--create :name "effort-a1" :role 'assistant :root root
-                                    :backend 'oa-supported :model "m1"))
+                                    :backend 'oa-supported :model "m1" :effort "low"
+                                    :standing t))
            (a2 (lispm-agent--create :name "effort-a2" :role 'assistant :root root
                                     :backend 'oa-plain :model "m2"))
+           (a3 (lispm-agent--create :name "effort-a3" :role 'assistant :root root
+                                    :backend 'anth-default :model "c1"))
            (messages nil))
       (unwind-protect
           (cl-letf (((symbol-function 'message)
                      (lambda (fmt &rest args)
                        (push (apply #'format fmt args) messages))))
-            ;; 1. Inspect with no argument shows requested effort and backend support.
+            ;; 1. Inspect with no argument shows requested effort and client send status.
             (lispm-chat-command a1 "/effort")
-            (should (string-search "medium" (car messages)))
-            (should (string-search "advertised by backend" (car messages)))
+            (should (string-search "low" (car messages)))
+            (should (string-search "sent in requests" (car messages)))
             (should (string-search "may not confirm effective effort" (car messages)))
             (lispm-chat-command a2 "/effort")
-            (should (string-search "not advertised by backend" (car messages)))
-            ;; 2. Set effort on a1 only; a2 and global `lispm-effort' stay unchanged.
+            (should (string-search "not sent; omitted from requests" (car messages)))
+            ;; Missing `:api' defaults to `anthropic', which always sends effort.
+            (lispm-chat-command a3 "/effort")
+            (should (string-search "sent in requests" (car messages)))
+            ;; 2. Set effort on a1 only; role default, a2, and global `lispm-effort' stay unchanged.
             (lispm-chat-command a1 "/effort high")
-            (should (equal (lispm-agent-effort a1) "high"))
-            (should-not (lispm-agent-effort a2))
+            (should (equal (lispm-agent-session-effort a1) "high"))
+            (should (equal (lispm-agent-effort a1) "low"))
+            (should (equal (lispm-agent-effort* a1) "high"))
+            (should-not (lispm-agent-session-effort a2))
             (should (equal lispm-effort "medium"))
             ;; 3. Next request includes `reasoning_effort' on supported backend, omits on unsupported.
             (let* ((env1 (lispm-api-request (lispm-backend (lispm-backend-name a1))
@@ -708,14 +717,20 @@ completes arguments, and governs outside-root write approval."
               (should-not (assq 'reasoning_effort body2)))
             ;; 4. Invalid choice signals user-error and leaves previous selection intact.
             (should-error (lispm-chat-command a1 "/effort turbo") :type 'user-error)
-            (should (equal (lispm-agent-effort a1) "high"))
-            ;; 5. Chat completion offers `lispm-efforts' keys.
+            (should (equal (lispm-agent-effort* a1) "high"))
+            ;; 5. Fresh session on standing agent clears session override back to role default.
+            (lispm-session-buffer a1 t)
+            (should-not (lispm-agent-session-effort a1))
+            (should (equal (lispm-agent-effort* a1) "low"))
+            ;; 6. Chat completion offers `lispm-efforts' keys.
             (with-temp-buffer
               (setq-local lispm-chat-input-start (point-min))
               (insert "/effort ")
               (let ((capf (lispm-chat-complete)))
                 (should capf)
                 (should (equal (nth 2 capf) (mapcar #'car lispm-efforts))))))
+        (when (buffer-live-p (lispm-agent-buffer a1))
+          (kill-buffer (lispm-agent-buffer a1)))
         (delete-directory root t)))))
 
 (ert-deftest lispm-test-settings-memory ()

@@ -237,7 +237,7 @@ Each is called with the character's name and `defined' or `removed'.")
   ;; Identity (inherits name id role root character waiting-on from `lispm-principal').
   standing                   ; non-nil for agents declared with `lispm-defagent'
   ;; Capabilities, copied from its role (inherits tools policy ceiling from `lispm-principal').
-  description instructions backend model effort
+  description instructions backend model effort session-effort
   ;; Runtime state (inherits allowed loaded-tools from `lispm-principal').
   (state 'idle)              ; idle, requesting, acting, waiting
   status                     ; short description of the current activity
@@ -797,8 +797,10 @@ An entry of `lispm-backends', or a character's own endpoint, named
       (plist-get (lispm-agent-backend* agent) :model)))
 
 (defun lispm-agent-effort* (agent)
-  "Effort level AGENT uses."
-  (or (lispm-agent-effort agent) lispm-effort))
+  "Effort level AGENT uses: session override, agent/role effort, or `lispm-effort'."
+  (or (lispm-agent-session-effort agent)
+      (lispm-agent-effort agent)
+      lispm-effort))
 
 (defun lispm--slug (directory)
   "A file name standing for DIRECTORY: its path with separators replaced."
