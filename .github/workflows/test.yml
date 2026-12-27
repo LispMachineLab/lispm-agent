@@ -43,3 +43,51 @@ jobs:
         run: make compile LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-auth
       - name: Test
         run: make test LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel LISPM_AUTH=.ci-deps/lispm-auth
+
+  windows:
+    name: Windows Emacs 30.1
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-ui
+          path: .ci-deps/lispm-ui
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-kernel
+          path: .ci-deps/lispm-kernel
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-auth
+          path: .ci-deps/lispm-auth
+      - uses: jcs090218/setup-emacs-windows@master
+        with:
+          version: '30.1'
+      - uses: actions/cache@v6
+        with:
+          path: .deps
+          key: agent-deps-win-30.1-${{ hashFiles('lisp/lispm.el', 'test/install-deps.el') }}
+      - name: Install Emacs Lisp dependencies
+        shell: pwsh
+        run: |
+          emacs -Q --batch -L .ci-deps/lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -l test/install-deps.el
+      - name: Check module boundaries and layers
+        shell: pwsh
+        run: |
+          emacs -Q --batch -L test -l test/check-boundaries.el -f lispm-check-boundaries-batch-and-exit
+      - name: Byte-compile
+        shell: pwsh
+        run: |
+          $els = (Get-Content Makefile | Select-String -Pattern 'lispm(?:-[a-z0-9-]+)?\.el\b' -AllMatches).Matches.Value |
+            Select-Object -Unique | Where-Object { Test-Path "lisp/$_" } | ForEach-Object { "lisp/$_" }
+          emacs -Q --batch --eval '(progn (require ''package) (setq package-user-dir (expand-file-name ".deps")) (package-initialize))' `
+            -L .ci-deps/lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L lisp `
+            --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile @els
+      - name: Core ERT tests
+        shell: pwsh
+        run: |
+          emacs -Q --batch --eval '(progn (require ''package) (setq package-user-dir (expand-file-name ".deps")) (package-initialize))' `
+            -L .ci-deps/lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L lisp -L test `
+            -l test/lispm-windows-test.el -l test/lispm-merkle-test.el `
+            --eval '(ert-run-tests-batch-and-exit "^lispm-\\(windows\\|merkle\\)-")'

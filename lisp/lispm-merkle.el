@@ -53,10 +53,10 @@
   "SHA-1 OID of the empty Git Merkle tree.")
 
 (defconst lispm-merkle--git-safe-args
-  '("-c" "core.hooksPath=/dev/null"
-    "-c" "core.fsmonitor=false"
-    "-c" "core.symlinks=false"
-    "-c" "core.autocrlf=false")
+  (list "-c" (concat "core.hooksPath=" null-device)
+        "-c" "core.fsmonitor=false"
+        "-c" "core.symlinks=false"
+        "-c" "core.autocrlf=false")
   "Git config overrides neutralizing hooks, fsmonitor, and symlink filters.")
 
 (defcustom lispm-merkle-auto-snapshot t
@@ -113,6 +113,8 @@ of the turn's `* Assistant' heading."
        (not (string-empty-p rel))
        (not (file-name-absolute-p rel))
        (not (string-prefix-p "/" rel))
+       (not (string-search "\\" rel))
+       (not (string-match-p "\\`[A-Za-z]:" rel))
        (let ((parts (split-string rel "/" nil)))
          (cl-every (lambda (seg)
                      (and (not (string-empty-p seg))
@@ -470,15 +472,42 @@ git $GIT_SAFE for-each-ref --sort=-refname --format='%(refname)' \"$LISPM_REFS\"
 echo \"$tree\""
   "Asynchronous shell pipeline taking a stat-cached Merkle snapshot.")
 
+(defun lispm-merkle--snapshot-direct-async (root store ref same callback)
+  "Take a Merkle snapshot of ROOT into STORE without `sh'/`python3'.
+Pins under REF unless the tree matches SAME, prunes old refs, and calls
+CALLBACK with the resulting tree OID or nil."
+  (run-at-time
+   0 nil
+   (lambda ()
+     (let ((result
+            (condition-case err
+                (let ((tree-oid (lispm-merkle-snapshot root store nil)))
+                  (when (and (lispm-merkle-oid-p tree-oid)
+                             ref
+                             (not (and (stringp same) (equal tree-oid same))))
+                    (lispm-merkle-pin-tree store tree-oid ref)
+                    (lispm-merkle--prune-turn-refs store (file-name-directory ref)))
+                  (and (lispm-merkle-oid-p tree-oid) tree-oid))
+              (error
+               (message "LispM: merkle async snapshot: %S" err)
+               nil))))
+       (with-demoted-errors "LispM: merkle async snapshot: %S"
+         (funcall callback result))))))
+
 (defun lispm-merkle-snapshot-async (root store-dir ref same callback)
   "Take a stat-cached Merkle snapshot of ROOT in STORE-DIR asynchronously.
 Pins under REF unless the tree matches SAME, prunes old refs, and calls
 CALLBACK with the resulting tree OID or nil."
   (let ((store (lispm-merkle-ensure-store store-dir)))
-    (if (lispm-merkle-kernel-use-p store root)
-        (lispm-merkle-kernel-snapshot-async
-         store root ref callback
-         lispm-merkle-ignored-directories lispm-merkle-max-file-size)
+    (cond
+     ((lispm-merkle-kernel-use-p store root)
+      (lispm-merkle-kernel-snapshot-async
+       store root ref callback
+       lispm-merkle-ignored-directories lispm-merkle-max-file-size))
+     ((or (eq system-type 'windows-nt)
+          (not (and (executable-find "sh") (executable-find "python3"))))
+      (lispm-merkle--snapshot-direct-async root store ref same callback))
+     (t
       (let* ((top (file-name-as-directory (expand-file-name root)))
              (index (lispm-merkle--persistent-index store top))
              (list-file (expand-file-name (format "list-%s-%d" (lispm-new-id) (random 100000)) store))
@@ -513,7 +542,7 @@ CALLBACK with the resulting tree OID or nil."
                              (string-trim (with-current-buffer buf (buffer-string))))))
                  (when (buffer-live-p buf) (kill-buffer buf))
                  (when (file-exists-p list-file) (ignore-errors (delete-file list-file)))
-                 (funcall callback (and ok (lispm-merkle-oid-p out) out)))))))))))
+                 (funcall callback (and ok (lispm-merkle-oid-p out) out))))))))))))
 
 ;;;; Org Transcript Integration
 

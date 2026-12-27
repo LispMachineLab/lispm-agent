@@ -120,15 +120,16 @@ than reused with whatever permissions it had."
     (unwind-protect
         (progn
           (set-file-modes temporary #o600)
-          (write-region
-           (json-serialize
-            `((pid . ,(emacs-pid))
-              (workspaceFolders . [,(directory-file-name (lispm-agents-ide-directory session))])
-              (ideName . "Emacs")
-              (transport . "ws")
-              (runningInWindows . :false)
-              (authToken . ,(lispm-agents-ide-token session))))
-           nil temporary nil 'silent)
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region
+             (json-serialize
+              `((pid . ,(emacs-pid))
+                (workspaceFolders . [,(directory-file-name (lispm-agents-ide-directory session))])
+                (ideName . "Emacs")
+                (transport . "ws")
+                (runningInWindows . ,(if (eq system-type 'windows-nt) t :false))
+                (authToken . ,(lispm-agents-ide-token session))))
+             nil temporary nil 'silent))
           (rename-file temporary file t))
       (when (file-exists-p temporary) (delete-file temporary)))))
 

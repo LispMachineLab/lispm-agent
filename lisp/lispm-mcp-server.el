@@ -128,6 +128,9 @@ LispM: those talking with the agents, whose messages reach none of them.")
 (defvar lispm-mcp-server--owned-file nil
   "Absolute descriptor name whose ownership lock this Emacs holds.")
 
+(defvar lispm-mcp-server--owned-fallback nil
+  "Non-nil when ownership was claimed via exclusive owner-file creation.")
+
 (defvar lispm-mcp-server--instance-file nil
   "Absolute per-instance registry descriptor file owned by this Emacs.")
 
@@ -386,7 +389,7 @@ POST /call/NAME answer bin/lispm-tool."
   (condition-case nil
       (with-temp-buffer
         (insert-file-contents (expand-file-name file))
-        (split-string (buffer-string) "\n" t))
+        (mapcar #'string-trim (split-string (buffer-string) "\r?\n" t)))
     (file-error nil)))
 
 (defun lispm-mcp-server--read-file ()
@@ -423,7 +426,8 @@ which keeps `lispm-mcp-server-file' while it runs, or nil."
     (unwind-protect
         (progn
           (set-file-modes temporary #o600)
-          (write-region (concat (string-join lines "\n") "\n") nil temporary nil 'silent)
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region (concat (string-join lines "\n") "\n") nil temporary nil 'silent))
           ;; Readers see the complete old descriptor or the complete new one.
           (rename-file temporary target t))
       (when (file-exists-p temporary) (delete-file temporary)))))
@@ -514,9 +518,39 @@ the primary descriptor or the first live registered server."
                 :url url :token token :pid pid :root nil))
         (car entries))))
 
+(defun lispm-mcp-server--claim-owner-file (owner)
+  "Atomically claim OWNER via exclusive file creation on Windows.
+Return non-nil if claimed, or nil if another live Emacs holds OWNER."
+  (let ((payload (format "%d\n" (emacs-pid)))
+        (coding-system-for-write 'utf-8-unix))
+    (condition-case nil
+        (progn
+          (write-region payload nil owner nil 'silent nil 'excl)
+          t)
+      (file-already-exists
+       (let ((pid (string-to-number (or (car (lispm-mcp-server--read-descriptor owner)) ""))))
+         (unless (lispm-mcp-server--pid-alive-p pid)
+           (ignore-errors (delete-file owner))
+           (condition-case nil
+               (progn
+                 (write-region payload nil owner nil 'silent nil 'excl)
+                 t)
+             (file-already-exists nil))))))))
+
+(defun lispm-mcp-server--release-owner (file)
+  "Release ownership lock or exclusive owner file for FILE."
+  (let ((owner (concat file ".owner")))
+    (if lispm-mcp-server--owned-fallback
+        (progn
+          (condition-case nil (delete-file owner) (file-error nil))
+          (setq lispm-mcp-server--owned-fallback nil))
+      (unlock-file owner))))
+
 (defun lispm-mcp-server--claim ()
   "Claim descriptor ownership atomically, returning nil when already held.
 Emacs's file locks identify the owning process and recover dead owners.
+On Windows, when symlink-based `lock-file' is unavailable, fall back to
+atomic exclusive owner-file creation checking stale PIDs.
 Use a dedicated name, so visiting the descriptor cannot release this lock."
   (let* ((file (expand-file-name lispm-mcp-server-file))
          (owner (concat file ".owner"))
@@ -524,14 +558,25 @@ Use a dedicated name, so visiting the descriptor cannot release this lock."
     (with-file-modes #o700
       (make-directory (file-name-directory file) t))
     (catch 'held
-      (cl-letf (((symbol-function 'ask-user-about-lock)
-                 (lambda (&rest _) (throw 'held nil))))
-        (lock-file owner))
-      ;; Some filesystems cannot create locks.  Never publish without one.
-      (unless (eq (file-locked-p owner) t)
-        (error "Could not claim LispM MCP server ownership: %s" file))
-      (setq lispm-mcp-server--owned-file file)
-      t)))
+      (let ((lock-failed nil))
+        (cl-letf (((symbol-function 'ask-user-about-lock)
+                   (lambda (&rest _) (throw 'held nil))))
+          (condition-case nil
+              (lock-file owner)
+            (file-error (setq lock-failed t))))
+        (cond
+         ((and (not lock-failed) (eq (file-locked-p owner) t))
+          (setq lispm-mcp-server--owned-file file
+                lispm-mcp-server--owned-fallback nil)
+          t)
+         ((eq system-type 'windows-nt)
+          (when (lispm-mcp-server--claim-owner-file owner)
+            (setq lispm-mcp-server--owned-file file
+                  lispm-mcp-server--owned-fallback t)
+            t))
+         (t
+          ;; Some filesystems cannot create locks.  Never publish without one.
+          (error "Could not claim LispM MCP server ownership: %s" file)))))))
 
 (defun lispm-mcp-server--launch ()
   "Create the server HTTP listener, token, and shutdown hook."
@@ -568,7 +613,7 @@ Emacs serves."
             (when (condition-case nil (lispm-mcp-server--claim) (error nil))
               (if (lispm-mcp-server-holder)
                   (progn
-                    (unlock-file (concat lispm-mcp-server--owned-file ".owner"))
+                    (lispm-mcp-server--release-owner lispm-mcp-server--owned-file)
                     (setq lispm-mcp-server--owned-file nil))
                 (lispm-mcp-server--announce)))
             (setq started t))
@@ -594,7 +639,7 @@ Emacs serves."
     (setq lispm-mcp-server--process nil
           lispm-mcp-server--token nil)
     (when lispm-mcp-server--owned-file
-      (unlock-file (concat lispm-mcp-server--owned-file ".owner"))
+      (lispm-mcp-server--release-owner lispm-mcp-server--owned-file)
       (setq lispm-mcp-server--owned-file nil))
     (remove-hook 'kill-emacs-hook #'lispm-mcp-server--stop)))
 

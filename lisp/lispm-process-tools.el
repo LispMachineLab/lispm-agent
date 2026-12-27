@@ -233,7 +233,9 @@ normal tool limit cannot cut JSON or discard trailing failure summaries."
                  :done done :limit lispm-tool-output-limit)))
       ;; Keep relative sandbox rules rooted at the project.  This fixed
       ;; wrapper changes only the target's cwd; no argument becomes code.
-      (when (and confined (not (equal directory (file-name-as-directory root))))
+      (when (and confined
+                 (not (eq system-type 'windows-nt))
+                 (not (equal directory (file-name-as-directory root))))
         (setq command
               (append (list "/bin/sh" "-c" "cd -- \"$1\" || exit; shift; exec \"$@\""
                             "lispm-program-cwd" directory)

@@ -343,25 +343,40 @@ cache_read + cache_write), while each call's `input_tokens' in
             (ignore-errors (lispm-kernel-stop rt))
             nil))))))
 
-(defconst lispm-batch--workspace-files-script
-  "git -c safe.directory='*' ls-files -z --cached --others --exclude-standard 2>/dev/null ||
-find . \\( -name .git -o -name .hg -o -name .svn -o -name CVS -o -name node_modules -o -name vendor -o -name .venv -o -name venv -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -name .tox -o -name .lispm-state \\) -prune -o -type f -print0 2>/dev/null"
-  "Shell snippet listing NUL-separated relative file paths in `default-directory'.")
+(defconst lispm-batch--ignored-directories
+  '(".git" ".hg" ".svn" "CVS" "node_modules" "vendor" ".venv" "venv"
+    "__pycache__" ".pytest_cache" ".mypy_cache" ".ruff_cache" ".tox"
+    ".lispm-state")
+  "Directory basenames excluded when scanning non-git workspaces.")
 
 (defun lispm-batch--workspace-files (root)
   "Return a sorted list of relative file paths under ROOT."
-  (let ((default-directory (file-name-as-directory (expand-file-name root))))
-    (with-temp-buffer
-      (when (ignore-errors
-              (process-file "sh" nil t nil "-c" lispm-batch--workspace-files-script)
-              t)
-        (let (out)
-          (dolist (raw (split-string (buffer-string) "\0" t))
-            (let ((clean (string-remove-prefix "./" raw)))
-              (unless (or (string-empty-p clean)
-                          (string-prefix-p ".lispm-state/" clean))
-                (push clean out))))
-          (sort (delete-dups out) #'string<))))))
+  (let* ((default-directory (file-name-as-directory (expand-file-name root)))
+         (git-result
+          (with-temp-buffer
+            (when (eql 0 (ignore-errors
+                           (process-file
+                            "git" nil '(t nil) nil
+                            "-c" "safe.directory=*"
+                            "ls-files" "-z" "--cached" "--others" "--exclude-standard")))
+              (cons t (split-string (buffer-string) "\0" t)))))
+         (raw-files
+          (if git-result
+              (cdr git-result)
+            (ignore-errors
+              (mapcar (lambda (f) (file-relative-name f default-directory))
+                      (directory-files-recursively
+                       default-directory "" nil
+                       (lambda (dir)
+                         (not (member (file-name-nondirectory (directory-file-name dir))
+                                      lispm-batch--ignored-directories))))))))
+         out)
+    (dolist (raw raw-files)
+      (let ((clean (string-remove-prefix "./" raw)))
+        (unless (or (string-empty-p clean)
+                    (string-prefix-p ".lispm-state/" clean))
+          (push clean out))))
+    (sort (delete-dups out) #'string<)))
 
 (defun lispm-batch--journal-files (agent root)
   "Return relative paths under ROOT touched by AGENT's file tools."
