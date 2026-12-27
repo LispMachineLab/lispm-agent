@@ -10,6 +10,7 @@
 (require 'lispm-core)
 (require 'lispm-sandbox)
 (require 'lispm-algebraic-plan)
+(require 'lispm-merkle-continuation)
 (require 'lispm-turns)
 
 (defun lispm-algebraic-plan-test--agent (id root)
@@ -254,6 +255,128 @@
                 (should (equal lifted '("c1" "c2")))
                 (should (= seen-owner 1001))
                 (should (= (length results) 2))))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-algebraic-plan-test-handler-loop-and-merkle-continuation ()
+  "Verify outer handler loop for :llm/:human suspension and Merkle continuation CAS persistence."
+  (let* ((tmp (make-temp-file "lispm-ap-cont-" t))
+         (lispm-directory (expand-file-name ".lispm-test" tmp))
+         (ws (expand-file-name "ws" tmp))
+         (resumed-with nil)
+         (final-status nil)
+         (final-payload nil)
+         (lispm-algebraic-plan-runner-function
+          (lambda (_rt _plan &rest args)
+            (should (plist-get args :allow-suspend))
+            (funcall (plist-get args :on-result)
+                     'success
+                     (list :ok t
+                           :status :suspended
+                           :handle "kh-test-1"
+                           :requests (list (list :id "l1" :effect :llm :op :llm-complete)
+                                           (list :id "h1" :effect :human :op :human-approve))))))
+         (lispm-algebraic-plan-resume-function
+          (lambda (_rt &rest args)
+            (setq resumed-with (plist-get args :resolutions))
+            (funcall (plist-get args :on-result)
+                     'success
+                     (list :ok t
+                           :status :completed
+                           :results (list (list :id "out" :value "done"))
+                           :staged-patches nil
+                           :stats (list :waves 2 :deduped 0 :cache-hits 0))))))
+    (unwind-protect
+        (progn
+          (make-directory ws t)
+          (make-directory lispm-directory t)
+          ;; 1. Outer handler loop resolves batched :llm and :human and resumes
+          (lispm-algebraic-plan-run-with-handlers
+           'fake-rt '(:call :echo :value 1)
+           :root ws
+           :on-llm (lambda (_req resolve) (funcall resolve "draft-text"))
+           :on-human (lambda (_req resolve) (funcall resolve nil))
+           :on-done (lambda (st pl) (setq final-status st final-payload pl)))
+          (should (eq final-status 'success))
+          (should (eq (plist-get final-payload :status) :completed))
+          (should (equal resumed-with '((:id "l1" :value "draft-text")
+                                        (:id "h1" :value nil))))
+          ;; Suspended payload is never misformatted as completed
+          (should (string-match-p "Plan suspended"
+                                  (lispm-algebraic-plan--format-plan-payload
+                                   (list :status :suspended :handle "kh-1" :requests '(1 2)))))
+          ;; 2. Merkle continuation persistence round-trip & isolation from turn pruning
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) nil)))
+            (let ((payload (list :snapshot-v1 (list :version 1 :workflow-id "wf-1")
+                                 :mac "abcd"
+                                 :host-prompt "Approve?")))
+              (should (stringp (lispm-merkle-continuation-store ws "sess-1" "cont-1" payload)))
+              (should (equal '("cont-1") (lispm-merkle-continuation-list ws "sess-1")))
+              (should (equal payload (lispm-merkle-continuation-load ws "sess-1" "cont-1")))
+              ;; Turn pruning on session prefix must NOT delete refs/merkle/continuations/...
+              (let ((lispm-merkle-keep-turns 0)
+                    (store (lispm-merkle-store-directory ws)))
+                (lispm-merkle--prune-turn-refs store "refs/merkle/sess-1/"))
+              (should (equal payload (lispm-merkle-continuation-load ws "sess-1" "cont-1")))
+              (should (lispm-merkle-continuation-release ws "sess-1" "cont-1"))
+              (should-not (lispm-merkle-continuation-load ws "sess-1" "cont-1"))))
+          ;; 3. Missing handler settles on-done exactly once and aborts abandoned handle (#14, #15)
+          (let* ((done-count 0)
+                 (aborted-handle nil)
+                 (lispm-algebraic-plan-abort-function
+                  (lambda (_rt handle &rest _args) (setq aborted-handle handle))))
+            (lispm-algebraic-plan-run-with-handlers
+             'fake-rt '(:call :echo :value 1)
+             :root ws
+             :on-llm (lambda (_req resolve) (funcall resolve "ok"))
+             :on-human nil
+             :on-done (lambda (st _pl)
+                        (setq done-count (1+ done-count)
+                              final-status st)))
+            (should (= done-count 1))
+            (should (eq final-status 'failed))
+            (should (equal aborted-handle "kh-test-1")))
+          ;; 4. Native kernel Merkle response format (:commit, :tree, (REF OID)) round-trip (#3, #16)
+          (let ((saved-text nil)
+                (stored-ref nil))
+            (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
+                      ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
+                      ((symbol-function 'lispm-merkle-kernel-commit)
+                       (lambda (_store dir _parents ref _msg)
+                         (setq stored-ref ref
+                               saved-text (with-temp-buffer
+                                            (insert-file-contents
+                                             (expand-file-name "continuation.eld" dir))
+                                            (buffer-string)))
+                         (list :commit "0123456789abcdef0123456789abcdef01234567"
+                               :tree "fedcba9876543210fedcba9876543210fedcba98")))
+                      ((symbol-function 'lispm-merkle-kernel-resolve-ref)
+                       (lambda (_store ref)
+                         (when (equal ref stored-ref)
+                           "0123456789abcdef0123456789abcdef01234567")))
+                      ((symbol-function 'lispm-merkle-kernel-commit-info)
+                       (lambda (_store _commit)
+                         (list :tree "fedcba9876543210fedcba9876543210fedcba98")))
+                      ((symbol-function 'lispm-merkle-kernel-materialize)
+                       (lambda (_store _tree target-dir)
+                         (with-temp-file (expand-file-name "continuation.eld" target-dir)
+                           (insert saved-text))
+                         t))
+                      ((symbol-function 'lispm-merkle-kernel-graph)
+                       (lambda (_store)
+                         (list :refs (list (list stored-ref "0123456789abcdef0123456789abcdef01234567")))))
+                      ((symbol-function 'lispm-merkle-kernel-release)
+                       (lambda (_store ref)
+                         (when (equal ref stored-ref)
+                           (setq stored-ref nil)
+                           t))))
+              (let ((payload (list :snapshot-v1 (list :version 1 :workflow-id "wf-native")
+                                   :mac "deadbeef")))
+                (should (equal "0123456789abcdef0123456789abcdef01234567"
+                               (lispm-merkle-continuation-store ws "sess-n" "c1" payload)))
+                (should (equal '("c1") (lispm-merkle-continuation-list ws "sess-n")))
+                (should (equal payload (lispm-merkle-continuation-load ws "sess-n" "c1")))
+                (should (lispm-merkle-continuation-release ws "sess-n" "c1"))
+                (should-not (lispm-merkle-continuation-load ws "sess-n" "c1"))))))
       (delete-directory tmp t))))
 
 (provide 'lispm-algebraic-plan-test)

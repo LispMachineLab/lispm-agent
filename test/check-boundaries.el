@@ -37,7 +37,7 @@
           "lispm-algebraic-plan"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-store" "lispm-tasks"
           "lispm-memory" "lispm-blackboard"
-          "lispm-inbox" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-dag" "lispm-session" "lispm-turns"
+          "lispm-inbox" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-continuation" "lispm-merkle-dag" "lispm-session" "lispm-turns"
           "lispm-conditions" "lispm-monitor"
           "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-agents-kernel-sessions"
