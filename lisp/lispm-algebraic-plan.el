@@ -524,10 +524,13 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
         ((finish-once (status payload &optional abort-handle)
            (unless done-called
              (setq done-called t)
-             (let ((h (or abort-handle active-handle)))
+             (let ((prev active-handle))
                (setq active-handle nil)
-               (when (and (not (eq status 'success)) (stringp h))
-                 (lispm-algebraic-plan--abort runtime h owner-id)))
+               (when (not (eq status 'success))
+                 (when (stringp prev)
+                   (lispm-algebraic-plan--abort runtime prev owner-id))
+                 (when (and (stringp abort-handle) (not (equal abort-handle prev)))
+                   (lispm-algebraic-plan--abort runtime abort-handle owner-id))))
              (funcall on-done status payload)))
          (handler-for-effect (eff)
            (pcase eff

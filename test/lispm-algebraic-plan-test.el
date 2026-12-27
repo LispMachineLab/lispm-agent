@@ -417,7 +417,43 @@
             (funcall late-cb 'success (list :ok t :status :suspended :handle "kh-leaked"
                                             :requests (list (list :id "l2" :effect :llm))))
             (should (member "kh-leaked" aborted))
-            (should (= done-count 1))))
+            (should (= done-count 1)))
+          ;; 6. Synchronous resume installing a second handle before handler throws aborts BOTH (H5)
+          (let* ((done-count 0)
+                 (aborted '())
+                 (lispm-algebraic-plan-runner-function
+                  (lambda (_rt _plan &rest args)
+                    (funcall (plist-get args :on-result)
+                             'success
+                             (list :ok t :status :suspended :handle "kh-sync-1"
+                                   :requests (list (list :id "l1" :effect :llm :op :llm-complete))))))
+                 (lispm-algebraic-plan-resume-function
+                  (lambda (_rt &rest args)
+                    (funcall (plist-get args :on-result)
+                             'success
+                             (list :ok t :status :suspended :handle "kh-sync-2"
+                                   :requests (list (list :id "h2" :effect :human :op :human-approve))))))
+                 (lispm-algebraic-plan-abort-function
+                  (lambda (_rt handle &rest _args) (push handle aborted))))
+            (lispm-algebraic-plan-run-with-handlers
+             'fake-rt '(:call :echo :value 1)
+             :root ws
+             :on-llm (lambda (_req resolve)
+                       (funcall resolve "draft")
+                       (error "post-resolve-crash"))
+             :on-human (lambda (_req _resolve) nil)
+             :on-done (lambda (st _pl)
+                        (setq done-count (1+ done-count)
+                              final-status st)))
+            (should (= done-count 1))
+            (should (eq final-status 'failed))
+            (should (member "kh-sync-1" aborted))
+            (should (member "kh-sync-2" aborted)))
+          ;; 7. Git backend error during continuation release signals instead of returning nil (L1)
+          (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) nil))
+                    ((symbol-function 'lispm-merkle-continuation--git)
+                     (lambda (&rest _args) (cons 128 "fatal: bad object"))))
+            (should-error (lispm-merkle-continuation-release ws "sess-1" "cont-1"))))
       (delete-directory tmp t))))
 
 (provide 'lispm-algebraic-plan-test)
