@@ -229,16 +229,27 @@ was absent, and signals on backend error."
          (store (lispm-merkle-store-directory root)))
     (when (and store (file-directory-p store))
       (if (lispm-merkle-kernel-use-p store)
-          (not (null (lispm-merkle-kernel-release store ref)))
+          (let ((res (lispm-merkle-kernel-call
+                      'merkle-release
+                      (list :store (expand-file-name store) :ref ref))))
+            (unless (eq (car res) 'success)
+              (error "Merkle continuation release %s failed: %s" ref (cdr res)))
+            (not (null (plist-get (cdr res) :released))))
         (when (file-exists-p (expand-file-name "HEAD" (expand-file-name store)))
-          (pcase-let ((`(,chk-exit . _chk-out)
-                       (lispm-merkle-continuation--git store nil nil "rev-parse" "--verify" "--quiet" ref)))
-            (when (eql chk-exit 0)
+          (pcase-let ((`(,chk-exit . ,chk-out)
+                       (lispm-merkle-continuation--git store nil nil "show-ref" "--verify" "--quiet" ref)))
+            (cond
+             ((eql chk-exit 0)
               (pcase-let ((`(,exit . ,out)
                            (lispm-merkle-continuation--git store nil nil "update-ref" "-d" ref)))
                 (unless (eql exit 0)
                   (error "Merkle continuation release %s failed: %s" ref (string-trim out)))
-                t))))))))
+                t))
+             ((and (eql chk-exit 1) (string-empty-p (string-trim chk-out)))
+              nil)
+             (t
+              (error "Merkle continuation release %s check failed: %s"
+                     ref (string-trim chk-out))))))))))
 
 (provide 'lispm-merkle-continuation)
 ;;; lispm-merkle-continuation.el ends here

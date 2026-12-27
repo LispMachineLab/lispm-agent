@@ -536,7 +536,15 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
              (_ nil)))
          (handle-response (status payload)
            (cond
-            (done-called nil)
+            (done-called
+             ;; If an in-flight resume returned a new suspended handle after we
+             ;; already settled (e.g. a handler resolved and then threw/quit),
+             ;; abort that handle immediately so it never leaks server-side.
+             (when (and (eq status 'success)
+                        (eq (plist-get payload :status) :suspended)
+                        (stringp (plist-get payload :handle)))
+               (lispm-algebraic-plan--abort runtime (plist-get payload :handle) owner-id))
+             nil)
             ((not (eq status 'success))
              (finish-once status payload))
             ((eq (plist-get payload :status) :suspended)
@@ -588,13 +596,21 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
                                             :consistency consistency
                                             :owner owner-id
                                             :on-result #'handle-response)
-                                         (error
-                                          (finish-once 'failed (error-message-string err) handle)))))))))
+                                         ((error quit)
+                                          (finish-once 'failed
+                                                       (if (eq (car err) 'quit)
+                                                           "Quit"
+                                                         (error-message-string err))
+                                                       handle)))))))))
                          (condition-case err
                              (funcall handler req resolve-fn)
-                           (error
+                           ((error quit)
                             (setq settled t)
-                            (finish-once 'failed (error-message-string err) handle)))))))))))
+                            (finish-once 'failed
+                                         (if (eq (car err) 'quit)
+                                             "Quit"
+                                           (error-message-string err))
+                                         handle)))))))))))
             (t
              (setq active-handle nil)
              (finish-once 'success payload)))))
@@ -628,8 +644,11 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result."
                                        :workflow-id workflow-id
                                        :owner owner-id
                                        :on-result #'handle-response))
-            (error
-             (finish-once 'failed (error-message-string err)))))))))
+            ((error quit)
+             (finish-once 'failed
+                          (if (eq (car err) 'quit)
+                              "Quit"
+                            (error-message-string err))))))))))
 
 (defun lispm-algebraic-plan--format-plan-payload (payload)
   "Format a `lispm-kernel-plan-run' PAYLOAD into concise text for the agent."

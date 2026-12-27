@@ -364,11 +364,13 @@
                       ((symbol-function 'lispm-merkle-kernel-graph)
                        (lambda (_store)
                          (list :refs (list (list stored-ref "0123456789abcdef0123456789abcdef01234567")))))
-                      ((symbol-function 'lispm-merkle-kernel-release)
-                       (lambda (_store ref)
-                         (when (equal ref stored-ref)
-                           (setq stored-ref nil)
-                           t))))
+                      ((symbol-function 'lispm-merkle-kernel-call)
+                       (lambda (job payload &rest _args)
+                         (should (eq job 'merkle-release))
+                         (if (equal (plist-get payload :ref) stored-ref)
+                             (progn (setq stored-ref nil)
+                                    (cons 'success (list :released t)))
+                           (cons 'success (list :released nil))))))
               (let ((payload (list :snapshot-v1 (list :version 1 :workflow-id "wf-native")
                                    :mac "deadbeef")))
                 (should (equal "0123456789abcdef0123456789abcdef01234567"
@@ -376,7 +378,46 @@
                 (should (equal '("c1") (lispm-merkle-continuation-list ws "sess-n")))
                 (should (equal payload (lispm-merkle-continuation-load ws "sess-n" "c1")))
                 (should (lispm-merkle-continuation-release ws "sess-n" "c1"))
-                (should-not (lispm-merkle-continuation-load ws "sess-n" "c1"))))))
+                (should-not (lispm-merkle-continuation-release ws "sess-n" "c1"))
+                (should-not (lispm-merkle-continuation-load ws "sess-n" "c1")))
+              ;; Native backend error signals instead of returning nil (L1)
+              (cl-letf (((symbol-function 'lispm-merkle-kernel-call)
+                         (lambda (_job _payload &rest _args)
+                           (cons 'failed "native-io-error"))))
+                (should-error (lispm-merkle-continuation-release ws "sess-n" "c1")))))
+          ;; 5. Handler that resolves then throws still aborts late suspended handle; quit is caught (H5)
+          (let* ((done-count 0)
+                 (aborted '())
+                 (late-cb nil)
+                 (lispm-algebraic-plan-runner-function
+                  (lambda (_rt _plan &rest args)
+                    (funcall (plist-get args :on-result)
+                             'success
+                             (list :ok t :status :suspended :handle "kh-first"
+                                   :requests (list (list :id "l1" :effect :llm :op :llm-complete))))))
+                 (lispm-algebraic-plan-resume-function
+                  (lambda (_rt &rest args)
+                    (setq late-cb (plist-get args :on-result))))
+                 (lispm-algebraic-plan-abort-function
+                  (lambda (_rt handle &rest _args) (push handle aborted))))
+            (lispm-algebraic-plan-run-with-handlers
+             'fake-rt '(:call :echo :value 1)
+             :root ws
+             :on-llm (lambda (_req resolve)
+                       (funcall resolve "draft")
+                       (signal 'quit nil))
+             :on-done (lambda (st _pl)
+                        (setq done-count (1+ done-count)
+                              final-status st)))
+            (should (= done-count 1))
+            (should (eq final-status 'failed))
+            (should (member "kh-first" aborted))
+            ;; Late in-flight resume returning a new suspended handle is immediately aborted
+            (should (functionp late-cb))
+            (funcall late-cb 'success (list :ok t :status :suspended :handle "kh-leaked"
+                                            :requests (list (list :id "l2" :effect :llm))))
+            (should (member "kh-leaked" aborted))
+            (should (= done-count 1))))
       (delete-directory tmp t))))
 
 (provide 'lispm-algebraic-plan-test)
