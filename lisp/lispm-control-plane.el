@@ -165,7 +165,8 @@ Optional RUNTIME overrides the lookup from `lispm-control-plane-runtime'."
 
 (defun lispm-control-plane-session (agent-or-id &optional create runtime)
   "Return the `lispm-control-session' for AGENT-OR-ID.
-When CREATE is non-nil, initialize a missing session bound to RUNTIME."
+When CREATE is non-nil, initialize a missing session bound to RUNTIME,
+and bind an existing one to AGENT-OR-ID when that is an agent."
   (let* ((id (lispm-control-plane-session-id agent-or-id))
          (sess (gethash id lispm-control-plane--sessions))
          (resolved-agent (or (and (lispm-agent-p agent-or-id) agent-or-id)
@@ -178,7 +179,12 @@ When CREATE is non-nil, initialize a missing session bound to RUNTIME."
                   :runtime runtime))
       (puthash id sess lispm-control-plane--sessions))
     (when sess
-      (when (and resolved-agent (null (lispm-control-session-agent sess)))
+      ;; A resumed session has a new agent under the same id.  Starting a
+      ;; turn (CREATE) binds it in place of the closed one, which only looks
+      ;; its session up, to cancel it, and must not take it back.
+      (when (and resolved-agent
+                 (or (null (lispm-control-session-agent sess))
+                     (and create (lispm-agent-p agent-or-id))))
         (setf (lispm-control-session-agent sess) resolved-agent))
       (when runtime
         (setf (lispm-control-session-runtime sess) runtime)))
