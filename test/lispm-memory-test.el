@@ -686,11 +686,11 @@ this week stay as they are."
       ;; `lispm-memory-files' includes project and system memory files.
       (should (member mem (lispm-memory-files)))
       (should (member sys-mem (lispm-memory-files)))
-      ;; `lispm-org-refile-targets' prioritizes the agent's own files and deduplicates.
+      ;; `lispm-org-refile-targets' targets file roots (:maxlevel . 0) and deduplicates.
       (let* ((targets (lispm-org-refile-targets agent))
              (files (caar targets)))
         (should (= (length targets) 1))
-        (should (equal (cdar targets) '(:maxlevel . 2)))
+        (should (equal (cdar targets) '(:maxlevel . 0)))
         (should (equal (nth 0 files) mem))
         (should (equal (nth 1 files) tasks))
         (should (member sys-mem files))
@@ -700,14 +700,19 @@ this week stay as they are."
         (with-temp-file char-tasks (insert "* TODO Character task\n"))
         (should (member char-tasks (lispm-agenda-files)))
         (should (member char-tasks (caar (lispm-org-refile-targets agent)))))
-      ;; `lispm-org-capture-templates' defines group + memory + task templates with ID.
+      ;; `lispm-org-capture-templates' uses CREATED, unique task ID, and escaped initial text.
       (let ((templates (lispm-org-capture-templates "x")))
         (should (equal (car (nth 0 templates)) "x"))
         (should (equal (car (nth 1 templates)) "xm"))
         (should (equal (nth 3 (nth 1 templates)) '(file lispm--org-capture-memory-file)))
+        (should (string-match-p ":CREATED: %(lispm-memory-stamp)" (nth 4 (nth 1 templates))))
+        (should (string-match-p "%(lispm--org-capture-initial)" (nth 4 (nth 1 templates))))
         (should (equal (car (nth 2 templates)) "xt"))
         (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file)))
         (should (string-match-p ":ID: %(lispm--org-capture-task-id)" (nth 4 (nth 2 templates)))))
+      ;; Escaping initial region text prevents injected top-level headings.
+      (dlet ((org-capture-plist '(:initial "* Injected heading\nBody")))
+        (should (equal (lispm--org-capture-initial) ",* Injected heading\nBody")))
       ;; Capture target helpers initialize new task files with the LispM TODO workflow,
       ;; and captured tasks with generated IDs participate in `lispm-tasks-update'.
       (let ((default-directory project))

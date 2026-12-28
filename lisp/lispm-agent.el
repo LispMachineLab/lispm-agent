@@ -637,22 +637,21 @@ AGENT is the running agent of the current project, or a new one."
 
 (defun lispm-org-refile-targets (&optional agent)
   "Return an `org-refile-targets' spec for existing LispM memory and task files.
-When AGENT is non-nil (or active in the current buffer), its files come first."
+Targets file roots (`:maxlevel . 0') so refiled entries stay level-1 headings
+for `lispm-memory-entries' (pair with `org-refile-use-outline-path' `file')."
   (let* ((agent (or agent (ignore-errors (lispm-buffer-agent))))
          (preferred (when agent (list (lispm-memory-file agent) (lispm-tasks-file agent)
                                       (lispm-memory-file agent 'role))))
          (files (seq-filter #'file-exists-p
                             (delete-dups (append preferred (lispm-memory-files) (lispm-agenda-files))))))
-    (when files `((,files :maxlevel . 2)))))
+    (when files `((,files :maxlevel . 0)))))
 
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
   (let* ((agent (or (ignore-errors (lispm-buffer-agent)) (lispm--project-agent)))
          (buf (cond
                ((and agent (eq kind 'tasks)) (lispm-tasks-buffer agent))
-               (agent (lispm-memory-visit (lispm-memory-file agent)
-                                          (format "#+title: Memory of %s\n"
-                                                  (abbreviate-file-name (lispm-principal-root agent)))))
+               (agent (lispm-memory-buffer agent))
                ((eq kind 'tasks)
                 (lispm-memory-visit (expand-file-name "tasks.org" (lispm-system-directory))
                                     "#+title: Tasks of the system\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"))
@@ -660,13 +659,10 @@ When AGENT is non-nil (or active in the current buffer), its files come first."
                                       "#+title: Memory of the system\n")))))
     (buffer-file-name buf)))
 
-(defun lispm--org-capture-memory-file ()
-  "Return the initialized `memory.org' file for `org-capture'."
-  (lispm--org-capture-file 'memory))
+(defun lispm--org-capture-memory-file () "Return initialized `memory.org'." (lispm--org-capture-file 'memory))
+(defun lispm--org-capture-tasks-file () "Return initialized `tasks.org'." (lispm--org-capture-file 'tasks))
 
-(defun lispm--org-capture-tasks-file ()
-  "Return the initialized `tasks.org' file for `org-capture'."
-  (lispm--org-capture-file 'tasks))
+(defvar org-capture-plist)
 
 (defun lispm--org-capture-task-id ()
   "Return a unique `Txxxx' task ID for `org-capture'."
@@ -674,15 +670,22 @@ When AGENT is non-nil (or active in the current buffer), its files come first."
          (ids (and (buffer-live-p buf) (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries buf)))))
     (cl-loop for cand = (format "T%04x" (random #x10000)) unless (member cand ids) return cand)))
 
+(defun lispm--org-capture-initial ()
+  "Return escaped `:initial' text for `org-capture' so headings stay in body."
+  (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial))))
+    (if (and (stringp s) (not (string-empty-p (string-trim s))))
+        (org-escape-code-in-string (string-trim s)) "")))
+
 (defun lispm-org-capture-templates (&optional prefix)
   "Return optional `org-capture-templates' entries for LispM curation.
 PREFIX defaults to \"l\", defining `<PREFIX>m' (memory) and `<PREFIX>t' (task)."
   (let ((p (or prefix "l")))
     (list (list p "LispM")
           (list (concat p "m") "Memory insight" 'entry '(file lispm--org-capture-memory-file)
-                "* %?\n:PROPERTIES:\n:CAPTURED: %U\n:END:\n%i\n%a\n" :empty-lines 1)
+                "* %?\n:PROPERTIES:\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-initial)\n%a\n"
+                :empty-lines 1)
           (list (concat p "t") "Task" 'entry '(file lispm--org-capture-tasks-file)
-                "* TODO %?\n:PROPERTIES:\n:ID: %(lispm--org-capture-task-id)\n:CREATED: %U\n:END:\n%i\n%a\n"
+                "* TODO %?\n:PROPERTIES:\n:ID: %(lispm--org-capture-task-id)\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-initial)\n%a\n"
                 :empty-lines 1))))
 
 (defun lispm-agenda ()
