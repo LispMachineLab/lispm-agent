@@ -695,23 +695,42 @@ this week stay as they are."
         (should (equal (nth 1 files) tasks))
         (should (member sys-mem files))
         (should (= (length files) (length (delete-dups (copy-sequence files))))))
-      ;; `lispm-org-capture-templates' defines group + memory + task templates.
+      (let* ((char-tasks (expand-file-name "characters/alice/tasks.org" lispm-directory)))
+        (make-directory (file-name-directory char-tasks) t)
+        (with-temp-file char-tasks (insert "* TODO Character task\n"))
+        (should (member char-tasks (lispm-agenda-files)))
+        (should (member char-tasks (caar (lispm-org-refile-targets agent)))))
+      ;; `lispm-org-capture-templates' defines group + memory + task templates with ID.
       (let ((templates (lispm-org-capture-templates "x")))
         (should (equal (car (nth 0 templates)) "x"))
         (should (equal (car (nth 1 templates)) "xm"))
         (should (equal (nth 3 (nth 1 templates)) '(file lispm--org-capture-memory-file)))
         (should (equal (car (nth 2 templates)) "xt"))
-        (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file))))
-      ;; Capture target helpers resolve to the agent's files inside a project,
-      ;; and fall back to system files outside any project agent.
+        (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file)))
+        (should (string-match-p ":ID: %(lispm--org-capture-task-id)" (nth 4 (nth 2 templates)))))
+      ;; Capture target helpers initialize new task files with the LispM TODO workflow,
+      ;; and captured tasks with generated IDs participate in `lispm-tasks-update'.
       (let ((default-directory project))
         (should (equal (lispm--org-capture-memory-file) mem))
         (should (equal (lispm--org-capture-tasks-file) tasks)))
       (let ((lispm--agents nil)
             (default-directory tmp))
         (should (equal (lispm--org-capture-memory-file) sys-mem))
-        (should (equal (lispm--org-capture-tasks-file)
-                       (expand-file-name "tasks.org" (lispm-system-directory))))))))
+        (let* ((sys-tasks (lispm--org-capture-tasks-file))
+               (buf (find-buffer-visiting sys-tasks)))
+          (should (equal sys-tasks (expand-file-name "tasks.org" (lispm-system-directory))))
+          (should (buffer-live-p buf))
+          (with-current-buffer buf
+            (should (string-match-p "^#\\+todo: TODO NEXT BLOCKED | DONE CANCELLED$"
+                                    (buffer-string)))
+            (let ((id (lispm--org-capture-task-id)))
+              (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" id))
+              (goto-char (point-max))
+              (insert (format "\n* TODO Captured item\n:PROPERTIES:\n:ID: %s\n:END:\n" id))
+              (save-buffer)
+              (let ((sys-agent (lispm-register-agent 'sys-curate :system t)))
+                (lispm-tasks-update sys-agent id "NEXT")
+                (should (equal (plist-get (car (lispm-memory-entries buf)) :todo) "NEXT"))))))))))
 
 (ert-deftest lispm-test-org-transcript-property-creates-drawer ()
   "`lispm-transcript-set-property' creates a missing drawer and deletes in `org-mode'."
