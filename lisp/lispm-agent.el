@@ -672,10 +672,10 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
     (cl-loop for cand = (format "T%04x" (random #x10000)) unless (member cand ids) return cand)))
 
 (defun lispm--org-capture-initial ()
-  "Return escaped `:initial' text for `org-capture' (headings and % stay literal)."
+  "Return escaped `:initial' text for `org-capture'."
   (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial))))
     (if (and (stringp s) (not (string-empty-p (string-trim s))))
-        (replace-regexp-in-string "%" "\\%" (org-escape-code-in-string (string-trim s)) t t) "")))
+        (replace-regexp-in-string "%\\(\\^\\|\\\\[0-9]+\\|\\?\\)" "\\\\%\\1" (org-escape-code-in-string (string-trim s)) t) "")))
 
 (defun lispm-org-capture-templates (&optional prefix)
   "Return optional `org-capture-templates' entries for LispM curation.
