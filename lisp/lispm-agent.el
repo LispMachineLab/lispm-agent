@@ -612,19 +612,38 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
          (files (seq-filter #'file-exists-p
                             (delete-dups (append preferred (lispm-org-memory-files) (lispm-agenda-files))))))
     (when files `((,files :regexp . "\\`a\\`")))))
-(defun lispm--org-after-refile-ensure-task-id ()
-  "Ensure an entry refiled into a LispM `tasks.org' has a unique `ID'."
-  (when-let* ((file (buffer-file-name))
-              ((equal (file-name-nondirectory file) "tasks.org"))
-              ((file-in-directory-p file lispm-directory)))
-    (let* ((pos (save-excursion (org-back-to-heading t) (point)))
-           (cur (org-entry-get pos "ID"))
-           (others (delq nil (mapcar (lambda (e) (unless (= (plist-get e :beg) pos) (plist-get e :id)))
-                                     (lispm-memory-entries (current-buffer))))))
-      (when (or (null cur) (member cur others))
-        (org-entry-put pos "ID" (cl-loop for c = (format "T%04x" (random #x10000)) unless (member c others) return c))))))
+(defvar lispm--org-refile-target-buffer nil "Destination buffer of `org-refile'.")
+(defun lispm--org-note-refile-buffer ()
+  "Record the refile destination buffer for post-refile ID reconciliation."
+  (setq lispm--org-refile-target-buffer (current-buffer)))
+(defun lispm--org-reconcile-task-ids (buffer)
+  "Ensure every top-level heading in LispM `tasks.org' BUFFER has a unique `ID'."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when-let* ((file (buffer-file-name))
+                  ((equal (file-name-nondirectory file) "tasks.org"))
+                  ((file-in-directory-p file lispm-directory)))
+        (save-excursion
+          (save-restriction
+            (widen)
+            (let* ((entries (lispm-memory-entries buffer))
+                   (used (delq nil (mapcar (lambda (e) (plist-get e :id)) entries)))
+                   seen updates)
+              (dolist (e entries)
+                (let ((id (plist-get e :id)))
+                  (if (and id (not (member id seen))) (push id seen)
+                    (let ((fresh (cl-loop for c = (format "T%04x" (random #x10000)) unless (member c used) return c)))
+                      (push fresh used) (push fresh seen) (push (cons (plist-get e :beg) fresh) updates)))))
+              ;; `updates' is in descending position order so earlier positions stay valid.
+              (dolist (u updates) (org-entry-put (car u) "ID" (cdr u))))))))))
+(defun lispm--org-after-refile (&rest _)
+  "Reconcile task IDs in the refile destination after `org-refile' finishes."
+  (let ((buf lispm--org-refile-target-buffer))
+    (setq lispm--org-refile-target-buffer nil)
+    (when buf (lispm--org-reconcile-task-ids buf))))
 (with-eval-after-load 'org-refile
-  (add-hook 'org-after-refile-insert-hook #'lispm--org-after-refile-ensure-task-id))
+  (add-hook 'org-after-refile-insert-hook #'lispm--org-note-refile-buffer)
+  (advice-add 'org-refile :after #'lispm--org-after-refile))
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
   (let* ((agent (or (ignore-errors (lispm-buffer-agent)) (lispm--project-agent)))

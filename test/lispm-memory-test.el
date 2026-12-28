@@ -740,21 +740,34 @@ this week stay as they are."
                    (regexp-quote "[[https://example.com][Doc %^{ann} %\\1]]")
                    filled))
           (should (string-match-p "^,\\* TODO Spurious$" filled))))
-      ;; Refile hook assigns missing task IDs and resolves duplicate ID collisions.
-      (let ((tbuf (find-file-noselect tasks)))
+      ;; Real `org-refile' preserves IDs on same-file moves, resolves duplicate IDs on copy,
+      ;; and assigns unique IDs to every heading in a multi-heading region refile.
+      (let ((tbuf (find-file-noselect tasks))
+            (rfloc (list (file-truename tasks) tasks nil nil)))
         (with-current-buffer tbuf
           (org-mode)
-          (goto-char (point-min))
-          (lispm--org-after-refile-ensure-task-id)
+          (lispm--org-reconcile-task-ids tbuf)
           (let ((first-id (org-entry-get (point-min) "ID")))
             (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" first-id))
-            (goto-char (point-max))
-            (insert (format "\n* TODO Duplicate\n:PROPERTIES:\n:ID: %s\n:END:\n" first-id))
-            (org-back-to-heading t)
-            (lispm--org-after-refile-ensure-task-id)
-            (let ((second-id (org-entry-get nil "ID")))
-              (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" second-id))
-              (should-not (equal second-id first-id))))))
+            ;; Same-file move preserves the task's original ID.
+            (goto-char (point-min))
+            (org-refile nil nil rfloc)
+            (should (equal (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries tbuf))
+                           (list first-id)))
+            ;; Multi-heading region refile from another buffer assigns unique IDs to all tasks.
+            (with-temp-buffer
+              (org-mode)
+              (insert (format "* TODO Region one\n:PROPERTIES:\n:ID: %s\n:END:\n* TODO Region two\n" first-id))
+              (set-mark (point-min))
+              (goto-char (point-max))
+              (let ((transient-mark-mode t) (mark-active t))
+                (org-refile nil nil rfloc)))
+            (let ((ids (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries tbuf))))
+              (should (= (length ids) 3))
+              (should (member first-id ids))
+              (should (= (length ids) (length (delete-dups (copy-sequence ids)))))
+              (dolist (id ids)
+                (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" id)))))))
       ;; Capture target helpers initialize new task files with the LispM TODO workflow,
       ;; and captured tasks with generated IDs participate in `lispm-tasks-update'.
       (let ((default-directory project))
