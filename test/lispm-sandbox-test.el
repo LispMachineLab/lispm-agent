@@ -381,21 +381,28 @@ make the directories they need, readable by the user alone."
               (let ((filesystem (plist-get (lispm-sandbox-settings 'high) :filesystem)))
                 (should (equal (plist-get filesystem :allowWrite)
                                (vector "." (lispm-sandbox--tmpdir t))))))
+            ;; Status inspection also creates no directories.
+            (let ((before (funcall snapshot)))
+              (lispm-sandbox-srt-status)
+              (should (equal (funcall snapshot) before)))
             ;; Execution-time calls still make the directories they need,
-            ;; owned and readable by the user alone (mode 700).
+            ;; owned and readable by the user alone (mode 700 on POSIX).
             (should-not (file-directory-p (lispm-sandbox--directory "run" t)))
             (dolist (name '(nil "run" "settings" "srt"))
               (let ((dir (lispm-sandbox--directory name)))
                 (should (file-directory-p dir))
-                (should (= (logand (file-modes dir) #o777) #o700))))
+                (unless (eq system-type 'windows-nt)
+                  (should (= (logand (file-modes dir) #o777) #o700)))))
             (let ((dir (lispm-sandbox--tmpdir)))
               (should (file-directory-p dir))
-              (should (= (logand (file-modes dir) #o777) #o700)))
+              (unless (eq system-type 'windows-nt)
+                (should (= (logand (file-modes dir) #o777) #o700))))
             ;; The settings file is written into the created settings
             ;; directory, private as well.
-            (should (= (logand (file-modes (lispm-sandbox--settings-file "{}"))
-                               #o777)
-                       #o600)))
+            (let ((settings-file (lispm-sandbox--settings-file "{}")))
+              (should (file-regular-p settings-file))
+              (unless (eq system-type 'windows-nt)
+                (should (= (logand (file-modes settings-file) #o777) #o600)))))
         (delete-directory tmp t)))))
 
 (ert-deftest lispm-test-shell-short-option-classification ()

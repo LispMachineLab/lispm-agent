@@ -615,7 +615,7 @@ When NO-CREATE is non-nil, the sandbox directory is not made."
 
 (defun lispm-sandbox--installed ()
   "The version of the srt LispM installed, or nil."
-  (let ((file (lispm-sandbox--package-file "package.json")))
+  (let ((file (lispm-sandbox--package-file "package.json" t)))
     (when (file-readable-p file)
       (with-temp-buffer
         (insert-file-contents file)
@@ -653,7 +653,7 @@ When NO-CREATE is non-nil, the sandbox directory is not made."
         (list program))
     (when-let* (((equal (lispm-sandbox--installed) lispm-sandbox-srt-version))
                 (node (lispm-sandbox--supported-node)))
-      (list node (lispm-sandbox--package-file "dist/cli.js")))))
+      (list node (lispm-sandbox--package-file "dist/cli.js" t)))))
 
 (defun lispm-sandbox-srt-status ()
   "Whether srt can run, for those who show it.
