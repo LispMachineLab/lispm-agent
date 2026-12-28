@@ -452,7 +452,11 @@
             (should (stringp sent-json))
             (let-alist (json-parse-string sent-json :object-type 'alist :array-type 'list)
               (should (null .network.allowedDomains))
-              (should (equal .filesystem.allowWrite '(".")))))
+              (should (equal .filesystem.allowWrite '("."))))
+            ;; Invalid rules still signal `lispm-sandbox-error' rather than being swallowed.
+            (let ((lispm-sandbox-level 'custom)
+                  (lispm-sandbox-custom '(:allowed-domains ("*"))))
+              (should-error (lispm-sandbox--changed) :type 'lispm-sandbox-error)))
         (delete-directory root t)))))
 
 (provide 'lispm-security-test)

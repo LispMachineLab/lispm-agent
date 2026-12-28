@@ -799,11 +799,12 @@ with its `lispm-sandbox-run-command', then give it to
       (let ((srt (lispm-sandbox--ready))
             (file (lispm-sandbox--settings-file (json-serialize settings)))
             (fifo (lispm-sandbox--fifo)))
-        (setf (lispm-sandbox-run-fifo run) fifo
-              ;; srt reads level changes from descriptor 3, the pipe's
-              ;; reading end.  Its temporary directory is ours.
-              (lispm-sandbox-run-command run)
-              (lispm-sandbox--wrap-command command srt file fifo))))
+        (condition-case err
+            (let ((wrapped (lispm-sandbox--wrap-command command srt file fifo)))
+              (setf (lispm-sandbox-run-fifo run) fifo
+                    (lispm-sandbox-run-command run) wrapped))
+          (error (ignore-errors (delete-file fifo))
+                 (signal (car err) (cdr err))))))
     run))
 
 (defun lispm-sandbox-prepare-async (command callback &optional level name extra)
@@ -902,13 +903,10 @@ nothing ran."
                    (when-let* ((rules (lispm-sandbox-merge-rules
                                        (lispm-sandbox-rules nil)
                                        (lispm-sandbox-run-extra run))))
-                     (condition-case nil
-                         (progn
-                           (lispm-sandbox--check rules)
-                           (setq fallback t)
-                           `(:network ,(lispm-sandbox--network-settings rules)
-                             :filesystem ,run-fs))
-                       (lispm-sandbox-error nil)))))))
+                     (lispm-sandbox--check rules)
+                     (setq fallback t)
+                     `(:network ,(lispm-sandbox--network-settings rules)
+                       :filesystem ,run-fs))))))
           (when (and settings (lispm-sandbox--send run (json-serialize settings)))
             (push run sent))
           ;; File rules are fixed when a process starts, and so is
