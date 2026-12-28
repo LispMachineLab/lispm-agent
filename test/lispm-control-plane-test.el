@@ -483,5 +483,42 @@
             (should (equal '("c-veto") prompted))))
       (lispm-control-plane-reset))))
 
+(ert-deftest lispm-control-plane-rebinds-resumed-agent ()
+  "A session closed mid-turn and resumed gets the events of its next turn."
+  (lispm-test-env
+    (unwind-protect
+        (let* ((lispm-control-plane-mode 'kernel)
+               (lispm-api-function #'lispm-api-stream)
+               (sent nil)
+               (lispm-control-plane-send-function (lambda (_rt form) (push form sent)))
+               (turns (lambda () (cl-count 'agent-turn sent :key #'car)))
+               (closed (lispm-start 'assistant project))
+               (id (lispm-agent-id closed)))
+          (lispm-tell closed "first")
+          (should (lispm-test--wait (lambda () (= 1 (funcall turns)))))
+          (kill-buffer (lispm-agent-buffer closed))
+          (let ((agent (lispm-resume-session id)))
+            (should-not (eq agent closed))
+            (lispm-tell agent "continue")
+            (should (lispm-test--wait (lambda () (= 2 (funcall turns)))))
+            ;; Looking the session up for the closed agent leaves it bound.
+            (should (eq agent (lispm-control-session-agent
+                               (lispm-control-plane-session closed nil))))
+            (lispm-control-plane-handle-frame
+             nil
+             `(turn-event ,id
+                          (:seq 1 :epoch 10 :turn-id "t2" :step 1 :type :step-response
+                                :stop-reason "end_turn"
+                                :usage (:input-tokens 1 :output-tokens 1)
+                                :blocks ((:type :text :text "Still here.")))))
+            (lispm-control-plane-handle-frame
+             nil
+             `(turn-event ,id
+                          (:seq 2 :epoch 10 :turn-id "t2" :step 1 :type :turn-done
+                                :stop-reason "end_turn" :text "Still here.")))
+            (should (eq (lispm-agent-state agent) 'idle))
+            (should (string-match-p "Still here\\." (lispm-test--transcript agent)))))
+      (lispm-control-plane-reset))))
+
 (provide 'lispm-control-plane-test)
 ;;; lispm-control-plane-test.el ends here
