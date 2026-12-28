@@ -626,15 +626,12 @@ AGENT is the running agent of the current project, or a new one."
 
 (defun lispm-agenda-files ()
   "Task files of projects, characters, and system, for `org-agenda-files'."
-  (append (file-expand-wildcards (expand-file-name "projects/*/tasks.org" lispm-directory))
-          (file-expand-wildcards (expand-file-name "characters/*/tasks.org" lispm-directory))
-          (file-expand-wildcards (expand-file-name "system/tasks.org" lispm-directory))))
-
+  (mapcan (lambda (p) (file-expand-wildcards (expand-file-name p lispm-directory)))
+          '("projects/*/tasks.org" "characters/*/tasks.org" "system/tasks.org")))
 (defun lispm-org-memory-files ()
   "Existing `memory.org' paths across projects, roles, characters, and system."
   (mapcan (lambda (p) (file-expand-wildcards (expand-file-name p lispm-directory)))
           '("projects/*/memory.org" "system/memory.org" "roles/*/memory.org" "characters/*/memory.org")))
-
 (defun lispm-org-refile-targets (&optional agent)
   "Return an `org-refile-targets' spec for existing LispM memory and task files.
 Targets file roots (`:regexp . \"\\\\`a\\\\`\"') so refiled entries stay level-1
@@ -645,7 +642,6 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
          (files (seq-filter #'file-exists-p
                             (delete-dups (append preferred (lispm-org-memory-files) (lispm-agenda-files))))))
     (when files `((,files :regexp . "\\`a\\`")))))
-
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
   (let* ((agent (or (ignore-errors (lispm-buffer-agent)) (lispm--project-agent)))
@@ -661,33 +657,32 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
 (defun lispm--org-capture-memory-file () "Return initialized `memory.org'." (lispm--org-capture-file 'memory))
 (defun lispm--org-capture-tasks-file () "Return initialized `tasks.org'." (lispm--org-capture-file 'tasks))
 (defvar org-capture-plist)
+(defvar org-store-link-plist)
 (defun lispm--org-capture-task-id ()
   "Return a unique `Txxxx' task ID for `org-capture'."
   (let* ((buf (or (and (boundp 'org-capture-plist) (plist-get org-capture-plist :buffer)) (current-buffer)))
          (ids (and (buffer-live-p buf) (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries buf)))))
     (cl-loop for cand = (format "T%04x" (random #x10000)) unless (member cand ids) return cand)))
-
-(defun lispm--org-capture-initial ()
-  "Return escaped `:initial' text for `org-capture'."
-  (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial)))
+(defun lispm--org-capture-prop (key &optional escape-headings)
+  "Return escaped `org-capture' property KEY from link or capture plist."
+  (let ((s (or (and (boundp 'org-store-link-plist) (plist-get org-store-link-plist key))
+               (and (boundp 'org-capture-plist) (plist-get org-capture-plist key))))
         (re (if (and (fboundp 'org-version) (version<= "9.8" (org-version)))
-                "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[0-9]+\\)"
-              "\\(\\\\*\\)%\\(\\^\\|\\\\[0-9]+\\)")))
-    (if (and (stringp s) (not (string-empty-p (string-trim s))))
+                "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[0-9]+\\)" "\\(\\\\*\\)%\\(\\^\\|\\\\[0-9]+\\)")))
+    (if (and (stringp s) (not (string-empty-p (string-trim s))) (not (equal s "[[]]")))
         (replace-regexp-in-string
          re (lambda (m) (concat (make-string (1+ (* 2 (length (match-string 1 m)))) ?\\) "%" (match-string 2 m)))
-         (org-escape-code-in-string (string-trim s)) t t) "")))
-
+         (if escape-headings (org-escape-code-in-string (string-trim s)) (string-trim s)) t t) "")))
 (defun lispm-org-capture-templates (&optional prefix)
   "Return optional `org-capture-templates' entries for LispM curation.
 PREFIX defaults to \"l\", defining `<PREFIX>m' (memory) and `<PREFIX>t' (task)."
   (let ((p (or prefix "l")))
     (list (list p "LispM")
           (list (concat p "m") "Memory insight" 'entry '(file lispm--org-capture-memory-file)
-                "* %?\n:PROPERTIES:\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-initial)\n%a\n"
+                "* %?\n:PROPERTIES:\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-prop :initial t)\n%(lispm--org-capture-prop :annotation)\n"
                 :empty-lines 1)
           (list (concat p "t") "Task" 'entry '(file lispm--org-capture-tasks-file)
-                "* TODO %?\n:PROPERTIES:\n:ID: %(lispm--org-capture-task-id)\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-initial)\n%a\n"
+                "* TODO %?\n:PROPERTIES:\n:ID: %(lispm--org-capture-task-id)\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-prop :initial t)\n%(lispm--org-capture-prop :annotation)\n"
                 :empty-lines 1))))
 
 (defun lispm-agenda ()
