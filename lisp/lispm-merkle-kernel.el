@@ -37,7 +37,6 @@
 (declare-function lispm-kernel-dispatch "lispm-kernel" (runtime))
 (declare-function lispm-kernel-local-path "lispm-kernel" (path))
 (declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
-(declare-function lispm-kernel-exec--runtime "lispm-kernel-exec" (&optional job directory))
 
 (defcustom lispm-merkle-backend 'auto
   "Storage and execution backend for `lispm-merkle'.
@@ -61,11 +60,9 @@
 
 (defun lispm-merkle-kernel--default-runtime (&optional directory)
   "Return the active kernel runtime for DIRECTORY, or nil."
-  (let ((finder (cond ((fboundp 'lispm-kernel-exec-runtime) #'lispm-kernel-exec-runtime)
-                      ((fboundp 'lispm-kernel-exec--runtime) #'lispm-kernel-exec--runtime))))
-    (when finder
-      (or (funcall finder :merkle-snapshot directory)
-          (funcall finder :exec directory)))))
+  (when (fboundp 'lispm-kernel-exec-runtime)
+    (or (lispm-kernel-exec-runtime :merkle-snapshot directory)
+        (lispm-kernel-exec-runtime :exec directory))))
 
 (defun lispm-merkle-kernel--runtime-dispatching-p (rt)
   "Return non-nil when kernel runtime RT is actively dispatching a callback."

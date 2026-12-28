@@ -593,7 +593,7 @@ is abandoned if the turn of AGENT in which it started ends meanwhile."
 
 (declare-function lispm-kernel-search-files "lispm-kernel-exec")
 (declare-function lispm-kernel-exec--submit "lispm-kernel-exec")
-(declare-function lispm-kernel-exec--runtime "lispm-kernel-exec")
+(declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
 (defvar lispm-kernel-exec-mode)
 
 (defun lispm-tools--search-via-kernel (agent regexp clean-pat case-fold files glob glob-dir
@@ -682,8 +682,8 @@ the unsaved contents of files open in Emacs."
          (ere (lispm-tools--ere-regexp clean-pat))
          (target (lispm-tools-file (or path ".")))
          (remote-kernel (and (file-remote-p target)
-                             (fboundp 'lispm-kernel-exec--runtime)
-                             (lispm-kernel-exec--runtime :search-files target)))
+                             (fboundp 'lispm-kernel-exec-runtime)
+                             (lispm-kernel-exec-runtime :search-files target)))
          (remote-async (and (file-remote-p target)
                             (file-directory-p target)
                             ere
