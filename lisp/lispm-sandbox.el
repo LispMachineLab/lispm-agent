@@ -20,57 +20,27 @@
 ;;; Commentary:
 
 ;; Agents' shell commands (run_shell) and MCP servers can run in
-;; Anthropic's sandbox runtime, srt
-;; (https://github.com/anthropics/sandbox-runtime).  The operating
-;; system then enforces what they may read, write and reach on the
-;; network (sandbox-exec on macOS, bubblewrap on Linux), for them and
-;; for every process they start.  Emacs itself stays outside: it holds
-;; the configuration, and turns `lispm-sandbox-level' into srt's
-;; settings whenever it starts one of those processes.
+;; Anthropic's sandbox runtime, srt (sandbox-exec on macOS, bubblewrap
+;; on Linux).  Emacs stays outside, holds configuration, and turns
+;; `lispm-sandbox-level' into srt settings when starting processes.
 ;;
-;; There are four levels, from none to the strictest, and your own:
+;; Levels: none (unconfined default), low (deny secrets; write project,
+;; tmp, caches; allow registries/code hosts/allowed domains), middle
+;; (deny secrets; write project and tmp; allow only allowed domains),
+;; high (read only project, git config, system; write project; no net),
+;; custom (rules in `lispm-sandbox-custom', edited via
+;; `lispm-sandbox-customize').
 ;;
-;;   none    no sandbox, the default: commands may do anything you can;
-;;   low     read everything but secrets (`lispm-sandbox-secrets'); write
-;;           the project, temporary files and package caches; reach
-;;           package registries, code hosts and the domains of
-;;           `lispm-sandbox-allowed-domains';
-;;   middle  read everything but secrets; write the project and temporary
-;;           files; reach only `lispm-sandbox-allowed-domains';
-;;   high    read only the project, git's configuration and the system;
-;;           write only the project; no network;
-;;   custom  the rules of `lispm-sandbox-custom': what may be read and
-;;           written, which domains reached, and whether local ports,
-;;           Unix sockets, terminals and Apple Events may be used.  M-x
-;;           lispm-sandbox-customize edits them, starting from a level's.
-;;
-;; Choose one with M-x lispm-sandbox-set-level, or /sandbox in a chat.
-;; Processes started afterwards run at the new level.  Running ones
-;; get its network rules at once, through srt's --control-fd; their
-;; file rules were fixed when they started, so they keep those until
-;; they are started again.  An MCP server's :sandbox gives it a level
-;; of its own (see `lispm-mcp-servers'), and a service its level and
-;; the rules it needs on top of the level's (see lispm-services.el).
-;;
-;; The first time a level other than none is used, LispM installs
-;; version `lispm-sandbox-srt-version' of srt with npm (Node.js 22.12 or
-;; later) into the sandbox/ directory of `lispm-directory'; set
-;; `lispm-sandbox-srt-program' to run an srt of your own instead.  On
-;; Linux srt also needs bubblewrap, socat and ripgrep.  Until srt is
-;; there, commands that should be sandboxed fail rather than run
-;; outside it.
-;;
-;; Emacs Lisp is not confined.  eval_elisp (permission class `exec')
-;; can do whatever Emacs can, change the level included, so keep that
-;; class at ask or deny when the sandbox matters.  Sandboxed commands
-;; may never write where Emacs and LispM keep their configuration and
-;; records (`lispm-sandbox--protected'), nor see the Emacs server's
-;; socket and authentication files (`lispm-sandbox--server-places'),
-;; so emacsclient cannot carry a command into the running Emacs; a
-;; rule that would open that socket is refused.  A level that
-;; confines (`lispm-sandbox-confines-p') is what lets the user allow
-;; every later command at once (see `lispm-tools-allowance').  A
-;; project commands may write can still hold files Emacs loads.
+;; Choose a level with `lispm-sandbox-set-level' or /sandbox.  Running
+;; processes receive network updates via srt's --control-fd; file rules
+;; apply to newly started processes.  MCP servers and services can set
+;; per-server levels and extra rules.  First use of a non-none level
+;; installs `lispm-sandbox-srt-version' into `lispm-directory'/sandbox/
+;; (or uses `lispm-sandbox-srt-program').  Until srt is ready, sandboxed
+;; commands fail closed.  Emacs Lisp (`eval_elisp') is not confined;
+;; protected paths (`lispm-sandbox--protected') and Emacs server places
+;; (`lispm-sandbox--server-places') are always shielded from sandboxed
+;; processes.
 
 ;;; Code:
 
@@ -170,32 +140,14 @@ middle they are all there is.  Entries are as for the registries."
   :type '(repeat string))
 
 (defcustom lispm-sandbox-custom nil
-  "The rules of the sandbox level `custom', or nil for those of `middle'.
-A plist, each of whose keys may be left out:
-
-  :deny-read        files and directories commands may not read;
-  :allow-read       places inside those that they may read after all;
-  :allow-write      where they may write, and nowhere else;
-  :deny-write       places inside those that they may not write;
-  :allowed-domains  the domains they may reach, and no others;
-  :denied-domains   domains refused even when allowed;
-  :local-binding    non-nil to let them serve on local ports and reach
-                    the local ones of this machine;
-  :unix-sockets     Unix sockets they may connect to, such as
-                    /var/run/docker.sock, which may well let them out;
-                    never the Emacs server's, which is refused;
-  :pty              non-nil to let them use pseudo-terminals (macOS);
-  :apple-events     non-nil to let them send Apple Events and open
-                    applications (macOS), which then run outside the
-                    sandbox.
-
-Entries are srt's: file names relative to the project, or globs
-such as **/.env in the read rules; domains such as example.com,
-*.example.com (its subdomains) or example.com:443.  Whatever the
-rules, commands may write their temporary directory, never where
-Emacs and LispM keep their files, and never see the Emacs server's
-socket or keys.  `lispm-sandbox-customize' edits the rules, starting
-from those of a level."
+  "Rules of sandbox level `custom', or nil for those of `middle'.
+A plist with optional keys: `:deny-read', `:allow-read', `:allow-write',
+`:deny-write', `:allowed-domains', `:denied-domains', `:local-binding',
+`:unix-sockets' (never the Emacs server socket), `:pty' (macOS), and
+`:apple-events' (macOS).  Entries follow srt syntax (project-relative
+paths/globs, domains like example.com or *.example.com).  Commands can
+always write their tmpdir, never Emacs/LispM config or server places.
+Edit interactively with `lispm-sandbox-customize'."
   :type '(plist :key-type symbol
                 :options ((:deny-read (repeat :tag "Files" string))
                           (:allow-read (repeat :tag "Files" string))
@@ -244,14 +196,35 @@ non-nil, it is not made: the path is returned as it would be."
       (with-file-modes #o700 (make-directory dir t)))
     dir))
 
+(defun lispm-sandbox--verify-tmpdir (target)
+  "Fail closed unless TARGET is a private directory owned by the current user."
+  (when (file-symlink-p target)
+    (lispm-sandbox--fail (format "sandbox temporary directory %s is a symbolic link" target)))
+  (unless (file-directory-p target)
+    (lispm-sandbox--fail (format "sandbox temporary directory %s is not a directory" target)))
+  (unless (or (eq system-type 'windows-nt) (fboundp 'w32-short-file-name))
+    (let ((attrs (file-attributes target 'integer))
+          (modes (file-modes target 'nofollow)))
+      (unless (and attrs (eq (file-attribute-type attrs) t)
+                   (eql (file-attribute-user-id attrs) (user-uid)))
+        (lispm-sandbox--fail (format "sandbox temporary directory %s is not owned by you" target)))
+      (unless (and modes (zerop (logand modes #o077)))
+        (lispm-sandbox--fail
+         (format "sandbox temporary directory %s has unsafe permissions" target))))))
+
 (defun lispm-sandbox--tmpdir (&optional no-create)
   "The temporary directory of sandboxed commands, writable at every level.
 It is made if need be, unless NO-CREATE is non-nil."
-  (let ((dir (file-name-as-directory
-              (expand-file-name (format "lispm-sandbox-%d" (user-uid)) temporary-file-directory))))
-    (unless (or no-create (file-directory-p dir))
-      (with-file-modes #o700 (make-directory dir t)))
-    (file-truename dir)))
+  (let* ((target (directory-file-name
+                  (expand-file-name (format "lispm-sandbox-%d" (user-uid))
+                                    temporary-file-directory)))
+         (exists (or (file-symlink-p target) (file-exists-p target))))
+    (cond
+     (exists (lispm-sandbox--verify-tmpdir target))
+     ((not no-create)
+      (with-file-modes #o700 (make-directory target t))
+      (lispm-sandbox--verify-tmpdir target)))
+    (file-name-as-directory (file-truename target))))
 
 (defun lispm-sandbox--temporary ()
   "The directories of temporary files, as given and as they really are."
@@ -508,6 +481,18 @@ They are a plist, as `lispm-sandbox-custom' describes; those of
                                              (seq-filter (lambda (p) (member p helpers)) covered))))
                 :apply-path (when (and (not (string= dir real-dir)) apply-path) apply-path)))))))
 
+(defun lispm-sandbox--array (&rest lists)
+  "Return a vector of unique elements concatenated from LISTS."
+  (vconcat (seq-uniq (apply #'append lists))))
+
+(defun lispm-sandbox--network-settings (rules)
+  "Return the `:network' settings plist for validated RULES."
+  `(:allowedDomains ,(lispm-sandbox--array (plist-get rules :allowed-domains))
+    :deniedDomains ,(lispm-sandbox--array (plist-get rules :denied-domains))
+    ,@(and (plist-get rules :local-binding) '(:allowLocalBinding t))
+    ,@(and (plist-get rules :unix-sockets)
+           (list :allowUnixSockets (lispm-sandbox--array (plist-get rules :unix-sockets))))))
+
 (defun lispm-sandbox-settings (&optional level extra)
   "srt's settings for LEVEL, by default `lispm-sandbox-level', with the
 rules EXTRA, a plist, on top (see `lispm-sandbox-merge-rules').
@@ -515,23 +500,18 @@ A plist for `json-serialize', or nil for `none'.  Relative file
 names are relative to a sandboxed command's directory: its project."
   (when-let* ((rules (lispm-sandbox-merge-rules (lispm-sandbox-rules level) extra)))
     (lispm-sandbox--check rules)
-    (let* ((array (lambda (&rest lists) (vconcat (seq-uniq (apply #'append lists)))))
-           (deny-read (append (plist-get rules :deny-read)
+    (let* ((deny-read (append (plist-get rules :deny-read)
                               (lispm-sandbox--server-places)))
            (seccomp-ex (lispm-sandbox--srt-runtime-exceptions deny-read))
            (apply-path (plist-get seccomp-ex :apply-path)))
-      `(:network (:allowedDomains ,(funcall array (plist-get rules :allowed-domains))
-                  :deniedDomains ,(funcall array (plist-get rules :denied-domains))
-                  ,@(and (plist-get rules :local-binding) '(:allowLocalBinding t))
-                  ,@(and (plist-get rules :unix-sockets)
-                         (list :allowUnixSockets (funcall array (plist-get rules :unix-sockets)))))
-        :filesystem (:denyRead ,(funcall array deny-read)
-                     :allowRead ,(funcall array (plist-get rules :allow-read)
-                                          (plist-get seccomp-ex :allow-read))
-                     :allowWrite ,(funcall array (plist-get rules :allow-write)
-                                           (list (lispm-sandbox--tmpdir t)))
-                     :denyWrite ,(funcall array (plist-get rules :deny-write)
-                                          (lispm-sandbox--protected)))
+      `(:network ,(lispm-sandbox--network-settings rules)
+        :filesystem (:denyRead ,(lispm-sandbox--array deny-read)
+                     :allowRead ,(lispm-sandbox--array (plist-get rules :allow-read)
+                                                       (plist-get seccomp-ex :allow-read))
+                     :allowWrite ,(lispm-sandbox--array (plist-get rules :allow-write)
+                                                        (list (lispm-sandbox--tmpdir t)))
+                     :denyWrite ,(lispm-sandbox--array (plist-get rules :deny-write)
+                                                       (lispm-sandbox--protected)))
         ,@(and apply-path `(:seccomp (:applyPath ,apply-path)))
         ,@(and (plist-get rules :pty) '(:allowPty t))
         ,@(and (plist-get rules :apple-events) '(:allowAppleEvents t))))))
@@ -819,11 +799,12 @@ with its `lispm-sandbox-run-command', then give it to
       (let ((srt (lispm-sandbox--ready))
             (file (lispm-sandbox--settings-file (json-serialize settings)))
             (fifo (lispm-sandbox--fifo)))
-        (setf (lispm-sandbox-run-fifo run) fifo
-              ;; srt reads level changes from descriptor 3, the pipe's
-              ;; reading end.  Its temporary directory is ours.
-              (lispm-sandbox-run-command run)
-              (lispm-sandbox--wrap-command command srt file fifo))))
+        (condition-case err
+            (let ((wrapped (lispm-sandbox--wrap-command command srt file fifo)))
+              (setf (lispm-sandbox-run-fifo run) fifo
+                    (lispm-sandbox-run-command run) wrapped))
+          (error (ignore-errors (delete-file fifo))
+                 (signal (car err) (cdr err))))))
     run))
 
 (defun lispm-sandbox-prepare-async (command callback &optional level name extra)
@@ -845,10 +826,16 @@ struct on success or nil when sandbox setup failed with ERR-MSG."
          (lambda (fifo mkfifo-err)
            (if (not fifo)
                (funcall callback nil (format "Sandbox unavailable: %s" mkfifo-err))
-             (setf (lispm-sandbox-run-fifo run) fifo
-                   (lispm-sandbox-run-command run)
-                   (lispm-sandbox--wrap-command command srt file fifo))
-             (funcall callback run nil))))))))
+             (let (wrapped wrap-err)
+               (condition-case err
+                   (setq wrapped (lispm-sandbox--wrap-command command srt file fifo))
+                 (file-error (setq wrap-err (error-message-string err))))
+               (if wrap-err
+                   (progn (ignore-errors (delete-file fifo))
+                          (funcall callback nil wrap-err))
+                 (setf (lispm-sandbox-run-fifo run) fifo
+                       (lispm-sandbox-run-command run) wrapped)
+                 (funcall callback run nil))))))))))
 
 (defun lispm-sandbox-attach (run process)
   "Note that PROCESS was started for RUN, made by `lispm-sandbox-prepare'.
@@ -907,13 +894,24 @@ nothing ran."
   (let (sent restart)
     (dolist (run lispm-sandbox--runs)
       (unless (lispm-sandbox-run-level run)
-        (let ((settings (lispm-sandbox-settings nil (lispm-sandbox-run-extra run))))
+        (let* ((run-fs (plist-get (lispm-sandbox-run-settings run) :filesystem))
+               (fallback nil)
+               (settings
+                (condition-case nil
+                    (lispm-sandbox-settings nil (lispm-sandbox-run-extra run))
+                  (lispm-sandbox-error
+                   (when-let* ((rules (lispm-sandbox-merge-rules
+                                       (lispm-sandbox-rules nil)
+                                       (lispm-sandbox-run-extra run))))
+                     (lispm-sandbox--check rules)
+                     (setq fallback t)
+                     `(:network ,(lispm-sandbox--network-settings rules)
+                       :filesystem ,run-fs))))))
           (when (and settings (lispm-sandbox--send run (json-serialize settings)))
             (push run sent))
           ;; File rules are fixed when a process starts, and so is
           ;; whether it is confined at all.
-          (unless (equal (plist-get settings :filesystem)
-                         (plist-get (lispm-sandbox-run-settings run) :filesystem))
+          (when (or fallback (not (equal (plist-get settings :filesystem) run-fs)))
             (push run restart)))))
     (run-hooks 'lispm-sandbox-change-hook)
     (when (or verbose sent restart)

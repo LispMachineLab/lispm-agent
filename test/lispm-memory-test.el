@@ -669,5 +669,149 @@ this week stay as they are."
           (should (string-match-p "bar: roll up the episodes of 2026-01 (2026-W02, 2026-W03)" log))
           (should (string-match-p "^-Monday's work\\.$" log)))))))
 
+(ert-deftest lispm-test-org-curation-helpers ()
+  "Refile targets and capture templates resolve project and system Org files."
+  (lispm-test-env
+    (let* ((agent (lispm-register-agent 'curate :root project))
+           (mem (lispm-memory-file agent))
+           (tasks (lispm-tasks-file agent))
+           (sys-mem (expand-file-name "memory.org" (lispm-system-directory))))
+      ;; Empty before any memory/tasks files exist.
+      (should-not (lispm-org-refile-targets agent))
+      (make-directory (file-name-directory mem) t)
+      (make-directory (file-name-directory sys-mem) t)
+      (with-temp-file mem (insert "* Project memory\n"))
+      (with-temp-file tasks (insert "* TODO Existing task\n"))
+      (with-temp-file sys-mem (insert "* System memory\n"))
+      ;; `lispm-org-memory-files' includes project and system memory files.
+      (should (member mem (lispm-org-memory-files)))
+      (should (member sys-mem (lispm-org-memory-files)))
+      ;; `lispm-org-refile-targets' yields real, distinct file-root targets via `org-refile-get-targets',
+      ;; including for zero-byte files (must not hang).
+      (let* ((empty-mem (expand-file-name "roles/empty/memory.org" lispm-directory)))
+        (make-directory (file-name-directory empty-mem) t)
+        (with-temp-file empty-mem)
+        (let* ((targets (lispm-org-refile-targets agent))
+               (files (caar targets)))
+          (should (= (length targets) 1))
+          (should (equal (cdar targets) '(:regexp . "\\`a\\`")))
+          (should (equal (nth 0 files) mem))
+          (should (equal (nth 1 files) tasks))
+          (should (member sys-mem files))
+          (should (member empty-mem files))
+          (should (= (length files) (length (delete-dups (copy-sequence files)))))
+          (require 'org-refile)
+          (let* ((org-refile-targets targets)
+                 (org-refile-use-outline-path 'full-file-path)
+                 (resolved (org-refile-get-targets))
+                 (keys (mapcar #'car resolved)))
+            (should (= (length resolved) (length files)))
+            (should (= (length keys) (length (delete-dups (copy-sequence keys)))))
+            (should (assoc (file-truename mem) resolved))
+            (should (assoc (file-truename sys-mem) resolved))
+            (should (assoc (file-truename empty-mem) resolved)))))
+      (let* ((char-tasks (expand-file-name "characters/alice/tasks.org" lispm-directory)))
+        (make-directory (file-name-directory char-tasks) t)
+        (with-temp-file char-tasks (insert "* TODO Character task\n"))
+        (should (member char-tasks (lispm-agenda-files)))
+        (should (member char-tasks (caar (lispm-org-refile-targets agent)))))
+      ;; `lispm-org-capture-templates' uses CREATED, unique task ID, and escaped initial text.
+      (let ((templates (lispm-org-capture-templates "x")))
+        (should (equal (car (nth 0 templates)) "x"))
+        (should (equal (car (nth 1 templates)) "xm"))
+        (should (equal (nth 3 (nth 1 templates)) '(file lispm--org-capture-memory-file)))
+        (should (string-match-p ":CREATED: %(lispm-memory-stamp)" (nth 4 (nth 1 templates))))
+        (should (string-match-p "%(lispm--org-capture-prop :initial)" (nth 4 (nth 1 templates))))
+        (should (equal (car (nth 2 templates)) "xt"))
+        (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file)))
+        (should (string-match-p ":ID: %(lispm--org-capture-task-id)" (nth 4 (nth 2 templates))))
+        ;; Real `org-capture-fill-template' preserves org-protocol link props, backslashes, %0, and multiline annotations.
+        (require 'org-capture)
+        (let* ((org-store-link-plist
+                '(:initial "* Injected heading\n100% complete %s %? %\\0 %\\01 %^{p0} \\%^{p1} \\\\%^{p2} %\\1"
+                  :annotation "[[https://example.com][Doc %^{ann} %\\1]]\n* TODO Spurious"))
+               (org-capture-plist '(:initial "shadowed"))
+               (filled (org-capture-fill-template (nth 4 (nth 1 templates)))))
+          (should (string-match-p "^,\\* Injected heading$" filled))
+          (should (string-match-p
+                   (regexp-quote "100% complete %s %? %\\0 %\\01 %^{p0} \\%^{p1} \\\\%^{p2} %\\1")
+                   filled))
+          (should (string-match-p
+                   (regexp-quote "[[https://example.com][Doc %^{ann} %\\1]]")
+                   filled))
+          (should (string-match-p "^,\\* TODO Spurious$" filled))))
+      ;; Real `org-refile' preserves IDs on same-file moves, resolves duplicate IDs on copy,
+      ;; and assigns unique IDs to every heading in a multi-heading region refile.
+      (let ((tbuf (find-file-noselect tasks))
+            (rfloc (list (file-truename tasks) tasks nil nil)))
+        (with-current-buffer tbuf
+          (org-mode)
+          (lispm--org-reconcile-task-ids tbuf)
+          (let ((first-id (org-entry-get (point-min) "ID")))
+            (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" first-id))
+            ;; Same-file move preserves the task's original ID.
+            (goto-char (point-min))
+            (org-refile nil nil rfloc)
+            (should (equal (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries tbuf))
+                           (list first-id)))
+            ;; Multi-heading region refile with `org-reverse-note-order' preserves pre-existing ID
+            ;; and remaps DEPENDS_ON between imported tasks when an incoming ID collides.
+            (with-temp-buffer
+              (org-mode)
+              (insert (format (concat "* TODO Imported A\n:PROPERTIES:\n:ID: %s\n:END:\n"
+                                      "* TODO Imported B\n:PROPERTIES:\n:DEPENDS_ON: %s\n:END:\n")
+                              first-id first-id))
+              (set-mark (point-min))
+              (goto-char (point-max))
+              (let ((transient-mark-mode t) (mark-active t) (org-reverse-note-order t))
+                (org-refile nil nil rfloc)))
+            (let* ((entries (lispm-memory-entries tbuf))
+                   (ids (mapcar (lambda (e) (plist-get e :id)) entries))
+                   (orig (seq-find (lambda (e) (equal (plist-get e :title) "Existing task")) entries))
+                   (imp-a (seq-find (lambda (e) (equal (plist-get e :title) "Imported A")) entries))
+                   (imp-b (seq-find (lambda (e) (equal (plist-get e :title) "Imported B")) entries)))
+              (should (= (length ids) 3))
+              (should (equal (plist-get orig :id) first-id))
+              (should-not (equal (plist-get imp-a :id) first-id))
+              (should (equal (org-entry-get (plist-get imp-b :beg) "DEPENDS_ON")
+                             (plist-get imp-a :id)))
+              (should (= (length ids) (length (delete-dups (copy-sequence ids)))))
+              (dolist (id ids)
+                (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" id)))))))
+      ;; Capture target helpers initialize new task files with the LispM TODO workflow,
+      ;; and captured tasks with generated IDs participate in `lispm-tasks-update'.
+      (let ((default-directory project))
+        (should (equal (lispm--org-capture-memory-file) mem))
+        (should (equal (lispm--org-capture-tasks-file) tasks)))
+      (let ((lispm--agents nil)
+            (default-directory tmp))
+        (should (equal (lispm--org-capture-memory-file) sys-mem))
+        (let* ((sys-tasks (lispm--org-capture-tasks-file))
+               (buf (find-buffer-visiting sys-tasks)))
+          (should (equal sys-tasks (expand-file-name "tasks.org" (lispm-system-directory))))
+          (should (buffer-live-p buf))
+          (with-current-buffer buf
+            (should (string-match-p "^#\\+todo: TODO NEXT BLOCKED | DONE CANCELLED$"
+                                    (buffer-string)))
+            (let ((id (lispm--org-capture-task-id)))
+              (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" id))
+              (goto-char (point-max))
+              (insert (format "\n* TODO Captured item\n:PROPERTIES:\n:ID: %s\n:END:\n" id))
+              (save-buffer)
+              (let ((sys-agent (lispm-register-agent 'sys-curate :system t)))
+                (lispm-tasks-update sys-agent id "NEXT")
+                (should (equal (plist-get (car (lispm-memory-entries buf)) :todo) "NEXT"))))))))))
+
+(ert-deftest lispm-test-org-transcript-property-creates-drawer ()
+  "`lispm-transcript-set-property' creates a missing drawer and deletes in `org-mode'."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Assistant\nBody text.\n")
+    (lispm-transcript-set-property (point-min) "TREE" "0123456789abcdef0123456789abcdef01234567")
+    (should (equal (org-entry-get (point-min) "TREE")
+                   "0123456789abcdef0123456789abcdef01234567"))
+    (lispm-transcript-set-property (point-min) "TREE" nil)
+    (should-not (org-entry-get (point-min) "TREE"))))
+
 (provide 'lispm-memory-test)
 ;;; lispm-memory-test.el ends here

@@ -58,7 +58,7 @@
 (declare-function lispm-kernel-connect "lispm-kernel" (socket-path &optional host))
 (declare-function lispm-kernel-detach "lispm-kernel" (runtime))
 (declare-function lispm-kernel-send-control "lispm-kernel" (runtime form))
-(declare-function lispm-kernel-exec--runtime "lispm-kernel-exec" (&optional job directory))
+(declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
 
 ;;;; Customization and Hooks
 
@@ -129,8 +129,8 @@
 
 (defun lispm-control-plane--default-runtime (&optional directory)
   "Return the active kernel runtime for DIRECTORY, or nil."
-  (and (fboundp 'lispm-kernel-exec--runtime)
-       (lispm-kernel-exec--runtime :exec directory)))
+  (and (fboundp 'lispm-kernel-exec-runtime)
+       (lispm-kernel-exec-runtime :exec directory)))
 
 (defun lispm-control-plane-runtime (&optional directory)
   "Return the configured control-plane kernel runtime for DIRECTORY."
