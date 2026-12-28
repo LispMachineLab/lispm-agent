@@ -637,26 +637,27 @@ AGENT is the running agent of the current project, or a new one."
 
 (defun lispm-org-refile-targets (&optional agent)
   "Return an `org-refile-targets' spec for existing LispM memory and task files.
-Targets file roots (`:regexp . \"\\\\`\\\\'\"') so refiled entries stay level-1
+Targets file roots (`:regexp . \"\\\\`a\\\\`\"') so refiled entries stay level-1
 headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
   (let* ((agent (or agent (ignore-errors (lispm-buffer-agent))))
          (preferred (when agent (list (lispm-memory-file agent) (lispm-tasks-file agent)
                                       (lispm-memory-file agent 'role))))
          (files (seq-filter #'file-exists-p
                             (delete-dups (append preferred (lispm-org-memory-files) (lispm-agenda-files))))))
-    (when files `((,files :regexp . "\\`\\'")))))
+    (when files `((,files :regexp . "\\`a\\`")))))
 
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
   (let* ((agent (or (ignore-errors (lispm-buffer-agent)) (lispm--project-agent)))
          (buf (cond
-               ((and agent (eq kind 'tasks)) (lispm-tasks-buffer agent))
-               (agent (lispm-memory-buffer agent))
+               ((and agent (eq kind 'tasks)) (lispm-tasks-buffer agent t))
+               (agent (lispm-memory-buffer agent nil nil t))
                ((eq kind 'tasks)
                 (lispm-memory-visit (expand-file-name "tasks.org" (lispm-system-directory))
-                                    "#+title: Tasks of the system\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"))
+                                    "#+title: Tasks of the system\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"
+                                    t))
                (t (lispm-memory-visit (expand-file-name "memory.org" (lispm-system-directory))
-                                      "#+title: Memory of the system\n")))))
+                                      "#+title: Memory of the system\n" t)))))
     (buffer-file-name buf)))
 
 (defun lispm--org-capture-memory-file () "Return initialized `memory.org'." (lispm--org-capture-file 'memory))
@@ -671,10 +672,10 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
     (cl-loop for cand = (format "T%04x" (random #x10000)) unless (member cand ids) return cand)))
 
 (defun lispm--org-capture-initial ()
-  "Return escaped `:initial' text for `org-capture' so headings stay in body."
+  "Return escaped `:initial' text for `org-capture' (headings and % stay literal)."
   (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial))))
     (if (and (stringp s) (not (string-empty-p (string-trim s))))
-        (org-escape-code-in-string (string-trim s)) "")))
+        (replace-regexp-in-string "%" "\\%" (org-escape-code-in-string (string-trim s)) t t) "")))
 
 (defun lispm-org-capture-templates (&optional prefix)
   "Return optional `org-capture-templates' entries for LispM curation.
