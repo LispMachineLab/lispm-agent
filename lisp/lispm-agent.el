@@ -630,21 +630,21 @@ AGENT is the running agent of the current project, or a new one."
           (file-expand-wildcards (expand-file-name "characters/*/tasks.org" lispm-directory))
           (file-expand-wildcards (expand-file-name "system/tasks.org" lispm-directory))))
 
-(defun lispm-memory-files ()
-  "Memory files of projects, roles, characters, and system."
+(defun lispm-org-memory-files ()
+  "Existing `memory.org' paths across projects, roles, characters, and system."
   (mapcan (lambda (p) (file-expand-wildcards (expand-file-name p lispm-directory)))
           '("projects/*/memory.org" "system/memory.org" "roles/*/memory.org" "characters/*/memory.org")))
 
 (defun lispm-org-refile-targets (&optional agent)
   "Return an `org-refile-targets' spec for existing LispM memory and task files.
-Targets file roots (`:maxlevel . 0') so refiled entries stay level-1 headings
-for `lispm-memory-entries' (pair with `org-refile-use-outline-path' `file')."
+Targets file roots (`:regexp . \"\\\\`\\\\'\"') so refiled entries stay level-1
+headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
   (let* ((agent (or agent (ignore-errors (lispm-buffer-agent))))
          (preferred (when agent (list (lispm-memory-file agent) (lispm-tasks-file agent)
                                       (lispm-memory-file agent 'role))))
          (files (seq-filter #'file-exists-p
-                            (delete-dups (append preferred (lispm-memory-files) (lispm-agenda-files))))))
-    (when files `((,files :maxlevel . 0)))))
+                            (delete-dups (append preferred (lispm-org-memory-files) (lispm-agenda-files))))))
+    (when files `((,files :regexp . "\\`\\'")))))
 
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
