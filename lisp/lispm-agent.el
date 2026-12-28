@@ -26,37 +26,15 @@
 
 ;;; Commentary:
 
-;; LispM runs AI agents inside Emacs instead of beside it.  They are
-;; used as Claude Code and Codex are: M-x lispm starts an agent in the
-;; current project, one conversation each, several at once if you like,
-;; and M-x lispm-resume brings back any recorded session.  The parts an
-;; agent harness usually provides are Emacs objects here:
-;;
-;;   agents         one session of a role in a project (lispm-core.el);
-;;                  long ones are handed over to a summary (lispm-runtime.el);
-;;                  roles can be org files too (lispm-roles.el);
-;;   context        an org buffer (lispm-transcript.el), read on every
-;;                  request, so editing the buffer edits the context;
-;;   interface      a chat laid out like Claude Code's, drawn from that
-;;                  org buffer (lispm-chat.el), plus a spatial Office
-;;                  view across active project and helper agents
-;;                  (lispm-office.el);
-;;   tools          Emacs Lisp functions over buffers, files, processes
-;;                  and Emacs itself (lispm-tools.el), which agents
-;;                  compose in Lisp programs, each call under the
-;;                  policy (lispm-lisp.el);
-;;   permissions    tool calls are org TODO entries under `lispm-runtime.el';
-;;   memory, tasks  org files under git (`lispm-memory.el', `lispm-episodes.el');
-;;   execution      Emacs event loop drives turns (`lispm-runtime.el');
-;;   collaboration  messaging and delegation (`lispm-collab.el');
-;;   MCP & sandbox  MCP tools (`lispm-mcp.el') and OS sandboxing (`lispm-sandbox.el');
-;;   Emacs & dev    introspection (`lispm-emacs.el'), eval/xref (`lispm-develop.el');
-;;   skills & audit on-demand skills (`lispm-skills.el'), journal/undo (`lispm-journal.el');
-;;   persistence    durable turns, inboxes, delegations, snapshots (`lispm-resume-agents').
-;;
-;; External CLI agents (Claude Code, Codex) run in terminals beside LispM
-;; (`lispm-agents.el', `lispm-agents-bridge.el') and share tools via MCP
-;; (`bin/lispm-mcp', `lispm-mcp-server.el').  Start with M-x lispm.
+;; LispM runs AI agents inside Emacs: M-x lispm starts a project agent,
+;; M-x lispm-resume resumes recorded sessions.  Core subsystems live in
+;; `lispm-core.el' (agents), `lispm-transcript.el' (Org context),
+;; `lispm-chat.el' / `lispm-office.el' (UI), `lispm-tools.el' /
+;; `lispm-lisp.el' (policy-gated tools), `lispm-runtime.el' (turns &
+;; approvals), `lispm-memory.el' / `lispm-tasks.el' (Git-backed Org
+;; memory/tasks), `lispm-collab.el' (delegation), `lispm-mcp.el',
+;; `lispm-sandbox.el', `lispm-skills.el', `lispm-journal.el', and
+;; `lispm-agents.el' / `lispm-mcp-server.el' (external CLI peers).
 
 ;;; Code:
 
@@ -616,34 +594,58 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
 (defun lispm--org-note-refile-buffer ()
   "Record the refile destination buffer for post-refile ID reconciliation."
   (setq lispm--org-refile-target-buffer (current-buffer)))
-(defun lispm--org-reconcile-task-ids (buffer)
-  "Ensure every top-level heading in LispM `tasks.org' BUFFER has a unique `ID'."
-  (when (buffer-live-p buffer)
+(defun lispm--org-tasks-buffer-p (buf)
+  "Non-nil if BUF visits a LispM `tasks.org' under `lispm-directory'."
+  (when-let* (((buffer-live-p buf)) (file (buffer-file-name buf)))
+    (and (equal (file-name-nondirectory file) "tasks.org")
+         (file-in-directory-p file lispm-directory))))
+(defun lispm--org-reconcile-task-ids (buffer &optional pre-entries)
+  "Ensure top-level headings in LispM `tasks.org' BUFFER have unique IDs.
+PRE-ENTRIES is a list of `(MARKER . ID)' for pre-existing headings."
+  (when (lispm--org-tasks-buffer-p buffer)
     (with-current-buffer buffer
-      (when-let* ((file (buffer-file-name))
-                  ((equal (file-name-nondirectory file) "tasks.org"))
-                  ((file-in-directory-p file lispm-directory)))
-        (save-excursion
-          (save-restriction
-            (widen)
-            (let* ((entries (lispm-memory-entries buffer))
-                   (used (delq nil (mapcar (lambda (e) (plist-get e :id)) entries)))
-                   seen updates)
-              (dolist (e entries)
-                (let ((id (plist-get e :id)))
-                  (if (and id (not (member id seen))) (push id seen)
-                    (let ((fresh (cl-loop for c = (format "T%04x" (random #x10000)) unless (member c used) return c)))
-                      (push fresh used) (push fresh seen) (push (cons (plist-get e :beg) fresh) updates)))))
-              ;; `updates' is in descending position order so earlier positions stay valid.
-              (dolist (u updates) (org-entry-put (car u) "ID" (cdr u))))))))))
-(defun lispm--org-after-refile (&rest _)
-  "Reconcile task IDs in the refile destination after `org-refile' finishes."
-  (let ((buf lispm--org-refile-target-buffer))
-    (setq lispm--org-refile-target-buffer nil)
-    (when buf (lispm--org-reconcile-task-ids buf))))
+      (save-excursion
+        (save-restriction
+          (widen)
+          (let* ((entries (lispm-memory-entries buffer))
+                 (pre-p (lambda (e) (seq-some (lambda (p) (and (eql (marker-position (car p)) (plist-get e :beg))
+                                                               (equal (cdr p) (plist-get e :id)))) pre-entries)))
+                 (used (delq nil (mapcar (lambda (e) (plist-get e :id)) (seq-filter pre-p entries))))
+                 (all-used (copy-sequence (delq nil (mapcar (lambda (e) (plist-get e :id)) entries))))
+                 (incoming (seq-remove pre-p entries))
+                 remap ops)
+            (dolist (e incoming)
+              (let ((id (plist-get e :id)))
+                (if (and id (not (member id used))) (push id used)
+                  (let ((fresh (cl-loop for c = (format "T%04x" (random #x10000)) unless (member c all-used) return c)))
+                    (push fresh all-used) (push fresh used)
+                    (when id (push (cons id fresh) remap))
+                    (push (list (plist-get e :beg) "ID" fresh) ops)))))
+            (when remap
+              (dolist (e incoming)
+                (when-let* ((deps (org-entry-get (plist-get e :beg) "DEPENDS_ON"))
+                            (parts (split-string deps "[, \t]+" t))
+                            (mapped (mapcar (lambda (d) (or (cdr (assoc d remap)) d)) parts))
+                            ((not (equal parts mapped))))
+                  (push (list (plist-get e :beg) "DEPENDS_ON" (string-join mapped ", ")) ops))))
+            (dolist (op (sort ops (lambda (a b) (> (car a) (car b)))))
+              (org-entry-put (nth 0 op) (nth 1 op) (nth 2 op)))))))))
+(defun lispm--org-around-refile (orig &rest args)
+  "Snapshot open LispM `tasks.org' headings around ORIG `org-refile' with ARGS."
+  (let ((snaps (mapcar (lambda (b)
+                         (cons b (mapcar (lambda (e) (cons (with-current-buffer b (copy-marker (plist-get e :beg) t))
+                                                           (plist-get e :id))) (lispm-memory-entries b))))
+                       (seq-filter #'lispm--org-tasks-buffer-p (buffer-list))))
+        (lispm--org-refile-target-buffer nil))
+    (unwind-protect
+        (prog1 (apply orig args)
+          (when lispm--org-refile-target-buffer
+            (lispm--org-reconcile-task-ids lispm--org-refile-target-buffer
+                                           (alist-get lispm--org-refile-target-buffer snaps))))
+      (dolist (s snaps) (dolist (p (cdr s)) (set-marker (car p) nil))))))
 (with-eval-after-load 'org-refile
   (add-hook 'org-after-refile-insert-hook #'lispm--org-note-refile-buffer)
-  (advice-add 'org-refile :after #'lispm--org-after-refile))
+  (advice-add 'org-refile :around #'lispm--org-around-refile))
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
   (let* ((agent (or (ignore-errors (lispm-buffer-agent)) (lispm--project-agent)))

@@ -754,17 +754,27 @@ this week stay as they are."
             (org-refile nil nil rfloc)
             (should (equal (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries tbuf))
                            (list first-id)))
-            ;; Multi-heading region refile from another buffer assigns unique IDs to all tasks.
+            ;; Multi-heading region refile with `org-reverse-note-order' preserves pre-existing ID
+            ;; and remaps DEPENDS_ON between imported tasks when an incoming ID collides.
             (with-temp-buffer
               (org-mode)
-              (insert (format "* TODO Region one\n:PROPERTIES:\n:ID: %s\n:END:\n* TODO Region two\n" first-id))
+              (insert (format (concat "* TODO Imported A\n:PROPERTIES:\n:ID: %s\n:END:\n"
+                                      "* TODO Imported B\n:PROPERTIES:\n:DEPENDS_ON: %s\n:END:\n")
+                              first-id first-id))
               (set-mark (point-min))
               (goto-char (point-max))
-              (let ((transient-mark-mode t) (mark-active t))
+              (let ((transient-mark-mode t) (mark-active t) (org-reverse-note-order t))
                 (org-refile nil nil rfloc)))
-            (let ((ids (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries tbuf))))
+            (let* ((entries (lispm-memory-entries tbuf))
+                   (ids (mapcar (lambda (e) (plist-get e :id)) entries))
+                   (orig (seq-find (lambda (e) (equal (plist-get e :title) "Existing task")) entries))
+                   (imp-a (seq-find (lambda (e) (equal (plist-get e :title) "Imported A")) entries))
+                   (imp-b (seq-find (lambda (e) (equal (plist-get e :title) "Imported B")) entries)))
               (should (= (length ids) 3))
-              (should (member first-id ids))
+              (should (equal (plist-get orig :id) first-id))
+              (should-not (equal (plist-get imp-a :id) first-id))
+              (should (equal (org-entry-get (plist-get imp-b :beg) "DEPENDS_ON")
+                             (plist-get imp-a :id)))
               (should (= (length ids) (length (delete-dups (copy-sequence ids)))))
               (dolist (id ids)
                 (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" id)))))))
