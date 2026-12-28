@@ -67,12 +67,17 @@
   "\\`lispm-\\(ui\\|auth\\)\\(-[a-z0-9-]+\\)?--"
   "Regexp matching private (`--') symbols owned by `lispm-ui' or `lispm-auth'.")
 
-(defconst lispm-boundaries-layer1-forbidden-gui-requires
-  '("lispm-ui-ask" "lispm-ui-form" "lispm-ui-form-ext" "lispm-ui-form-dress"
-    "lispm-ui-alert" "lispm-ui-stage" "lispm-ui-spotlight" "lispm-ui-scene"
-    "lispm-ui-controls" "lispm-ui-sheet" "lispm-ui-draw" "lispm-ui-tabs"
-    "lispm-ui" "lispm-finder")
-  "External GUI modules forbidden as top-level `require's in Layers 0-1.")
+(defconst lispm-boundaries-layer1-allowed-ui-requires
+  '("lispm-ui-base" "lispm-ui-i18n")
+  "Non-GUI foundation `lispm-ui-*' modules permitted at load time in Layers 0-1.")
+
+(defun lispm-boundaries--layer1-forbidden-gui-require-p (req)
+  "Return non-nil when REQ is a GUI module forbidden at load time in Layers 0-1."
+  (or (equal req "lispm-ui")
+      (equal req "lispm-finder")
+      (string-prefix-p "lispm-finder-" req)
+      (and (string-prefix-p "lispm-ui-" req)
+           (not (member req lispm-boundaries-layer1-allowed-ui-requires)))))
 
 (defconst lispm-boundaries--root
   (file-name-directory (directory-file-name (file-name-directory (or load-file-name buffer-file-name))))
@@ -197,12 +202,12 @@ symbols referenced in FILE."
                     ((symbolp form)
                      (let ((name (symbol-name form)))
                        (when (string-match-p "--" name)
-                         (if-let* ((owners (gethash form defs)))
-                             (unless (or (member mod owners) (assq form leaks))
-                               (push (cons form owners) leaks))
-                           (when (and (string-match-p lispm-boundaries-external-private-regexp name)
-                                      (not (memq form ext-leaks)))
-                             (push form ext-leaks))))))
+                         (when-let* ((owners (gethash form defs)))
+                           (unless (or (member mod owners) (assq form leaks))
+                             (push (cons form owners) leaks)))
+                         (when (and (string-match-p lispm-boundaries-external-private-regexp name)
+                                    (not (memq form ext-leaks)))
+                           (push form ext-leaks)))))
                     ((consp form)
                      (let ((tail form))
                        (while (consp tail)
@@ -238,6 +243,28 @@ symbols referenced in FILE."
                                 (eq (car (cadr form)) 'quote)
                                 (symbolp (cadr (cadr form))))
                        (symbol-name (cadr (cadr form)))))
+                   (walk-load-time (form)
+                     (when (consp form)
+                       (let ((head (car form)))
+                         (cond
+                          ((when-let* ((req (require-name form)))
+                             (push req top-requires)
+                             t))
+                          ((memq head '(progn eval-and-compile and or if))
+                           (dolist (sub (cdr form)) (walk-load-time sub)))
+                          ((memq head '(when unless))
+                           (walk-load-time (cadr form))
+                           (dolist (sub (cddr form)) (walk-load-time sub)))
+                          ((memq head '(let let* when-let when-let* if-let if-let*))
+                           (when (listp (cadr form))
+                             (dolist (binding (cadr form))
+                               (when (consp binding)
+                                 (dolist (expr (cdr binding)) (walk-load-time expr)))))
+                           (dolist (sub (cddr form)) (walk-load-time sub)))
+                          ((eq head 'cond)
+                           (dolist (clause (cdr form))
+                             (when (consp clause)
+                               (dolist (sub clause) (walk-load-time sub)))))))))
                    (walk (form)
                      (when (consp form)
                        (let ((head (car form)))
@@ -255,8 +282,7 @@ symbols referenced in FILE."
                              (setq tail (cdr tail))))))))
                 (while (progn (skip-chars-forward " \t\n\r") (not (eobp)))
                   (let ((form (read (current-buffer))))
-                    (when-let* ((req (require-name form)))
-                      (push req top-requires))
+                    (walk-load-time form)
                     (walk form))))
             (end-of-file nil))))
       ;; Scan code lines for disallowed lower-layer UI references outside comments.
@@ -410,8 +436,8 @@ Return plist (:ok BOOL :modules INT :errors LIST :cycles LIST)."
                           errors))))))
           (when (and src-layer (<= src-layer 1))
             (dolist (req (plist-get scan :top-requires))
-              (when (member req lispm-boundaries-layer1-forbidden-gui-requires)
-                (push (format "Layer %d GUI coupling: %s has top-level `(require '%s)'"
+              (when (lispm-boundaries--layer1-forbidden-gui-require-p req)
+                (push (format "Layer %d GUI coupling: %s has load-time `(require '%s)'"
                               src-layer mod req)
                       errors))))
           (when (and src-layer (<= src-layer 2))

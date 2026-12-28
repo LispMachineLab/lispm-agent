@@ -567,7 +567,7 @@ INITIAL is pre-selected in the project choice menu."
                    (lispm-ui-form-first-field)))
             (when-let* ((win (get-buffer-window buffer t)))
               (set-window-point win (point))))
-          (lispm-ui-with-gui-action nil
+          (lispm-ui-without-gui-action
             (recursive-edit)))
       (setq closing t)
       (when (functionp cleanup) (ignore-errors (funcall cleanup)))
@@ -603,7 +603,7 @@ the minibuffer."
                             (read-directory-name (lispm-tr "New session in: ")
                                                  initial initial t))))))
           (if (require 'lispm-ui-base nil t)
-              (lispm-ui-with-gui-action nil (funcall read-dir))
+              (lispm-ui-without-gui-action (funcall read-dir))
             (funcall read-dir)))))))
 
 (defun lispm-agents-fresh-name (agent directory)

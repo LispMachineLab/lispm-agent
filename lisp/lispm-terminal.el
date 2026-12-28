@@ -242,7 +242,7 @@ when a project is opened from the dedicated Sessions pane."
 DIRECTORY defaults to the project of the agent the listener talks to.
 With a prefix argument, choose its ROLE as well."
   (interactive
-   (lispm-ui-with-gui-action nil
+   (lispm-ui-without-gui-action
      (let ((agent (lispm-terminal-agent)))
        (list (lispm-agents-read-directory
               'lispm (if (and agent (not (lispm-system-agent-p agent)))

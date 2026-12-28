@@ -56,35 +56,41 @@ without prompting or decrypting.")
 (defvar lispm--auth-started nil
   "Non-nil once `lispm-ensure-auth' has opened LispM Auth for this session.")
 
-(defun lispm-secrets--hook-has-function-p (hook target)
-  "Return non-nil when HOOK contains TARGET or an alias resolving to TARGET."
-  (when (fboundp target)
-    (let ((resolved (indirect-function target)))
-      (seq-some (lambda (fn)
-                  (or (eq fn target)
-                      (and (symbolp fn) (fboundp fn)
-                           (eq (indirect-function fn) resolved))))
-                hook))))
+(defun lispm-secrets--auth-hook-p (hook target)
+  "Return non-nil when LispM Auth is registered on HOOK.
+Matches public TARGET (including aliases resolving to TARGET) when bound,
+or any `lispm-auth-' hook function for older LispM Auth releases."
+  (let ((resolved (and (fboundp target) (indirect-function target))))
+    (seq-some (lambda (fn)
+                (or (eq fn target)
+                    (and resolved (symbolp fn) (fboundp fn)
+                         (eq (indirect-function fn) resolved))
+                    (and (null resolved) (symbolp fn)
+                         (string-prefix-p "lispm-auth-" (symbol-name fn)))))
+              hook)))
 
 (defun lispm--ensure-auth-service ()
   "Ensure LispM Auth's service is installed when running interactively."
   (when (and (not noninteractive)
              (not (bound-and-true-p ert--running-tests))
-             (fboundp 'lispm-auth-service-program)
              (fboundp 'lispm-auth-install-service)
              (null (bound-and-true-p lispm-auth-service-program)))
-    (condition-case nil
-        (lispm-auth-service-program)
-      (lispm-auth-unavailable
-       (ignore-errors (lispm-auth-install-service))))))
+    (cond
+     ((fboundp 'lispm-auth-service-program)
+      (condition-case nil
+          (lispm-auth-service-program)
+        (lispm-auth-unavailable
+         (ignore-errors (lispm-auth-install-service)))))
+     ((not (run-hook-with-args-until-success 'lispm-secret-available-functions))
+      (ignore-errors (lispm-auth-install-service))))))
 
 (defun lispm-ensure-auth ()
   "Ensure LispM Auth is ready and unlocked for `lispm' when interactive."
   (when (and (not noninteractive)
              (not (bound-and-true-p ert--running-tests))
              (not lispm--auth-started)
-             (lispm-secrets--hook-has-function-p
-              lispm-secret-available-functions #'lispm-auth-secret-available-p))
+             (lispm-secrets--auth-hook-p
+              lispm-secret-available-functions 'lispm-auth-secret-available-p))
     (setq lispm--auth-started t)
     (lispm--ensure-auth-service)
     (when (and (fboundp 'lispm-auth-store-exists-p)
@@ -93,15 +99,16 @@ without prompting or decrypting.")
                    (lispm-auth-locked-p))
                (or (null (bound-and-true-p lispm-auth-page-window-draw-function))
                    (bound-and-true-p lispm-auth-page-windowed)
-                   (and (fboundp 'lispm-auth-started-hidden-p)
-                        (lispm-auth-started-hidden-p)))
+                   (if (fboundp 'lispm-auth-started-hidden-p)
+                       (lispm-auth-started-hidden-p)
+                     (member "--lispm-hidden" command-line-args)))
                (fboundp 'lispm-auth-start-app))
       (lispm-auth-start-app 'lispm))))
 
 (defun lispm-secret-available-p ()
   "Return non-nil when a program keeps secrets for LispM."
-  (when (lispm-secrets--hook-has-function-p
-         lispm-secret-available-functions #'lispm-auth-secret-available-p)
+  (when (lispm-secrets--auth-hook-p
+         lispm-secret-available-functions 'lispm-auth-secret-available-p)
     (lispm--ensure-auth-service))
   (and (run-hook-with-args-until-success 'lispm-secret-available-functions) t))
 
@@ -124,8 +131,8 @@ non-prompting `lispm-secret-get' check otherwise."
   "Keep SECRET as ID in the secret store.
 The store may ask the user for its password.  Signal an error when
 there is no store: install LispM Auth for one."
-  (when (lispm-secrets--hook-has-function-p
-         lispm-secret-set-functions #'lispm-auth-secret-set)
+  (when (lispm-secrets--auth-hook-p
+         lispm-secret-set-functions 'lispm-auth-secret-set)
     (lispm--ensure-auth-service))
   (unless (run-hook-with-args-until-success 'lispm-secret-set-functions id secret)
     (user-error "No secret store: install LispM Auth to keep keys encrypted")))

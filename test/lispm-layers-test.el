@@ -183,22 +183,43 @@
           (with-temp-file (expand-file-name "Makefile" root)
             (insert "ELS = lisp/lispm-mod-l1.el\n"))
           (with-temp-file (expand-file-name "lispm-mod-l1.el" lisp-dir)
-            (insert "(require 'lispm-ui-form)\n"
+            (insert "(eval-when-compile (require 'lispm-ui-base))\n"
+                    "(when t (require 'lispm-ui-file-dialog))\n"
+                    "(eval-and-compile (require 'lispm-ui-form-widgets))\n"
+                    "(let ((x 1)) (ignore x) (require 'lispm-finder))\n"
+                    "(defvar lispm-ui--shadowed nil)\n"
+                    "(defun lispm-mod-l1-lazy () (require 'lispm-ui-ask) nil)\n"
                     "(defun lispm-mod-l1-bad ()\n"
                     "  (lispm-ui-form--draw)\n"
-                    "  (lispm-auth--service-program))\n"
+                    "  (lispm-auth--service-program)\n"
+                    "  lispm-ui--shadowed)\n"
                     "(provide 'lispm-mod-l1)\n"))
           (let* ((report (lispm-check-boundaries-report root))
                  (errors (plist-get report :errors)))
             (should-not (plist-get report :ok))
             (should (seq-some (lambda (e)
-                                (string-match-p "Layer 1 GUI coupling:.*lispm-ui-form" e))
+                                (string-match-p "Layer 1 GUI coupling:.*lispm-ui-file-dialog" e))
                               errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*lispm-ui-form-widgets" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*lispm-finder" e))
+                              errors))
+            (should-not (seq-some (lambda (e)
+                                    (string-match-p "Layer 1 GUI coupling:.*lispm-ui-ask" e))
+                                  errors))
+            (should-not (seq-some (lambda (e)
+                                    (string-match-p "Layer 1 GUI coupling:.*lispm-ui-base" e))
+                                  errors))
             (should (seq-some (lambda (e)
                                 (string-match-p "External private reference:.*lispm-ui-form--draw" e))
                               errors))
             (should (seq-some (lambda (e)
                                 (string-match-p "External private reference:.*lispm-auth--service-program" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "External private reference:.*lispm-ui--shadowed" e))
                               errors))))
       (delete-directory root t))))
 
