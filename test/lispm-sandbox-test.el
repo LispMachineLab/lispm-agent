@@ -351,6 +351,60 @@ No level lets commands write where Emacs and LispM keep their files."
       (should (equal (lispm-sandbox-settings) (lispm-sandbox-settings lispm-sandbox-level)))
       (should-error (lispm-sandbox-settings 'extreme) :type 'lispm-sandbox-error))))
 
+(ert-deftest lispm-test-sandbox-settings-creates-no-directories ()
+  "Inspecting srt's settings makes no directories, even on Linux, where it
+looks for srt's `vendor/seccomp' and names the sandbox's temporary directory.
+The filesystem is left as it was found; the execution-time helpers still
+make the directories they need, readable by the user alone."
+  (lispm-test-env
+    (let* ((tmp (make-temp-file "lispm-sandbox-settings-" t))
+           (lispm-directory (expand-file-name "home/" tmp))
+           (temporary-file-directory (expand-file-name "tmp/" tmp))
+           (lispm-sandbox-srt-program nil)
+           (snapshot (lambda () (directory-files-recursively tmp "" t))))
+      (unwind-protect
+          (progn
+            (make-directory lispm-directory t)
+            (make-directory temporary-file-directory t)
+            ;; Linux exercises the vendor/seccomp probe; macOS does not, but
+            ;; neither may create a directory.
+            (dolist (type '(gnu/linux darwin))
+              (let ((system-type type)
+                    (system-configuration "x86_64-pc-linux-gnu"))
+                (dolist (level '(low middle high custom))
+                  (let ((before (funcall snapshot)))
+                    (lispm-sandbox-settings level)
+                    (should (equal (funcall snapshot) before))))))
+            ;; The settings still name the temporary directory it will use.
+            (let ((system-type 'gnu/linux)
+                  (system-configuration "x86_64-pc-linux-gnu"))
+              (let ((filesystem (plist-get (lispm-sandbox-settings 'high) :filesystem)))
+                (should (equal (plist-get filesystem :allowWrite)
+                               (vector "." (lispm-sandbox--tmpdir t))))))
+            ;; Status inspection also creates no directories.
+            (let ((before (funcall snapshot)))
+              (lispm-sandbox-srt-status)
+              (should (equal (funcall snapshot) before)))
+            ;; Execution-time calls still make the directories they need,
+            ;; owned and readable by the user alone (mode 700 on POSIX).
+            (should-not (file-directory-p (lispm-sandbox--directory "run" t)))
+            (dolist (name '(nil "run" "settings" "srt"))
+              (let ((dir (lispm-sandbox--directory name)))
+                (should (file-directory-p dir))
+                (unless (eq system-type 'windows-nt)
+                  (should (= (logand (file-modes dir) #o777) #o700)))))
+            (let ((dir (lispm-sandbox--tmpdir)))
+              (should (file-directory-p dir))
+              (unless (eq system-type 'windows-nt)
+                (should (= (logand (file-modes dir) #o777) #o700))))
+            ;; The settings file is written into the created settings
+            ;; directory, private as well.
+            (let ((settings-file (lispm-sandbox--settings-file "{}")))
+              (should (file-regular-p settings-file))
+              (unless (eq system-type 'windows-nt)
+                (should (= (logand (file-modes settings-file) #o777) #o600)))))
+        (delete-directory tmp t)))))
+
 (ert-deftest lispm-test-shell-short-option-classification ()
   "Short-option inspection handles ordinary sort/man flags without signaling."
   (should-not (lispm-shell--short-option-has-p '("-n") '(?o)))

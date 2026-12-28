@@ -234,20 +234,22 @@ srt changes as LispM starts installing it and once that is done (see
 
 ;;;; Places
 
-(defun lispm-sandbox--directory (&optional name)
+(defun lispm-sandbox--directory (&optional name no-create)
   "The sandbox directory in `lispm-directory', or its subdirectory NAME.
-It is made if need be, readable by you alone."
+It is made if need be, readable by you alone.  When NO-CREATE is
+non-nil, it is not made: the path is returned as it would be."
   (let ((dir (file-name-as-directory
               (expand-file-name (concat "sandbox/" (or name "")) lispm-directory))))
-    (unless (file-directory-p dir)
+    (unless (or no-create (file-directory-p dir))
       (with-file-modes #o700 (make-directory dir t)))
     dir))
 
-(defun lispm-sandbox--tmpdir ()
-  "The temporary directory of sandboxed commands, writable at every level."
+(defun lispm-sandbox--tmpdir (&optional no-create)
+  "The temporary directory of sandboxed commands, writable at every level.
+It is made if need be, unless NO-CREATE is non-nil."
   (let ((dir (file-name-as-directory
               (expand-file-name (format "lispm-sandbox-%d" (user-uid)) temporary-file-directory))))
-    (unless (file-directory-p dir)
+    (unless (or no-create (file-directory-p dir))
       (with-file-modes #o700 (make-directory dir t)))
     (file-truename dir)))
 
@@ -399,7 +401,7 @@ They are a plist, as `lispm-sandbox-custom' describes; those of
                      (seq-find #'lispm-sandbox--seccomp-helpers
                                (list (expand-file-name "vendor/seccomp" pdir)
                                      (expand-file-name "vendor/seccomp" up))))
-                 (let ((managed (lispm-sandbox--package-file "vendor/seccomp")))
+                 (let ((managed (lispm-sandbox--package-file "vendor/seccomp" t)))
                    (and (lispm-sandbox--seccomp-helpers managed) managed)))))
     (let* ((dir (directory-file-name (expand-file-name found-dir)))
            (real-dir (directory-file-name (file-truename found-dir)))
@@ -527,7 +529,7 @@ names are relative to a sandboxed command's directory: its project."
                      :allowRead ,(funcall array (plist-get rules :allow-read)
                                           (plist-get seccomp-ex :allow-read))
                      :allowWrite ,(funcall array (plist-get rules :allow-write)
-                                           (list (lispm-sandbox--tmpdir)))
+                                           (list (lispm-sandbox--tmpdir t)))
                      :denyWrite ,(funcall array (plist-get rules :deny-write)
                                           (lispm-sandbox--protected)))
         ,@(and apply-path `(:seccomp (:applyPath ,apply-path)))
@@ -605,14 +607,15 @@ the language spoken.  That of `custom' is said from its rules."
 (defvar lispm-sandbox--install-failure nil
   "Why srt could not be installed, and when: (TIME . WHY), or nil.")
 
-(defun lispm-sandbox--package-file (file)
-  "FILE of the srt package LispM installs."
+(defun lispm-sandbox--package-file (file &optional no-create)
+  "FILE of the srt package LispM installs.
+When NO-CREATE is non-nil, the sandbox directory is not made."
   (expand-file-name (concat "node_modules/" lispm-sandbox--package "/" file)
-                    (lispm-sandbox--directory "srt")))
+                    (lispm-sandbox--directory "srt" no-create)))
 
 (defun lispm-sandbox--installed ()
   "The version of the srt LispM installed, or nil."
-  (let ((file (lispm-sandbox--package-file "package.json")))
+  (let ((file (lispm-sandbox--package-file "package.json" t)))
     (when (file-readable-p file)
       (with-temp-buffer
         (insert-file-contents file)
@@ -650,7 +653,7 @@ the language spoken.  That of `custom' is said from its rules."
         (list program))
     (when-let* (((equal (lispm-sandbox--installed) lispm-sandbox-srt-version))
                 (node (lispm-sandbox--supported-node)))
-      (list node (lispm-sandbox--package-file "dist/cli.js")))))
+      (list node (lispm-sandbox--package-file "dist/cli.js" t)))))
 
 (defun lispm-sandbox-srt-status ()
   "Whether srt can run, for those who show it.
