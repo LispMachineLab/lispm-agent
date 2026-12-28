@@ -323,5 +323,141 @@
         (should (eq seen-exec 'deny))
         (should (eq seen-shell 'auto))))))
 
+(ert-deftest lispm-test-sandbox-tmpdir-fail-closed ()
+  "Pre-existing symlinks, non-directories, wrong owners, or loose modes fail closed."
+  (lispm-test-env
+    (let* ((root (make-temp-file "lispm-sandbox-tmpdir-sec-" t))
+           (temporary-file-directory (expand-file-name "tmp/" root))
+           (target (expand-file-name (format "lispm-sandbox-%d" (user-uid))
+                                     temporary-file-directory))
+           (victim (expand-file-name "victim/" root)))
+      (unwind-protect
+          (progn
+            (make-directory temporary-file-directory t)
+            (make-directory victim t)
+            ;; 1. Regular file at target path fails closed (both inspect and create).
+            (with-temp-file target (insert "not a dir"))
+            (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+            (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+            (should-error (lispm-sandbox-settings 'high) :type 'lispm-sandbox-error)
+            (delete-file target)
+            (unless (eq system-type 'windows-nt)
+              ;; 2. Live symlink to a victim directory fails closed without exposing victim.
+              (make-symbolic-link victim target)
+              (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox-settings 'high) :type 'lispm-sandbox-error)
+              (delete-file target)
+              ;; 3. Dangling symlink fails closed.
+              (make-symbolic-link (expand-file-name "missing" root) target)
+              (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+              (delete-file target)
+              ;; 4. Directory with group/other permissions fails closed.
+              (make-directory target t)
+              (set-file-modes target #o755)
+              (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+              ;; 5. Tightening to 0700 succeeds.
+              (set-file-modes target #o700)
+              (should (equal (lispm-sandbox--tmpdir t)
+                             (file-name-as-directory (file-truename target))))
+              ;; 6. Directory owned by another user fails closed.
+              (let ((orig-attrs (symbol-function 'file-attributes)))
+                (cl-letf (((symbol-function 'file-attributes)
+                           (lambda (filename &optional id-format)
+                             (let ((attrs (funcall orig-attrs filename id-format)))
+                               (when (and attrs (equal filename target))
+                                 (setq attrs (copy-sequence attrs))
+                                 (setcar (nthcdr 2 attrs) (1+ (user-uid))))
+                               attrs))))
+                  (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+                  (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)))))
+        (delete-directory root t)))))
+
+(ert-deftest lispm-test-sandbox-prepare-async-tmpdir-race ()
+  "Async sandbox preparation cleans up FIFO and invokes callback on tmpdir race."
+  (lispm-test-env
+    (let* ((root (make-temp-file "lispm-sandbox-async-race-" t))
+           (temporary-file-directory (expand-file-name "tmp/" root))
+           (target (expand-file-name (format "lispm-sandbox-%d" (user-uid))
+                                     temporary-file-directory))
+           (fake-fifo (expand-file-name "fake-control-fifo" root))
+           (got-run 'unset)
+           (got-err nil))
+      (unwind-protect
+          (progn
+            (make-directory temporary-file-directory t)
+            (with-temp-file fake-fifo (insert ""))
+            (cl-letf (((symbol-function 'lispm-sandbox--check-platform) #'ignore)
+                      ((symbol-function 'lispm-sandbox--ready) (lambda () '("srt")))
+                      ((symbol-function 'lispm-sandbox--fifo-async)
+                       (lambda (cb)
+                         ;; Simulate tmpdir being poisoned while mkfifo ran.
+                         (with-temp-file target (insert "poison"))
+                         (funcall cb fake-fifo nil))))
+              (lispm-sandbox-prepare-async
+               '("echo" "hi")
+               (lambda (run err) (setq got-run run got-err err))
+               'high))
+            (should (null got-run))
+            (should (stringp got-err))
+            (should-not (file-exists-p fake-fifo))
+            ;; A caller-side file-error inside CALLBACK must propagate once,
+            ;; without re-invoking CALLBACK or deleting the FIFO.
+            (delete-file target)
+            (with-temp-file fake-fifo (insert ""))
+            (let ((calls 0))
+              (cl-letf (((symbol-function 'lispm-sandbox--check-platform) #'ignore)
+                        ((symbol-function 'lispm-sandbox--ready) (lambda () '("srt")))
+                        ((symbol-function 'lispm-sandbox--fifo-async)
+                         (lambda (cb) (funcall cb fake-fifo nil))))
+                (should-error
+                 (lispm-sandbox-prepare-async
+                  '("echo" "hi")
+                  (lambda (_run _err)
+                    (setq calls (1+ calls))
+                    (signal 'file-error '("caller boom")))
+                  'high)
+                 :type 'file-error))
+              (should (= calls 1))
+              (should (file-exists-p fake-fifo))))
+        (delete-directory root t)))))
+
+(ert-deftest lispm-test-sandbox-changed-network-survives-bad-tmpdir ()
+  "Live network policy updates still reach running processes if tmpdir is invalid."
+  (lispm-test-env
+    (let* ((root (make-temp-file "lispm-sandbox-changed-tmpdir-" t))
+           (temporary-file-directory (expand-file-name "tmp/" root))
+           (target (expand-file-name (format "lispm-sandbox-%d" (user-uid))
+                                     temporary-file-directory))
+           (initial-fs '(:allowWrite ["."]))
+           (run (lispm-sandbox--make-run
+                 :name "live-job" :level nil :started 'low
+                 :settings `(:network (:allowedDomains ["example.com"]) :filesystem ,initial-fs)))
+           (lispm-sandbox--runs (list run))
+           (lispm-sandbox-level 'high)
+           (sent-json nil)
+           (hook-ran nil)
+           (lispm-sandbox-change-hook (list (lambda () (setq hook-ran t)))))
+      (unwind-protect
+          (progn
+            (make-directory temporary-file-directory t)
+            (with-temp-file target (insert "poison"))
+            (cl-letf (((symbol-function 'lispm-sandbox--ensure) #'ignore)
+                      ((symbol-function 'lispm-sandbox--send)
+                       (lambda (_r json) (setq sent-json json) t)))
+              (lispm-sandbox--changed)
+              (should hook-ran)
+              (should (stringp sent-json))
+              (let-alist (json-parse-string sent-json :object-type 'alist :array-type 'list)
+                (should (null .network.allowedDomains))
+                (should (equal .filesystem.allowWrite '("."))))
+              ;; Invalid rules still signal `lispm-sandbox-error' rather than being swallowed.
+              (let ((lispm-sandbox-level 'custom)
+                    (lispm-sandbox-custom '(:allowed-domains ("*"))))
+                (should-error (lispm-sandbox--changed) :type 'lispm-sandbox-error))))
+        (delete-directory root t)))))
+
 (provide 'lispm-security-test)
 ;;; lispm-security-test.el ends here
