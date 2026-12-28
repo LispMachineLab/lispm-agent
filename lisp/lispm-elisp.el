@@ -86,6 +86,7 @@ Rejects remote TRAMP paths and directories."
             '(lispm-kernel-desktop-runtime lispm-kernel-exec--sessions-runtime))
       (cons 'ok
             (when (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                       (not (autoloadp (symbol-function 'lispm-kernel-desktop-peek-runtime)))
                        (or (eq lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
                            (bound-and-true-p lispm-kernel-desktop-mode)))
               (ignore-errors (lispm-kernel-desktop-peek-runtime)))))

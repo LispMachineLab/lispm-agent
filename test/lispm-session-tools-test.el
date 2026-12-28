@@ -363,11 +363,16 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
                 "** FAILED run_shell\n"
                 ":PROPERTIES:\n:TOOL_ID: tc_7\n:TOOL: run_shell\n:END:\n"
                 "*** Error\n#+begin_src text\nInterrupted system call\n#+end_src\n"
+                "\n* Event: timer\nTimer woke agent\n\n* Assistant\n"
+                "** DONE run_shell\n:PROPERTIES:\n:TOOL_ID: tc_event\n:TOOL: run_shell\n:END:\n"
                 "\n* User\n"))
-      ;; Out-of-range assignment signals an error instead of returning a fake 0-call report.
+      ;; Out-of-range assignment signals an error even in `summary' viewspec.
       (should-error (lispm-inspect-session-metrics agent 10))
-      ;; Empty trailing `* User' and `:ignore:' sections are excluded; restart & abort interruptions counted.
+      (should-error (lispm-inspect-text agent 'summary 10))
+      (should (string-search "# Metrics" (lispm-inspect-text agent 'summary 1)))
+      ;; Empty trailing `* User' and `:ignore:' sections are excluded; Event turns stay out of assignment 2.
       (let ((m1 (lispm-inspect-session-metrics agent 1))
+            (m2 (lispm-inspect-session-metrics agent 2))
             (mall (lispm-inspect-session-metrics agent nil (float-time (parse-iso8601-time-string "2026-12-27T10:10:00Z"))))
             (txt (lispm-inspect-text agent 'compact 1)))
         ;; Assignment 1: 4 real calls (quoted Reply drawer excluded; CLOSED planning line accepted), 2 human decisions, 7s merged pending.
@@ -382,8 +387,10 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
         (should (= (round (plist-get m1 :pending-seconds)) 7))
         (should (eq (plist-get m1 :active-seconds) 'unknown))
         (should (eq (plist-get m1 :usage) 'unknown))
-        ;; Whole session: tc_5 (abort) + tc_6 (restart) are interrupted; tc_7 ("Interrupted system call") is failed only.
-        (should (= (plist-get mall :calls) 7))
+        ;; Assignment 2 excludes the independent `* Event' turn's call.
+        (should (= (plist-get m2 :calls) 3))
+        ;; Whole session includes the Event turn's call too: 8 calls total.
+        (should (= (plist-get mall :calls) 8))
         (should (= (plist-get mall :failed) 3))
         (should (= (plist-get mall :interrupted) 2))
         (should (= (plist-get mall :pending) 0))
@@ -395,13 +402,17 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
         (should-not (string-search "SECRET_PROMPT_PAYLOAD" txt))
         (should-not (string-search "SECRET_TOOL_INPUT" txt))
         (should-not (string-search "SECRET_TOOL_OUTPUT" txt)))
-      ;; Edits bypassing `after-change-functions' still invalidate cached metrics.
+      ;; Inhibited edit to committed text followed by normal streaming append still invalidates cache.
       (with-current-buffer buf
-        (let ((inhibit-modification-hooks t))
+        (let ((limit (point-max)))
+          (let ((inhibit-modification-hooks t))
+            (goto-char (point-min))
+            (when (search-forward "** DONE run_shell" nil t)
+              (replace-match "** FAIL run_shell" t t)))
           (goto-char (point-max))
-          (insert "* User\nThird assignment\n\n* Assistant\n"
-                  "** DONE run_shell\n:PROPERTIES:\n:TOOL_ID: tc_8\n:TOOL: run_shell\n:END:\n")))
-      (should (= (plist-get (lispm-inspect-session-metrics agent) :calls) 8)))))
+          (insert "streamed chunk")
+          (cl-letf (((symbol-function 'lispm-live-region) (lambda (_) (cons limit (point-max)))))
+            (should (= (plist-get (lispm-inspect-session-metrics agent) :calls) 7))))))))
 
 (provide 'lispm-session-tools-test)
 ;;; lispm-session-tools-test.el ends here

@@ -243,9 +243,16 @@ objects: readers must not change them.  No transcript or diary is read."
 (defvar-local lispm-inspect--metrics-hook-tick nil
   "Buffer tick recorded at the last `after-change-functions' callback.")
 
+(defvar-local lispm-inspect--metrics-hook-missed nil
+  "Non-nil when a buffer modification occurred without running the change hook.")
+
 (defun lispm-inspect--metrics-note-change (beg _end _len)
   "Record BEG and buffer tick for metrics cache invalidation."
-  (setq lispm-inspect--metrics-hook-tick (buffer-chars-modified-tick))
+  (let ((tick (buffer-chars-modified-tick)))
+    (when (and lispm-inspect--metrics-hook-tick
+               (> (- tick lispm-inspect--metrics-hook-tick) 1))
+      (setq lispm-inspect--metrics-hook-missed t))
+    (setq lispm-inspect--metrics-hook-tick tick))
   (when (or (null lispm-inspect--metrics-dirty-pos)
             (< beg lispm-inspect--metrics-dirty-pos))
     (setq lispm-inspect--metrics-dirty-pos beg)))
@@ -338,7 +345,8 @@ while edits bypassing `after-change-functions' invalidate it via buffer tick."
            (cached-limit (cadr lispm-inspect--metrics-cache))
            (dirty lispm-inspect--metrics-dirty-pos)
            (unchanged (eql tick cached-tick))
-           (streaming-only (and (eql tick lispm-inspect--metrics-hook-tick)
+           (streaming-only (and (not lispm-inspect--metrics-hook-missed)
+                                (eql tick lispm-inspect--metrics-hook-tick)
                                 limit dirty (>= dirty limit))))
       (if (and lispm-inspect--metrics-cache
                (eql cached-limit limit)
@@ -347,7 +355,8 @@ while edits bypassing `after-change-functions' invalidate it via buffer tick."
         (let ((agg (lispm-inspect--build-metrics-cache (lispm-transcript-metrics-scan limit))))
           (setq lispm-inspect--metrics-cache (cons tick (cons limit agg))
                 lispm-inspect--metrics-dirty-pos nil
-                lispm-inspect--metrics-hook-tick tick)
+                lispm-inspect--metrics-hook-tick tick
+                lispm-inspect--metrics-hook-missed nil)
           agg)))))
 
 (defun lispm-inspect-session-metrics (target &optional assignment now)
@@ -458,7 +467,8 @@ LINES are strings, whose objects are presented."
           (list
            (lispm-inspect--agent-section agent summaryp)
            (lispm-inspect--state-section agent summaryp)
-           (and (not summaryp) (lispm-inspect--metrics-section agent assignment))
+           (and (or assignment (not summaryp))
+                (lispm-inspect--metrics-section agent assignment))
            (and fullp
                 (lispm-inspect--section
                  (lispm-tr "Policy")
