@@ -725,12 +725,14 @@ this week stay as they are."
         (should (equal (car (nth 2 templates)) "xt"))
         (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file)))
         (should (string-match-p ":ID: %(lispm--org-capture-task-id)" (nth 4 (nth 2 templates))))
-        ;; Real `org-capture-fill-template' keeps headings, prompts, and ordinary % literal.
+        ;; Real `org-capture-fill-template' keeps headings, prompts, refs, and ordinary % literal.
         (require 'org-capture)
-        (let* ((org-capture-plist '(:initial "* Injected heading\n100% complete %s %^{prompt} %\\1" :annotation ""))
+        (let* ((org-capture-plist
+                '(:initial "* Injected heading\n100% complete %s %? %^{prompt} \\%^{p} %\\1 %\\*1"
+                  :annotation ""))
                (filled (org-capture-fill-template (nth 4 (nth 1 templates)))))
           (should (string-match-p "^,\\* Injected heading$" filled))
-          (should (string-match-p "100% complete %s %\\^{prompt} %\\\\1" filled))))
+          (should (string-match-p "100% complete %s %\\? %\\^{prompt} %\\^{p} %\\\\1 %\\\\\\*1" filled))))
       ;; Capture target helpers initialize new task files with the LispM TODO workflow,
       ;; and captured tasks with generated IDs participate in `lispm-tasks-update'.
       (let ((default-directory project))

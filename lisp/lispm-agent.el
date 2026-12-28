@@ -654,17 +654,13 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
                (agent (lispm-memory-buffer agent nil nil t))
                ((eq kind 'tasks)
                 (lispm-memory-visit (expand-file-name "tasks.org" (lispm-system-directory))
-                                    "#+title: Tasks of the system\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n"
-                                    t))
+                                    "#+title: Tasks of the system\n#+todo: TODO NEXT BLOCKED | DONE CANCELLED\n" t))
                (t (lispm-memory-visit (expand-file-name "memory.org" (lispm-system-directory))
                                       "#+title: Memory of the system\n" t)))))
     (buffer-file-name buf)))
-
 (defun lispm--org-capture-memory-file () "Return initialized `memory.org'." (lispm--org-capture-file 'memory))
 (defun lispm--org-capture-tasks-file () "Return initialized `tasks.org'." (lispm--org-capture-file 'tasks))
-
 (defvar org-capture-plist)
-
 (defun lispm--org-capture-task-id ()
   "Return a unique `Txxxx' task ID for `org-capture'."
   (let* ((buf (or (and (boundp 'org-capture-plist) (plist-get org-capture-plist :buffer)) (current-buffer)))
@@ -675,7 +671,10 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
   "Return escaped `:initial' text for `org-capture'."
   (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial))))
     (if (and (stringp s) (not (string-empty-p (string-trim s))))
-        (replace-regexp-in-string "%\\(\\^\\|\\\\[0-9]+\\|\\?\\)" "\\\\%\\1" (org-escape-code-in-string (string-trim s)) t) "")))
+        (replace-regexp-in-string
+         "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[0-9]+\\)"
+         (lambda (m) (if (cl-evenp (length (match-string 1 m))) (concat (match-string 1 m) "\\%" (match-string 2 m)) m))
+         (org-escape-code-in-string (string-trim s)) t t) "")))
 
 (defun lispm-org-capture-templates (&optional prefix)
   "Return optional `org-capture-templates' entries for LispM curation.
