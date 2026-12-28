@@ -26,14 +26,13 @@
 (require 'subr-x)
 
 (defconst lispm-boundaries-layers
-  '((0 . ("lispm-i18n" "lispm-acp" "lispm-agents-context"))
+  '((0 . ("lispm-i18n" "lispm-agents-context"))
     (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-policy" "lispm-documents" "lispm-workspace" "lispm-workspace-merge" "lispm-job" "lispm-sandbox"
           "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
           "lispm-anthropic" "lispm-openai" "lispm-control-protocol" "lispm-api"
           "lispm-deftool-macros" "lispm-agents-core" "lispm-agents-sessions"
           "lispm-agents-terminals" "lispm-agents" "lispm-agents-actions" "lispm-agents-mcp"
-          "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"
-          "lispm-agents-acp"))
+          "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"))
     (2 . ("lispm-tool-buffers" "lispm-tool-core" "lispm-tool-permissions" "lispm-tool-search"
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-git" "lispm-memory-store" "lispm-tasks"
