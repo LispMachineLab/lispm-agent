@@ -779,39 +779,53 @@ command: High lets it write only the project; Middle hides secrets."
           (progn
             (lispm-test--write secret "hidden")
             (let* ((lispm-sandbox-level 'high)
-                   (result (lispm-test--wait-call
-                            agent (format "echo in > in.txt && cat in.txt; echo out > %s/out.txt"
-                                          outside))))
+                   (res (lispm-test--wait-call-status
+                         agent (format "echo in > in.txt && cat in.txt; echo out > %s/out.txt"
+                                       outside)))
+                   (result (car res))
+                   (errorp (cdr res)))
               (should (string-match-p "\\`in\n" result))
-              (should (string-match-p "Operation not permitted" result))
+              (should errorp)
+              (should (string-match-p "sandbox High:" result))
               (should (file-exists-p (expand-file-name "in.txt" project)))
               (should-not (file-exists-p (expand-file-name "out.txt" outside))))
             (let* ((lispm-sandbox-level 'middle)
                    (lispm-sandbox-secrets (list outside))
-                   (result (lispm-test--wait-call agent (concat "cat " secret))))
-              (should (string-match-p "Operation not permitted" result))
+                   (res (lispm-test--wait-call-status agent (concat "echo ok; cat " secret)))
+                   (result (car res))
+                   (errorp (cdr res)))
+              (should (string-match-p "\\`ok\n" result))
+              (should errorp)
+              (should (string-match-p "sandbox Middle:" result))
               (should-not (string-match-p "hidden" result)))
             ;; Custom rules: the project is writable but for one file.
             (let* ((lispm-sandbox-level 'custom)
                    (lispm-sandbox-custom `(:deny-read (,outside) :allow-write (".")
                                            :deny-write ("locked.txt")))
-                   (result (lispm-test--wait-call
-                            agent (concat "echo a > free.txt && echo free; echo b > locked.txt; cat "
-                                          secret))))
+                   (res (lispm-test--wait-call-status
+                         agent (concat "echo a > free.txt && echo free; echo b > locked.txt; cat "
+                                       secret)))
+                   (result (car res))
+                   (errorp (cdr res)))
               (should (string-match-p "\\`free\n" result))
+              (should errorp)
               (should (file-exists-p (expand-file-name "free.txt" project)))
               (should-not (file-exists-p (expand-file-name "locked.txt" project)))
               (should-not (string-match-p "hidden" result))
               (should (string-match-p "sandbox Custom: reads all but" result))))
         (delete-directory outside t)))))
 
+(defun lispm-test--wait-call-status (agent command)
+  "Return `(TEXT . ERRORP)' for AGENT's run_shell COMMAND, once it has run."
+  (let ((lispm-current-agent agent) done-res)
+    (lispm-tool-invoke (lispm-get-tool "run_shell") `((command . ,command))
+                       (lambda (text errorp) (setq done-res (cons text errorp))))
+    (lispm-test--wait (lambda () done-res) 30)
+    done-res))
+
 (defun lispm-test--wait-call (agent command)
   "The output of AGENT's run_shell COMMAND, once it has run."
-  (let ((lispm-current-agent agent) result)
-    (lispm-tool-invoke (lispm-get-tool "run_shell") `((command . ,command))
-                       (lambda (text _errorp) (setq result text)))
-    (lispm-test--wait (lambda () result) 30)
-    result))
+  (car (lispm-test--wait-call-status agent command)))
 
 (ert-deftest lispm-test-sandbox-extra-rules ()
   "Rules on top of a level's add to what it lists and to what it allows,

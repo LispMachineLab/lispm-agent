@@ -40,16 +40,100 @@
   "Return active `lispm-elisp--job' records managed by `lispm-job'."
   (mapcar #'lispm-job-data (lispm-job-active nil 'elisp)))
 
+(defconst lispm-elisp--recovery-hint
+  "Enable LispM Kernel with :exec (e.g., lispm-kernel-desktop-mode) and retry run_elisp; use eval_elisp only for short live-editor queries."
+  "Actionable recovery guidance when no exec worker runtime is available.")
+
+(declare-function lispm-kernel-desktop-peek-runtime "lispm-kernel-desktop" (&optional root))
+(declare-function lispm-kernel-desktop-runtime "lispm-kernel-desktop" (&optional root))
+(declare-function lispm-kernel-exec--sessions-runtime "lispm-kernel-exec" (&optional directory))
+
+(defconst lispm-elisp--program-recovery-hint
+  "Set lispm-elisp-program to an executable absolute Emacs path and retry run_elisp."
+  "Recovery guidance when `lispm-elisp-program' is missing or not executable.")
+
+(defconst lispm-elisp--handshake-recovery-hint
+  "Wait for the LispM Kernel handshake to complete and retry run_elisp."
+  "Recovery guidance while a live kernel's initial hello is still pending.")
+
+(defvar lispm-elisp-peek-runtime-function nil
+  "Optional side-effect-free function returning a live exec kernel runtime.
+Bound by callers such as `lispm-batch--with-environment' so `runtime_status'
+can inspect an already-started runtime without invoking starting providers.")
+
+(defun lispm-elisp--resolved-program ()
+  "Return the normalized local executable path for `lispm-elisp-program', or nil.
+Rejects remote TRAMP paths and directories."
+  (when (and (stringp lispm-elisp-program)
+             (not (file-remote-p lispm-elisp-program))
+             (file-name-absolute-p lispm-elisp-program))
+    (let ((resolved (expand-file-name lispm-elisp-program)))
+      (when (and (not (file-remote-p resolved))
+                 (file-regular-p resolved)
+                 (file-executable-p resolved))
+        resolved))))
+
+(defun lispm-elisp--peek-runtime ()
+  "Return `(ok . RUNTIME)' or `(unpeekable . nil)' without starting a kernel."
+  (cond
+   ((functionp lispm-elisp-peek-runtime-function)
+    (cons 'ok (ignore-errors (funcall lispm-elisp-peek-runtime-function))))
+   ((and (featurep 'lispm-kernel-exec)
+         (boundp 'lispm-kernel-exec-runtime-function)
+         lispm-kernel-exec-runtime-function)
+    (cond
+     ((memq lispm-kernel-exec-runtime-function
+            '(lispm-kernel-desktop-runtime lispm-kernel-exec--sessions-runtime))
+      (cons 'ok
+            (when (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                       (not (autoloadp (symbol-function 'lispm-kernel-desktop-peek-runtime)))
+                       (or (eq lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
+                           (bound-and-true-p lispm-kernel-desktop-mode)))
+              (ignore-errors (lispm-kernel-desktop-peek-runtime)))))
+     (t (cons 'unpeekable nil))))))
+
+(defun lispm-elisp-worker-status ()
+  "Return an alist of `run_elisp' worker readiness without loading libraries."
+  (let* ((exec-ok (and (lispm-elisp--resolved-program) t))
+         (peek (lispm-elisp--peek-runtime))
+         (unpeekable (eq (car peek) 'unpeekable))
+         (runtime (and (eq (car peek) 'ok) (cdr peek)))
+         (live (and runtime (fboundp 'lispm-kernel-live-p)
+                    (lispm-kernel-live-p runtime)))
+         (hello (and live (fboundp 'lispm-kernel-runtime-hello)
+                     (lispm-kernel-runtime-hello runtime)))
+         (has-exec (and hello (memq :exec (plist-get hello :jobs))))
+         (reason (cond
+                  ((not exec-ok) "Emacs executable not found")
+                  ((and (not (functionp lispm-elisp-peek-runtime-function))
+                        (not (featurep 'lispm-kernel-exec)))
+                   "lispm-kernel-exec not loaded")
+                  (unpeekable "custom runtime provider cannot be peeked")
+                  ((not live) "no live kernel runtime")
+                  ((null hello) "kernel handshake pending")
+                  ((not has-exec) "kernel lacks :exec job")
+                  (t nil)))
+         (ready (null reason))
+         (recovery (cond (ready :null)
+                         ((not exec-ok) lispm-elisp--program-recovery-hint)
+                         ((and live (null hello)) lispm-elisp--handshake-recovery-hint)
+                         (t lispm-elisp--recovery-hint))))
+    (list (cons 'ready (if ready t :false))
+          (cons 'reason (or reason :null))
+          (cons 'active_workers (length (lispm-elisp--active-jobs)))
+          (cons 'recovery recovery))))
+
 (defun lispm-elisp--runtime ()
   "Return a running kernel that accepts exec jobs, or signal an error.
 No worker is started in Emacs when the kernel is unavailable."
   (unless (require 'lispm-kernel-exec nil t)
-    (error "run_elisp requires LispM Kernel; install and enable it first"))
+    (error "run_elisp requires LispM Kernel. %s" lispm-elisp--recovery-hint))
   (let ((runtime (and lispm-kernel-exec-runtime-function
                       (funcall lispm-kernel-exec-runtime-function))))
     (unless (and runtime (lispm-kernel-live-p runtime)
                  (memq :exec (plist-get (lispm-kernel-runtime-hello runtime) :jobs)))
-      (error "run_elisp requires a running LispM Kernel with exec support; enable it and retry"))
+      (error "run_elisp requires a running LispM Kernel with :exec support. %s"
+             lispm-elisp--recovery-hint))
     runtime))
 
 (defun lispm-elisp--environment (directory)
@@ -123,26 +207,25 @@ No worker is started in Emacs when the kernel is unavailable."
       (error "timeout must be an integer from 1 to 86400 seconds"))
     (unless (file-directory-p cwd)
       (error "No worker directory: %s" directory))
-    (unless (and (file-name-absolute-p lispm-elisp-program)
-                 (file-executable-p lispm-elisp-program))
-      (error "No Emacs executable for run_elisp: %s" lispm-elisp-program))
-    (let* ((runtime (lispm-elisp--runtime))
-           (collector (lispm-chunk-collector-create (max 0 lispm-tool-output-limit)))
-           (job (lispm-elisp--job-create :agent agent :runtime runtime :done done
-                                         :collector collector))
-           (print-escape-newlines t)
-           (print-escape-control-characters t))
-      ;; Keep the id before C-g can unwind a submission that reached
-      ;; the kernel.  The error/quit handler can then cancel it.
-      (lispm-tools-with-async-start (lispm-elisp--cancel job)
-        (setf (lispm-elisp--job-handle job)
-              (lispm-job-register agent 'elisp
-                                  (lambda () (lispm-elisp--stop-kernel job))
-                                  job))
-        (setf (lispm-elisp--job-id job)
-              (lispm-kernel-submit
-               runtime 'exec
-               (list :program lispm-elisp-program
+    (let ((program (or (lispm-elisp--resolved-program)
+                       (error "No Emacs executable for run_elisp: %s" lispm-elisp-program))))
+      (let* ((runtime (lispm-elisp--runtime))
+             (collector (lispm-chunk-collector-create (max 0 lispm-tool-output-limit)))
+             (job (lispm-elisp--job-create :agent agent :runtime runtime :done done
+                                           :collector collector))
+             (print-escape-newlines t)
+             (print-escape-control-characters t))
+        ;; Keep the id before C-g can unwind a submission that reached
+        ;; the kernel.  The error/quit handler can then cancel it.
+        (lispm-tools-with-async-start (lispm-elisp--cancel job)
+          (setf (lispm-elisp--job-handle job)
+                (lispm-job-register agent 'elisp
+                                    (lambda () (lispm-elisp--stop-kernel job))
+                                    job))
+          (setf (lispm-elisp--job-id job)
+                (lispm-kernel-submit
+                 runtime 'exec
+                 (list :program program
                      :args (list "-Q" "--batch" "--load" lispm-elisp--worker
                                  "--funcall" "lispm-elisp-worker-main")
                      :cwd cwd
@@ -152,8 +235,8 @@ No worker is started in Emacs when the kernel is unavailable."
                :owner (if (fboundp 'lispm-kernel-exec-owner-id)
                           (lispm-kernel-exec-owner-id (and agent (lispm-principal-id agent)))
                         4)
-               :timeout (+ timeout 10)
-               :on-result (lambda (kind value) (lispm-elisp--result job kind value)))))))
+                 :timeout (+ timeout 10)
+                 :on-result (lambda (kind value) (lispm-elisp--result job kind value))))))))
   nil)
 
 (lispm-deftool run_elisp
@@ -161,17 +244,18 @@ No worker is started in Emacs when the kernel is unavailable."
      (timeout integer "Seconds before the kernel stops the worker (default 120, maximum 86400)."
               :optional t))
   "Run Emacs Lisp in a NEW PROCESS launched by LispM Kernel and return printed
-output and the last value. Use this for standalone file discovery, JSON/JSONL
-parsing, text filtering and computation, keeping the user's Emacs responsive.
-Each call starts a clean batch Emacs with lexical binding in your local root.
-It has built-in libraries, but none of the user's live buffers, variables,
-loaded packages or agent tools; require any other libraries explicitly.
-Use eval_elisp only when you need the live editor, and run_lisp for short
-compositions of agent tools. Keep file changes in the dedicated edit tools.
-Requires a running LispM Kernel with exec support. A missing or busy kernel
-fails the call; there is no local execution fallback. Aborting a native LispM
-turn or closing its session or an external agent's terminal cancels the worker.
-This is process isolation, not a sandbox."
+output and the last value. Prefer this isolated bounded worker for transcript
+or file parsing, JSON/JSONL processing, loops and batch computation so the
+user's interactive Emacs stays responsive. Check runtime_status first to see
+exec_worker readiness before dispatch. Each call starts a clean batch Emacs
+with lexical binding in your local root. It has built-in libraries, but none
+of the user's live buffers, variables, loaded packages or agent tools; require
+any other libraries explicitly. Use eval_elisp only when you need live editor
+state, and run_lisp for short compositions of agent tools. Keep file changes
+in the dedicated edit tools. Requires a running LispM Kernel with exec support.
+A missing or busy kernel fails the call; there is no local execution fallback.
+Aborting a native LispM turn or closing its session or an external agent's
+terminal cancels the worker. This is process isolation, not a sandbox."
   :permission exec
   :async t
   :preview (lambda (code &optional _timeout) (lispm-tools-code-writes-note code))
