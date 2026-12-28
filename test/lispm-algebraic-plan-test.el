@@ -340,28 +340,10 @@
                 (stored-ref nil))
             (cl-letf (((symbol-function 'lispm-merkle-kernel-active-p) (lambda (_) t))
                       ((symbol-function 'lispm-merkle-kernel-use-p) (lambda (_ &optional _) t))
-                      ((symbol-function 'lispm-merkle-kernel-commit)
-                       (lambda (_store dir _parents ref _msg)
-                         (setq stored-ref ref
-                               saved-text (with-temp-buffer
-                                            (insert-file-contents
-                                             (expand-file-name "continuation.eld" dir))
-                                            (buffer-string)))
-                         (list :commit "0123456789abcdef0123456789abcdef01234567"
-                               :tree "fedcba9876543210fedcba9876543210fedcba98"
-                               :stats (list :files 1 :cached 0 :hashed 1 :skipped 0))))
                       ((symbol-function 'lispm-merkle-kernel-resolve-ref)
                        (lambda (_store ref)
                          (when (equal ref stored-ref)
                            "0123456789abcdef0123456789abcdef01234567")))
-                      ((symbol-function 'lispm-merkle-kernel-commit-info)
-                       (lambda (_store _commit)
-                         (list :tree "fedcba9876543210fedcba9876543210fedcba98")))
-                      ((symbol-function 'lispm-merkle-kernel-materialize)
-                       (lambda (_store _tree target-dir)
-                         (with-temp-file (expand-file-name "continuation.eld" target-dir)
-                           (insert saved-text))
-                         t))
                       ((symbol-function 'lispm-merkle-kernel-graph)
                        (lambda (_store)
                          (list :refs (list (list stored-ref "0123456789abcdef0123456789abcdef01234567")))))

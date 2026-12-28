@@ -54,6 +54,7 @@
 (defvar lispm-current-call)
 (declare-function lispm-kernel-live-p "lispm-kernel" (runtime))
 (declare-function lispm-kernel-feature-p "lispm-kernel" (runtime feature))
+(declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
 (declare-function lispm-kernel-exec--runtime "lispm-kernel-exec" (&optional job directory))
 (declare-function lispm-kernel-exec-owner-id "lispm-kernel-exec" (owner))
 (declare-function lispm-algebraic-sandbox "lispm-kernel-plan" (&rest args))
@@ -99,6 +100,9 @@ batches of 2+ unblocked read/list/search tool calls into a parallel plan."
   (let ((rt (cond
              ((functionp lispm-algebraic-plan-runtime-function)
               (funcall lispm-algebraic-plan-runtime-function directory))
+             ((and (require 'lispm-kernel-plan nil t)
+                   (fboundp 'lispm-kernel-exec-runtime))
+              (lispm-kernel-exec-runtime :plan-run directory))
              ((and (require 'lispm-kernel-plan nil t)
                    (fboundp 'lispm-kernel-exec--runtime))
               (lispm-kernel-exec--runtime :plan-run directory))

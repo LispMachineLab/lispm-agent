@@ -32,9 +32,11 @@
 
 (declare-function lispm-kernel-live-p "lispm-kernel" (runtime))
 (declare-function lispm-kernel-feature-p "lispm-kernel" (runtime feature))
+(declare-function lispm-kernel-dispatching-p "lispm-kernel" (runtime))
 (declare-function lispm-kernel-submit "lispm-kernel" (runtime job input &rest options))
 (declare-function lispm-kernel-dispatch "lispm-kernel" (runtime))
 (declare-function lispm-kernel-local-path "lispm-kernel" (path))
+(declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
 (declare-function lispm-kernel-exec--runtime "lispm-kernel-exec" (&optional job directory))
 
 (defcustom lispm-merkle-backend 'auto
@@ -59,9 +61,26 @@
 
 (defun lispm-merkle-kernel--default-runtime (&optional directory)
   "Return the active kernel runtime for DIRECTORY, or nil."
-  (and (fboundp 'lispm-kernel-exec--runtime)
-       (or (lispm-kernel-exec--runtime :merkle-snapshot directory)
-           (lispm-kernel-exec--runtime :exec directory))))
+  (let ((finder (cond ((fboundp 'lispm-kernel-exec-runtime) #'lispm-kernel-exec-runtime)
+                      ((fboundp 'lispm-kernel-exec--runtime) #'lispm-kernel-exec--runtime))))
+    (when finder
+      (or (funcall finder :merkle-snapshot directory)
+          (funcall finder :exec directory)))))
+
+(defun lispm-merkle-kernel--runtime-dispatching-p (rt)
+  "Return non-nil when kernel runtime RT is actively dispatching a callback."
+  (and rt
+       (or (and (fboundp 'lispm-kernel-dispatching-p)
+                (lispm-kernel-dispatching-p rt))
+           (condition-case nil
+               (and (fboundp 'lispm-kernel-runtime-dispatching)
+                    (lispm-kernel-runtime-dispatching rt))
+             (wrong-type-argument nil)))))
+
+(defun lispm-merkle-kernel-dispatching-p (&optional directory)
+  "Return non-nil when the Merkle kernel runtime for DIRECTORY is dispatching."
+  (lispm-merkle-kernel--runtime-dispatching-p
+   (lispm-merkle-kernel-runtime directory)))
 
 (defun lispm-merkle-kernel-runtime (&optional directory)
   "Return live `lispm-kernel-runtime' supporting `:merkle-tree', or nil."
@@ -115,10 +134,7 @@ Return `(STATUS . VALUE)', or nil if no live kernel is available.
 Signals immediately if called while the resolved runtime is actively
 dispatching a callback (prevents 30s dispatcher self-stall)."
   (when-let* ((rt (lispm-merkle-kernel-runtime directory)))
-    (when (condition-case nil
-              (and (fboundp 'lispm-kernel-runtime-dispatching)
-                   (lispm-kernel-runtime-dispatching rt))
-            (wrong-type-argument nil))
+    (when (lispm-merkle-kernel--runtime-dispatching-p rt)
       (error "Synchronous lispm-merkle-kernel-call (%S) forbidden inside active kernel callback; use async API"
              job))
     (let* ((limit (or timeout lispm-merkle-kernel-timeout))
@@ -167,7 +183,7 @@ Invokes CALLBACK with the resulting tree OID string or nil."
        (funcall callback (and (eq status 'success) (plist-get val :tree))))
      root)))
 
-(defun lispm-merkle-kernel-commit (store-dir root &optional parents ref message ignore max-file-size)
+(defun lispm-merkle-kernel-commit (store-dir root &optional parents ref message ignore max-file-size require-zero-skips)
   "Snapshot ROOT and create a Commit DAG node in STORE-DIR via `lispm-kernel'.
 Return result plist `(:commit OID :tree OID :git-head H :git-head-changed B)'."
   (let* ((payload `(:store ,(lispm-merkle-kernel--path store-dir)
@@ -176,11 +192,28 @@ Return result plist `(:commit OID :tree OID :git-head H :git-head-changed B)'."
                     ,@(when ref (list :ref ref))
                     ,@(when message (list :message message))
                     ,@(when ignore (list :ignore ignore))
-                    ,@(when max-file-size (list :max-file-size max-file-size))))
+                    ,@(when max-file-size (list :max-file-size max-file-size))
+                    ,@(when require-zero-skips (list :require-zero-skips t))))
          (res (lispm-merkle-kernel-call 'merkle-commit payload root)))
     (unless (eq (car res) 'success)
       (error "Kernel merkle-commit failed: %S" (cdr res)))
     (cdr res)))
+
+(defun lispm-merkle-kernel-commit-async (store-dir root callback
+                                                   &optional parents ref message
+                                                   ignore max-file-size
+                                                   require-zero-skips directory)
+  "Asynchronously commit ROOT into STORE-DIR via `lispm-kernel'.
+Calls CALLBACK with `(STATUS VALUE)'.  Return request id or nil."
+  (let ((payload `(:store ,(lispm-merkle-kernel--path store-dir)
+                   :root ,(lispm-merkle-kernel--path root)
+                   ,@(when parents (list :parents parents))
+                   ,@(when ref (list :ref ref))
+                   ,@(when message (list :message message))
+                   ,@(when ignore (list :ignore ignore))
+                   ,@(when max-file-size (list :max-file-size max-file-size))
+                   ,@(when require-zero-skips (list :require-zero-skips t)))))
+    (lispm-merkle-kernel-submit 'merkle-commit payload callback (or directory root))))
 
 (defun lispm-merkle-kernel-materialize (store-dir tree-oid target-dir)
   "Materialize TREE-OID from STORE-DIR into TARGET-DIR via `lispm-kernel'."
@@ -193,6 +226,28 @@ Return result plist `(:commit OID :tree OID :git-head H :git-head-changed B)'."
     (unless (eq (car res) 'success)
       (error "Kernel merkle-materialize failed: %S" (cdr res)))
     (cdr res)))
+
+(defun lispm-merkle-kernel-materialize-commit (store-dir commit-oid target-dir &optional directory)
+  "Materialize COMMIT-OID from STORE-DIR into TARGET-DIR via `lispm-kernel'."
+  (let ((res (lispm-merkle-kernel-call
+              'merkle-materialize
+              `(:store ,(lispm-merkle-kernel--path store-dir)
+                :commit ,commit-oid
+                :target-dir ,(lispm-merkle-kernel--path target-dir))
+              directory)))
+    (unless (eq (car res) 'success)
+      (error "Kernel merkle-materialize failed: %S" (cdr res)))
+    (cdr res)))
+
+(defun lispm-merkle-kernel-materialize-commit-async (store-dir commit-oid target-dir callback &optional directory)
+  "Asynchronously materialize COMMIT-OID from STORE-DIR into TARGET-DIR.
+Calls CALLBACK with `(STATUS VALUE)'.  Return request id or nil."
+  (lispm-merkle-kernel-submit
+   'merkle-materialize
+   `(:store ,(lispm-merkle-kernel--path store-dir)
+     :commit ,commit-oid
+     :target-dir ,(lispm-merkle-kernel--path target-dir))
+   callback directory))
 
 (defun lispm-merkle-kernel-diff (store-dir tree-a tree-b)
   "Return unified diff string between TREE-A and TREE-B via `lispm-kernel'."
@@ -262,14 +317,27 @@ Return result plist `(:commit OID :tree OID :git-head H :git-head-changed B)'."
     (when (eq (car res) 'success)
       (cdr res))))
 
-(defun lispm-merkle-kernel-release (store-dir ref)
-  "Unpin REF from STORE-DIR via `lispm-kernel'."
+(defun lispm-merkle-kernel-release (store-dir ref &optional signal-on-error)
+  "Unpin REF from STORE-DIR via `lispm-kernel'.
+When SIGNAL-ON-ERROR is non-nil, signal on kernel error instead of nil."
   (let ((res (lispm-merkle-kernel-call
               'merkle-release
               `(:store ,(lispm-merkle-kernel--path store-dir)
                 :ref ,ref))))
+    (unless (eq (car res) 'success)
+      (when signal-on-error
+        (error "Kernel merkle-release %s failed: %S" ref (cdr res))))
     (and (eq (car res) 'success)
-         (plist-get (cdr res) :released))))
+         (not (null (plist-get (cdr res) :released))))))
+
+(defun lispm-merkle-kernel-release-async (store-dir ref callback &optional directory)
+  "Asynchronously unpin REF from STORE-DIR via `lispm-kernel'.
+Calls CALLBACK with `(STATUS VALUE)'.  Return request id or nil."
+  (lispm-merkle-kernel-submit
+   'merkle-release
+   `(:store ,(lispm-merkle-kernel--path store-dir)
+     :ref ,ref)
+   callback directory))
 
 (defun lispm-merkle-kernel-gc (store-dir)
   "Run mark-and-sweep reachability GC on STORE-DIR via `lispm-kernel'."
