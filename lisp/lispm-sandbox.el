@@ -211,7 +211,11 @@ from those of a level."
 (defcustom lispm-sandbox-srt-program nil
   "The srt program to run, or nil to run the one LispM installs.
 LispM installs version `lispm-sandbox-srt-version' (see
-`lispm-sandbox-install')."
+`lispm-sandbox-install').
+On Linux, automatic `vendor/seccomp' discovery checks only the executable's
+own directory and its parent (after `file-truename').  Point this directly at
+the installed package executable (e.g. `dist/cli.js' or a symlink into the
+package), not an external wrapper script beside `node_modules'."
   :type '(choice (const :tag "Installed by LispM" nil) file))
 
 (defconst lispm-sandbox-srt-version "0.0.81"
