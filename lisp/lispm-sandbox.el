@@ -20,57 +20,27 @@
 ;;; Commentary:
 
 ;; Agents' shell commands (run_shell) and MCP servers can run in
-;; Anthropic's sandbox runtime, srt
-;; (https://github.com/anthropics/sandbox-runtime).  The operating
-;; system then enforces what they may read, write and reach on the
-;; network (sandbox-exec on macOS, bubblewrap on Linux), for them and
-;; for every process they start.  Emacs itself stays outside: it holds
-;; the configuration, and turns `lispm-sandbox-level' into srt's
-;; settings whenever it starts one of those processes.
+;; Anthropic's sandbox runtime, srt (sandbox-exec on macOS, bubblewrap
+;; on Linux).  Emacs stays outside, holds configuration, and turns
+;; `lispm-sandbox-level' into srt settings when starting processes.
 ;;
-;; There are four levels, from none to the strictest, and your own:
+;; Levels: none (unconfined default), low (deny secrets; write project,
+;; tmp, caches; allow registries/code hosts/allowed domains), middle
+;; (deny secrets; write project and tmp; allow only allowed domains),
+;; high (read only project, git config, system; write project; no net),
+;; custom (rules in `lispm-sandbox-custom', edited via
+;; `lispm-sandbox-customize').
 ;;
-;;   none    no sandbox, the default: commands may do anything you can;
-;;   low     read everything but secrets (`lispm-sandbox-secrets'); write
-;;           the project, temporary files and package caches; reach
-;;           package registries, code hosts and the domains of
-;;           `lispm-sandbox-allowed-domains';
-;;   middle  read everything but secrets; write the project and temporary
-;;           files; reach only `lispm-sandbox-allowed-domains';
-;;   high    read only the project, git's configuration and the system;
-;;           write only the project; no network;
-;;   custom  the rules of `lispm-sandbox-custom': what may be read and
-;;           written, which domains reached, and whether local ports,
-;;           Unix sockets, terminals and Apple Events may be used.  M-x
-;;           lispm-sandbox-customize edits them, starting from a level's.
-;;
-;; Choose one with M-x lispm-sandbox-set-level, or /sandbox in a chat.
-;; Processes started afterwards run at the new level.  Running ones
-;; get its network rules at once, through srt's --control-fd; their
-;; file rules were fixed when they started, so they keep those until
-;; they are started again.  An MCP server's :sandbox gives it a level
-;; of its own (see `lispm-mcp-servers'), and a service its level and
-;; the rules it needs on top of the level's (see lispm-services.el).
-;;
-;; The first time a level other than none is used, LispM installs
-;; version `lispm-sandbox-srt-version' of srt with npm (Node.js 22.12 or
-;; later) into the sandbox/ directory of `lispm-directory'; set
-;; `lispm-sandbox-srt-program' to run an srt of your own instead.  On
-;; Linux srt also needs bubblewrap, socat and ripgrep.  Until srt is
-;; there, commands that should be sandboxed fail rather than run
-;; outside it.
-;;
-;; Emacs Lisp is not confined.  eval_elisp (permission class `exec')
-;; can do whatever Emacs can, change the level included, so keep that
-;; class at ask or deny when the sandbox matters.  Sandboxed commands
-;; may never write where Emacs and LispM keep their configuration and
-;; records (`lispm-sandbox--protected'), nor see the Emacs server's
-;; socket and authentication files (`lispm-sandbox--server-places'),
-;; so emacsclient cannot carry a command into the running Emacs; a
-;; rule that would open that socket is refused.  A level that
-;; confines (`lispm-sandbox-confines-p') is what lets the user allow
-;; every later command at once (see `lispm-tools-allowance').  A
-;; project commands may write can still hold files Emacs loads.
+;; Choose a level with `lispm-sandbox-set-level' or /sandbox.  Running
+;; processes receive network updates via srt's --control-fd; file rules
+;; apply to newly started processes.  MCP servers and services can set
+;; per-server levels and extra rules.  First use of a non-none level
+;; installs `lispm-sandbox-srt-version' into `lispm-directory'/sandbox/
+;; (or uses `lispm-sandbox-srt-program').  Until srt is ready, sandboxed
+;; commands fail closed.  Emacs Lisp (`eval_elisp') is not confined;
+;; protected paths (`lispm-sandbox--protected') and Emacs server places
+;; (`lispm-sandbox--server-places') are always shielded from sandboxed
+;; processes.
 
 ;;; Code:
 
@@ -244,14 +214,35 @@ non-nil, it is not made: the path is returned as it would be."
       (with-file-modes #o700 (make-directory dir t)))
     dir))
 
+(defun lispm-sandbox--verify-tmpdir (target)
+  "Fail closed unless TARGET is a private directory owned by the current user."
+  (when (file-symlink-p target)
+    (lispm-sandbox--fail (format "sandbox temporary directory %s is a symbolic link" target)))
+  (unless (file-directory-p target)
+    (lispm-sandbox--fail (format "sandbox temporary directory %s is not a directory" target)))
+  (unless (or (eq system-type 'windows-nt) (fboundp 'w32-short-file-name))
+    (let ((attrs (file-attributes target 'integer))
+          (modes (file-modes target 'nofollow)))
+      (unless (and attrs (eq (file-attribute-type attrs) t)
+                   (eql (file-attribute-user-id attrs) (user-uid)))
+        (lispm-sandbox--fail (format "sandbox temporary directory %s is not owned by you" target)))
+      (unless (and modes (zerop (logand modes #o077)))
+        (lispm-sandbox--fail
+         (format "sandbox temporary directory %s has unsafe permissions" target))))))
+
 (defun lispm-sandbox--tmpdir (&optional no-create)
   "The temporary directory of sandboxed commands, writable at every level.
 It is made if need be, unless NO-CREATE is non-nil."
-  (let ((dir (file-name-as-directory
-              (expand-file-name (format "lispm-sandbox-%d" (user-uid)) temporary-file-directory))))
-    (unless (or no-create (file-directory-p dir))
-      (with-file-modes #o700 (make-directory dir t)))
-    (file-truename dir)))
+  (let* ((target (directory-file-name
+                  (expand-file-name (format "lispm-sandbox-%d" (user-uid))
+                                    temporary-file-directory)))
+         (exists (or (file-symlink-p target) (file-exists-p target))))
+    (cond
+     (exists (lispm-sandbox--verify-tmpdir target))
+     ((not no-create)
+      (with-file-modes #o700 (make-directory target t))
+      (lispm-sandbox--verify-tmpdir target)))
+    (file-name-as-directory (file-truename target))))
 
 (defun lispm-sandbox--temporary ()
   "The directories of temporary files, as given and as they really are."

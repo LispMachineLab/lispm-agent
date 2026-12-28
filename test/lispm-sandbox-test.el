@@ -405,6 +405,58 @@ make the directories they need, readable by the user alone."
                 (should (= (logand (file-modes settings-file) #o777) #o600)))))
         (delete-directory tmp t)))))
 
+(ert-deftest lispm-test-sandbox-tmpdir-fail-closed ()
+  "Pre-existing symlinks, non-directories, wrong owners, or loose modes fail closed."
+  (lispm-test-env
+    (let* ((root (make-temp-file "lispm-sandbox-tmpdir-sec-" t))
+           (temporary-file-directory (expand-file-name "tmp/" root))
+           (target (expand-file-name (format "lispm-sandbox-%d" (user-uid))
+                                     temporary-file-directory))
+           (victim (expand-file-name "victim/" root)))
+      (unwind-protect
+          (progn
+            (make-directory temporary-file-directory t)
+            (make-directory victim t)
+            ;; 1. Regular file at target path fails closed (both inspect and create).
+            (with-temp-file target (insert "not a dir"))
+            (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+            (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+            (should-error (lispm-sandbox-settings 'high) :type 'lispm-sandbox-error)
+            (delete-file target)
+            (unless (eq system-type 'windows-nt)
+              ;; 2. Live symlink to a victim directory fails closed without exposing victim.
+              (make-symbolic-link victim target)
+              (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox-settings 'high) :type 'lispm-sandbox-error)
+              (delete-file target)
+              ;; 3. Dangling symlink fails closed.
+              (make-symbolic-link (expand-file-name "missing" root) target)
+              (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+              (delete-file target)
+              ;; 4. Directory with group/other permissions fails closed.
+              (make-directory target t)
+              (set-file-modes target #o755)
+              (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+              (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)
+              ;; 5. Tightening to 0700 succeeds.
+              (set-file-modes target #o700)
+              (should (equal (lispm-sandbox--tmpdir t)
+                             (file-name-as-directory (file-truename target))))
+              ;; 6. Directory owned by another user fails closed.
+              (let ((orig-attrs (symbol-function 'file-attributes)))
+                (cl-letf (((symbol-function 'file-attributes)
+                           (lambda (filename &optional id-format)
+                             (let ((attrs (funcall orig-attrs filename id-format)))
+                               (when (and attrs (equal filename target))
+                                 (setq attrs (copy-sequence attrs))
+                                 (setcar (nthcdr 2 attrs) (1+ (user-uid))))
+                               attrs))))
+                  (should-error (lispm-sandbox--tmpdir t) :type 'lispm-sandbox-error)
+                  (should-error (lispm-sandbox--tmpdir) :type 'lispm-sandbox-error)))))
+        (delete-directory root t)))))
+
 (ert-deftest lispm-test-shell-short-option-classification ()
   "Short-option inspection handles ordinary sort/man flags without signaling."
   (should-not (lispm-shell--short-option-has-p '("-n") '(?o)))
