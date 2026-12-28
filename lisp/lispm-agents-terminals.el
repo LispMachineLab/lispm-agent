@@ -46,7 +46,6 @@
 (declare-function lispm-ui-form-cancel "lispm-ui-form" ())
 (declare-function lispm-ui-form-first-field "lispm-ui-form" ())
 (declare-function lispm-ui-form-focus-submit "lispm-ui-form" ())
-(declare-function lispm-ui-form-set-prop "lispm-ui-form-dress" (prop value &optional buffer))
 (declare-function nerd-icons-mdicon "nerd-icons" (icon-name &rest args))
 (declare-function nerd-icons-codicon "nerd-icons" (icon-name &rest args))
 (defvar project-current-directory-override)
@@ -461,8 +460,6 @@ chosen directory.")
 
 (defun lispm-agents--setup-modal-form ()
   "Configure the current `lispm-ui-form' buffer as a modal dialog."
-  (when (fboundp 'lispm-ui-form-set-prop)
-    (lispm-ui-form-set-prop :modal t))
   (use-local-map (copy-keymap (current-local-map)))
   (local-set-key [remap keyboard-quit] #'lispm-ui-form-cancel)
   (local-set-key (kbd "ESC") #'lispm-ui-form-cancel)
@@ -551,6 +548,7 @@ INITIAL is pre-selected in the project choice menu."
     (setq buffer
           (lispm-ui-form
            title fields
+           :modal t
            :on-submit (lambda (values)
                         (funcall exit-with t (or (alist-get :project values) selected)))
            :on-cancel (apply-partially exit-with nil)

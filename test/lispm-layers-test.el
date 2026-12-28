@@ -187,6 +187,8 @@
                     "(when t (require 'lispm-ui-file-dialog))\n"
                     "(eval-and-compile (require 'lispm-ui-form-widgets))\n"
                     "(let ((x 1)) (ignore x) (require 'lispm-finder))\n"
+                    "(defvar lispm-mod-l1-init (require 'lispm-ui-form nil t))\n"
+                    "(ignore-errors (require 'lispm-finder-panel))\n"
                     "(defvar lispm-ui--shadowed nil)\n"
                     "(defun lispm-mod-l1-lazy () (require 'lispm-ui-ask) nil)\n"
                     "(defun lispm-mod-l1-bad ()\n"
@@ -204,7 +206,13 @@
                                 (string-match-p "Layer 1 GUI coupling:.*lispm-ui-form-widgets" e))
                               errors))
             (should (seq-some (lambda (e)
-                                (string-match-p "Layer 1 GUI coupling:.*lispm-finder" e))
+                                (string-match-p "Layer 1 GUI coupling:.*'lispm-finder)" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*'lispm-ui-form)" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*'lispm-finder-panel)" e))
                               errors))
             (should-not (seq-some (lambda (e)
                                     (string-match-p "Layer 1 GUI coupling:.*lispm-ui-ask" e))

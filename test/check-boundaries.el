@@ -250,21 +250,45 @@ symbols referenced in FILE."
                           ((when-let* ((req (require-name form)))
                              (push req top-requires)
                              t))
-                          ((memq head '(progn eval-and-compile and or if))
-                           (dolist (sub (cdr form)) (walk-load-time sub)))
-                          ((memq head '(when unless))
-                           (walk-load-time (cadr form))
-                           (dolist (sub (cddr form)) (walk-load-time sub)))
+                          ((memq head '(quote function \` declare-function
+                                        defgroup defface cl-defstruct define-error
+                                        defun cl-defun defmacro cl-defmacro
+                                        defsubst cl-defsubst lambda closure
+                                        eval-when-compile with-eval-after-load
+                                        define-derived-mode define-minor-mode
+                                        define-globalized-minor-mode
+                                        define-generic-mode ert-deftest
+                                        cl-defmethod cl-defgeneric))
+                           nil)
+                          ((memq head '(defvar defvar-local defconst defcustom))
+                           (when (>= (length form) 3)
+                             (walk-load-time (nth 2 form))))
+                          ((memq head '(setq setq-default))
+                           (let ((rest (cdr form)))
+                             (while (consp (cdr rest))
+                               (walk-load-time (cadr rest))
+                               (setq rest (cddr rest)))))
                           ((memq head '(let let* when-let when-let* if-let if-let*))
                            (when (listp (cadr form))
                              (dolist (binding (cadr form))
                                (when (consp binding)
                                  (dolist (expr (cdr binding)) (walk-load-time expr)))))
                            (dolist (sub (cddr form)) (walk-load-time sub)))
+                          ((eq head 'condition-case)
+                           (when (>= (length form) 3)
+                             (walk-load-time (nth 2 form)))
+                           (dolist (handler (nthcdr 3 form))
+                             (when (consp handler)
+                               (dolist (sub (cdr handler)) (walk-load-time sub)))))
                           ((eq head 'cond)
                            (dolist (clause (cdr form))
                              (when (consp clause)
-                               (dolist (sub clause) (walk-load-time sub)))))))))
+                               (dolist (sub clause) (walk-load-time sub)))))
+                          (t
+                           (let ((tail (cdr form)))
+                             (while (consp tail)
+                               (walk-load-time (car tail))
+                               (setq tail (cdr tail)))))))))
                    (walk (form)
                      (when (consp form)
                        (let ((head (car form)))
