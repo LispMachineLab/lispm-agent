@@ -650,6 +650,14 @@ the new network rules at once.  The first level other than None installs srt wit
 so a command approved for good in the sandbox allows every later one.  The sandbox does not
 confine ~eval_elisp~, so keep ~exec~ at ~ask~ when it matters.
 
+When setting ~lispm-sandbox-srt-program~ on Linux under ~high~ (or a custom rule denying
+~$HOME~), automatic ~vendor/seccomp~ helper discovery checks only the executable's own
+directory and its parent after resolving symlinks (~file-truename~). Point
+~lispm-sandbox-srt-program~ directly at the installed package executable (for example
+~node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js~ or a symlink into that package),
+rather than an external wrapper script placed beside ~node_modules~. LispM never executes
+custom wrappers to infer their installation layout.
+
 ** Services
 
 A package can offer a background program as a service (~lispm-define-service~), as
