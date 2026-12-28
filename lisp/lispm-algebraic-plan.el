@@ -50,15 +50,16 @@
 (require 'lispm-deftool-macros)
 (require 'lispm-tool-core)
 (require 'lispm-tool-builtins)
+(require 'lispm-merkle-continuation)
 
 (defvar lispm-current-call)
 (declare-function lispm-kernel-live-p "lispm-kernel" (runtime))
 (declare-function lispm-kernel-feature-p "lispm-kernel" (runtime feature))
 (declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
-(declare-function lispm-kernel-exec--runtime "lispm-kernel-exec" (&optional job directory))
 (declare-function lispm-kernel-exec-owner-id "lispm-kernel-exec" (owner))
 (declare-function lispm-algebraic-sandbox "lispm-kernel-plan" (&rest args))
 (declare-function lispm-kernel-plan-run "lispm-kernel-plan" (runtime plan &rest args))
+(declare-function lispm-kernel-plan-export "lispm-kernel-plan" (runtime handle &rest args))
 (declare-function lispm-kernel-plan-resume "lispm-kernel-plan" (runtime &rest args))
 (declare-function lispm-kernel-plan-abort "lispm-kernel-plan" (runtime handle &rest args))
 
@@ -103,9 +104,6 @@ batches of 2+ unblocked read/list/search tool calls into a parallel plan."
              ((and (require 'lispm-kernel-plan nil t)
                    (fboundp 'lispm-kernel-exec-runtime))
               (lispm-kernel-exec-runtime :plan-run directory))
-             ((and (require 'lispm-kernel-plan nil t)
-                   (fboundp 'lispm-kernel-exec--runtime))
-              (lispm-kernel-exec--runtime :plan-run directory))
              (t nil))))
     (when (and rt
                (or (and (functionp lispm-algebraic-plan-runtime-function)
@@ -500,11 +498,22 @@ Called as (FN RUNTIME &key HANDLE SNAPSHOT RESOLUTIONS ROOT ON-RESULT OWNER).")
     (require 'lispm-kernel-plan)
     (apply #'lispm-kernel-plan-resume runtime args)))
 
+(defvar lispm-algebraic-plan-export-function nil
+  "Optional test hook overriding `lispm-kernel-plan-export'.
+Called as (FN RUNTIME HANDLE &key OWNER ON-RESULT).")
+
+(defun lispm-algebraic-plan--export (runtime handle &rest args)
+  "Invoke `lispm-kernel-plan-export' or test hook on RUNTIME for HANDLE with ARGS."
+  (if (functionp lispm-algebraic-plan-export-function)
+      (apply lispm-algebraic-plan-export-function runtime handle args)
+    (require 'lispm-kernel-plan)
+    (apply #'lispm-kernel-plan-export runtime handle args)))
+
 (defvar lispm-algebraic-plan-abort-function nil
   "Optional test hook overriding `lispm-kernel-plan-abort'.")
 
 (defun lispm-algebraic-plan--abort (runtime handle &optional owner-id)
-  "Best-effort abort of resident continuation HANDLE on RUNTIME."
+  "Best-effort abort of resident continuation HANDLE on RUNTIME for OWNER-ID."
   (when (and runtime (stringp handle))
     (ignore-errors
       (if (functionp lispm-algebraic-plan-abort-function)
@@ -512,10 +521,94 @@ Called as (FN RUNTIME &key HANDLE SNAPSHOT RESOLUTIONS ROOT ON-RESULT OWNER).")
         (require 'lispm-kernel-plan)
         (lispm-kernel-plan-abort runtime handle :owner (or owner-id 0))))))
 
+(defun lispm-algebraic-plan--release-persisted (root session-id cont-id &optional expected-oid)
+  "Best-effort async release of CONT-ID under ROOT for SESSION-ID.
+When EXPECTED-OID is non-nil, release only if the ref still matches it."
+  (when (and (stringp session-id) (stringp cont-id))
+    (ignore-errors
+      (lispm-merkle-continuation-release-async
+       root session-id cont-id #'ignore expected-oid))))
+
+(defun lispm-algebraic-plan--persist-suspension
+    (runtime root session-id handle payload owner-id still-active-p on-stored)
+  "Export durable HANDLE from RUNTIME and store PAYLOAD under ROOT for SESSION-ID.
+Uses OWNER-ID for the kernel export RPC.  Skips persistence if STILL-ACTIVE-P
+returns nil when export completes; else calls ON-STORED with `(CONT-ID OID)'."
+  (when (and (stringp session-id)
+             (stringp handle)
+             (plist-get (plist-get payload :replay-policy) :durable))
+    (ignore-errors
+      (lispm-algebraic-plan--export
+       runtime handle
+       :owner owner-id
+       :on-result
+       (lambda (status snapshot)
+         (when (and (eq status 'success)
+                    (consp snapshot)
+                    (funcall still-active-p))
+           (let ((record (list :snapshot snapshot
+                               :handle handle
+                               :workflow-id (plist-get payload :workflow-id)
+                               :requests (plist-get payload :requests))))
+             (lispm-merkle-continuation-store-async
+              root session-id handle record
+              (lambda (st oid)
+                (when (and (eq st 'success) (stringp oid) (functionp on-stored))
+                  (funcall on-stored handle oid)))))))))))
+
+(cl-defun lispm-algebraic-plan--load-and-resume-durable
+    (runtime &key root session-id cont-id sandbox consistency owner-id
+             resolutions done-p on-loaded dispatch-fn handle-response-fn finish-fn)
+  "Load durable CONT-ID under ROOT for SESSION-ID and resume on RUNTIME.
+Forwards SANDBOX, CONSISTENCY, OWNER-ID, and optional RESOLUTIONS to
+`lispm-algebraic-plan--resume'.  Checks DONE-P before acting, invokes
+ON-LOADED with CONT-ID, uses DISPATCH-FN and HANDLE-RESPONSE-FN to drive
+host effects, and settles errors via FINISH-FN."
+  (lispm-merkle-continuation-load-async
+   root session-id cont-id
+   (lambda (status record)
+     (unless (funcall done-p)
+       (condition-case err
+           (cond
+            ((not (eq status 'success))
+             (funcall finish-fn 'failed
+                      (format "Failed to load durable continuation %s: %s"
+                              cont-id record)))
+            ((null record)
+             (funcall finish-fn 'failed
+                      (format "Durable continuation %s not found" cont-id)))
+            ((not (consp record))
+             (funcall finish-fn 'failed
+                      (format "Malformed durable continuation record for %s" cont-id)))
+            (t
+             (funcall on-loaded cont-id)
+             (let* ((snapshot (or (plist-get record :snapshot) record))
+                    (saved-reqs (plist-get record :requests))
+                    (resume-from-snapshot
+                     (lambda (ordered)
+                       (lispm-algebraic-plan--resume
+                        runtime
+                        :snapshot snapshot
+                        :root root
+                        :resolutions ordered
+                        :sandbox sandbox
+                        :consistency consistency
+                        :owner owner-id
+                        :on-result handle-response-fn))))
+               (if resolutions
+                   (funcall resume-from-snapshot resolutions)
+                 (funcall dispatch-fn saved-reqs resume-from-snapshot)))))
+         ((error quit)
+          (funcall finish-fn 'failed
+                   (if (eq (car err) 'quit)
+                       "Quit"
+                     (error-message-string err)))))))))
+
 (cl-defun lispm-algebraic-plan-run-with-handlers
     (runtime plan &key root sandbox owner on-llm on-human on-done
              (consistency :snapshot) workflow-id (max-steps 16)
-             (handler-timeout 300) (workflow-timeout 600))
+             (handler-timeout 300) (workflow-timeout 600)
+             durable session-id resume-continuation-id resolutions)
   "Execute PLAN on RUNTIME with outer Emacs handlers for `:llm' and `:human'.
 ON-LLM is `(fn REQ RESOLVE)' and ON-HUMAN is `(fn REQ RESOLVE)' where
 RESOLVE is called with `(VAL)' once the host effect completes.
@@ -523,11 +616,22 @@ ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result.
 HANDLER-TIMEOUT bounds each suspended wave in seconds (nil disables).
 WORKFLOW-TIMEOUT bounds the entire workflow (default 600s, nil disables)
 so superseded or abandoned RPCs never stay pending forever.
+When DURABLE and SESSION-ID are non-nil, durable suspended waves are
+exported and persisted via `lispm-merkle-continuation-store-async' and
+released via `lispm-merkle-continuation-release-async' on completion,
+explicit cancellation, or advance to a newer wave (preserved on timeout
+or failure so the workflow can be resumed later).  When
+RESUME-CONTINUATION-ID and SESSION-ID are non-nil, the persisted snapshot
+is loaded via `lispm-merkle-continuation-load-async' and resumed (using
+RESOLUTIONS directly or by dispatching its saved `:requests' to
+ON-LLM/ON-HUMAN).
 Returns a cancellation function `(fn &optional REASON)' that immediately
 aborts any active continuation and settles ON-DONE with `cancelled'."
   (let ((steps 0)
         (done-called nil)
+        (done-status nil)
         (active-handle nil)
+        (persisted-ref nil)
         (handler-timer nil)
         (workflow-timer nil)
         (eff-root (or root default-directory "."))
@@ -540,10 +644,19 @@ aborts any active continuation and settles ON-DONE with `cancelled'."
            (when (timerp workflow-timer)
              (cancel-timer workflow-timer)
              (setq workflow-timer nil)))
+         (release-active-persisted ()
+           (when persisted-ref
+             (let ((cid (car persisted-ref))
+                   (oid (cdr persisted-ref)))
+               (setq persisted-ref nil)
+               (lispm-algebraic-plan--release-persisted eff-root session-id cid oid))))
          (finish-once (status payload &optional abort-handle)
            (unless done-called
-             (setq done-called t)
+             (setq done-called t
+                   done-status status)
              (cancel-timers)
+             (when (memq status '(success cancelled))
+               (release-active-persisted))
              (let ((prev active-handle))
                (setq active-handle nil)
                (when (not (eq status 'success))
@@ -557,6 +670,68 @@ aborts any active continuation and settles ON-DONE with `cancelled'."
              (:llm on-llm)
              (:human on-human)
              (_ nil)))
+         (dispatch-requests (requests resume-fn &optional abort-handle)
+           (let ((missing-eff
+                  (cl-some (lambda (r)
+                             (let ((eff (plist-get r :effect)))
+                               (unless (functionp (handler-for-effect eff)) eff)))
+                           requests)))
+             (cond
+              ((null requests)
+               (finish-once 'failed "Suspended plan returned empty :requests" abort-handle))
+              (missing-eff
+               (finish-once 'failed
+                            (format "No host handler registered for suspended effect %S"
+                                    missing-eff)
+                            abort-handle))
+              (t
+               (let ((remaining (length requests))
+                     (resolutions-tbl (make-hash-table :test #'equal))
+                     (settled nil))
+                 (when (and (numberp handler-timeout) (> handler-timeout 0))
+                   (setq handler-timer
+                         (run-at-time
+                          handler-timeout nil
+                          (lambda ()
+                            (setq settled t)
+                            (finish-once 'timeout
+                                         (format "Host handler timed out after %ss"
+                                                 handler-timeout)
+                                         abort-handle)))))
+                 (dolist (req requests)
+                   (unless done-called
+                     (let* ((req-id (plist-get req :id))
+                            (handler (handler-for-effect (plist-get req :effect)))
+                            (resolve-fn
+                             (lambda (val)
+                               (unless (or settled done-called (gethash req-id resolutions-tbl))
+                                 (puthash req-id (list :id req-id :value val) resolutions-tbl)
+                                 (setq remaining (1- remaining))
+                                 (when (zerop remaining)
+                                   (setq settled t)
+                                   (when (timerp handler-timer)
+                                     (cancel-timer handler-timer)
+                                     (setq handler-timer nil))
+                                   (let ((ordered (mapcar (lambda (r)
+                                                            (gethash (plist-get r :id) resolutions-tbl))
+                                                          requests)))
+                                     (condition-case err
+                                         (funcall resume-fn ordered)
+                                       ((error quit)
+                                        (finish-once 'failed
+                                                     (if (eq (car err) 'quit)
+                                                         "Quit"
+                                                       (error-message-string err))
+                                                     abort-handle)))))))))
+                       (condition-case err
+                           (funcall handler req resolve-fn)
+                         ((error quit)
+                          (setq settled t)
+                          (finish-once 'failed
+                                       (if (eq (car err) 'quit)
+                                           "Quit"
+                                         (error-message-string err))
+                                       abort-handle)))))))))))
          (handle-response (status payload)
            (when (timerp handler-timer)
              (cancel-timer handler-timer)
@@ -575,81 +750,38 @@ aborts any active continuation and settles ON-DONE with `cancelled'."
              (finish-once status payload))
             ((eq (plist-get payload :status) :suspended)
              (setq steps (1+ steps))
-             (let* ((handle (plist-get payload :handle))
-                    (requests (plist-get payload :requests))
-                    (missing-eff
-                     (cl-some (lambda (r)
-                                (let ((eff (plist-get r :effect)))
-                                  (unless (functionp (handler-for-effect eff)) eff)))
-                              requests)))
+             (release-active-persisted)
+             (let ((handle (plist-get payload :handle))
+                   (requests (plist-get payload :requests)))
                (setq active-handle handle)
-               (cond
-                ((> steps max-steps)
-                 (finish-once 'failed
-                              (format "Plan exceeded max suspension steps (%d)" max-steps)
-                              handle))
-                ((null requests)
-                 (finish-once 'failed "Suspended plan returned empty :requests" handle))
-                (missing-eff
-                 (finish-once 'failed
-                              (format "No host handler registered for suspended effect %S"
-                                      missing-eff)
-                              handle))
-                (t
-                 (let ((remaining (length requests))
-                       (resolutions (make-hash-table :test #'equal))
-                       (settled nil))
-                   (when (and (numberp handler-timeout) (> handler-timeout 0))
-                     (setq handler-timer
-                           (run-at-time
-                            handler-timeout nil
-                            (lambda ()
-                              (setq settled t)
-                              (finish-once 'timeout
-                                           (format "Host handler timed out after %ss"
-                                                   handler-timeout)
-                                           handle)))))
-                   (dolist (req requests)
-                     (unless done-called
-                       (let* ((req-id (plist-get req :id))
-                              (handler (handler-for-effect (plist-get req :effect)))
-                              (resolve-fn
-                               (lambda (val)
-                                 (unless (or settled done-called (gethash req-id resolutions))
-                                   (puthash req-id (list :id req-id :value val) resolutions)
-                                   (setq remaining (1- remaining))
-                                   (when (zerop remaining)
-                                     (setq settled t)
-                                     (when (timerp handler-timer)
-                                       (cancel-timer handler-timer)
-                                       (setq handler-timer nil))
-                                     (let ((ordered (mapcar (lambda (r)
-                                                              (gethash (plist-get r :id) resolutions))
-                                                            requests)))
-                                       (condition-case err
-                                           (lispm-algebraic-plan--resume
-                                            runtime
-                                            :handle handle
-                                            :root eff-root
-                                            :resolutions ordered
-                                            :consistency consistency
-                                            :owner owner-id
-                                            :on-result #'handle-response)
-                                         ((error quit)
-                                          (finish-once 'failed
-                                                       (if (eq (car err) 'quit)
-                                                           "Quit"
-                                                         (error-message-string err))
-                                                       handle)))))))))
-                         (condition-case err
-                             (funcall handler req resolve-fn)
-                           ((error quit)
-                            (setq settled t)
-                            (finish-once 'failed
-                                         (if (eq (car err) 'quit)
-                                             "Quit"
-                                           (error-message-string err))
-                                         handle)))))))))))
+               (if (> steps max-steps)
+                   (finish-once 'failed
+                                (format "Plan exceeded max suspension steps (%d)" max-steps)
+                                handle)
+                 (when (and durable (stringp session-id))
+                   (lispm-algebraic-plan--persist-suspension
+                    runtime eff-root session-id handle payload owner-id
+                    (lambda () (and (not done-called) (equal active-handle handle)))
+                    (lambda (cid oid)
+                      (cond
+                       ((and done-called (memq done-status '(success cancelled)))
+                        (lispm-algebraic-plan--release-persisted eff-root session-id cid oid))
+                       ((and (not done-called) (not (equal active-handle cid)))
+                        (lispm-algebraic-plan--release-persisted eff-root session-id cid oid))
+                       (t
+                        (setq persisted-ref (cons cid oid)))))))
+                 (dispatch-requests
+                  requests
+                  (lambda (ordered)
+                    (lispm-algebraic-plan--resume
+                     runtime
+                     :handle handle
+                     :root eff-root
+                     :resolutions ordered
+                     :consistency consistency
+                     :owner owner-id
+                     :on-result #'handle-response))
+                  handle))))
             (t
              (setq active-handle nil)
              (finish-once 'success payload)))))
@@ -660,9 +792,33 @@ aborts any active continuation and settles ON-DONE with `cancelled'."
                (lambda ()
                  (finish-once 'timeout
                               (format "Plan workflow timed out after %ss" workflow-timeout))))))
-      (if (and (not (functionp lispm-algebraic-plan-runner-function))
-               (not (lispm-algebraic-plan-continuations-supported-p runtime)))
-          (finish-once 'failed "Kernel runtime does not advertise :plan-continuations-v1")
+      (cond
+       ((and (stringp resume-continuation-id)
+             (not (functionp lispm-algebraic-plan-resume-function))
+             (not (lispm-algebraic-plan-continuations-supported-p runtime)))
+        (finish-once 'failed "Kernel runtime does not advertise :plan-continuations-v1"))
+       ((and (not (stringp resume-continuation-id))
+             (not (functionp lispm-algebraic-plan-runner-function))
+             (not (lispm-algebraic-plan-continuations-supported-p runtime)))
+        (finish-once 'failed "Kernel runtime does not advertise :plan-continuations-v1"))
+       ((stringp resume-continuation-id)
+        (if (not (stringp session-id))
+            (finish-once 'failed "Resuming a durable continuation requires :session-id")
+          (lispm-algebraic-plan--load-and-resume-durable
+           runtime
+           :root eff-root
+           :session-id session-id
+           :cont-id resume-continuation-id
+           :sandbox sandbox
+           :consistency consistency
+           :owner-id owner-id
+           :resolutions resolutions
+           :done-p (lambda () done-called)
+           :on-loaded (lambda (cid) (setq persisted-ref (cons cid nil)))
+           :dispatch-fn #'dispatch-requests
+           :handle-response-fn #'handle-response
+           :finish-fn #'finish-once)))
+       (t
         (let ((threads (max 1 (min 32 (if (integerp lispm-algebraic-plan-threads)
                                           lispm-algebraic-plan-threads
                                         8)))))
@@ -694,7 +850,7 @@ aborts any active continuation and settles ON-DONE with `cancelled'."
              (finish-once 'failed
                           (if (eq (car err) 'quit)
                               "Quit"
-                            (error-message-string err)))))))
+                            (error-message-string err))))))))
       (lambda (&optional reason)
         (finish-once 'cancelled (or reason "Plan workflow cancelled"))))))
 
