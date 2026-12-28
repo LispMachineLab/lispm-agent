@@ -6,14 +6,15 @@ LISPM_UI ?= ../lispm-ui
 # Optional kernel checkout for the real worker integration tests and bundled lispm-auth.
 LISPM_KERNEL ?= ../lispm-kernel
 LISPM_AUTH ?= ../lispm-auth
+LISPM_ACP ?= ../lispm-acp
 # The sources, in lisp/, in strict dependency layer order (Layers 0 -> 4).
 ELS = $(addprefix lisp/, \
-      lispm-i18n.el lispm-acp.el lispm-agents-context.el \
+      lispm-i18n.el lispm-agents-context.el \
       lispm-util.el lispm-secrets.el lispm-core.el lispm-policy.el lispm-documents.el lispm-workspace.el lispm-workspace-merge.el lispm-job.el lispm-sandbox.el lispm-services.el \
       lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
-      lispm-agents-claude.el lispm-agents-codex.el lispm-agents-acp.el \
+      lispm-agents-claude.el lispm-agents-codex.el \
       lispm-tool-buffers.el lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-algebraic-plan.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-git.el lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
@@ -35,7 +36,7 @@ ELS = $(addprefix lisp/, \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
 # The dependencies of lispm.el (Package-Requires), installed by `make deps'.
 DEPS = --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".deps\")) (package-initialize))" \
-       -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp
+       -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -L $(LISPM_ACP)
 
 .PHONY: all deps compile check-layers test test-launcher test-kernel i18n demo clean
 
@@ -51,7 +52,7 @@ deps: .deps/.installed
 # Remove orphaned bytecode for runtime primitives moved to lispm-kernel so
 # incremental upgrades do not shadow lispm-kernel/lisp.
 compile: deps
-	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc
+	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc
 	$(EMACS) -Q --batch $(DEPS) -L lisp --eval "(setq byte-compile-error-on-warn t)" \
 	  -f batch-byte-compile $(ELS)
 
@@ -87,7 +88,7 @@ test: deps test-launcher
 	  -l test/lispm-layers-test.el -l test/lispm-concurrency-test.el -l test/lispm-persistence-test.el -l test/lispm-office-test.el \
 	  -l test/lispm-workspace-test.el -l test/lispm-merkle-test.el -l test/lispm-merkle-equivalence-test.el -l test/lispm-hpma-journal-test.el -l test/lispm-hpma-blackboard-test.el -l test/lispm-hpma-monitor-test.el -l test/lispm-hpma-recall-test.el -l test/lispm-control-plane-test.el \
 	  -l test/lispm-agents-actions-test.el \
-	  -l test/lispm-acp-test.el \
+	  -l $(LISPM_ACP)/test/lispm-acp-test.el \
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
