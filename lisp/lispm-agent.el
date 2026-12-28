@@ -669,11 +669,13 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
 
 (defun lispm--org-capture-initial ()
   "Return escaped `:initial' text for `org-capture'."
-  (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial))))
+  (let ((s (and (boundp 'org-capture-plist) (plist-get org-capture-plist :initial)))
+        (re (if (and (fboundp 'org-version) (version<= "9.8" (org-version)))
+                "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[0-9]+\\)"
+              "\\(\\\\*\\)%\\(\\^\\|\\\\[0-9]+\\)")))
     (if (and (stringp s) (not (string-empty-p (string-trim s))))
         (replace-regexp-in-string
-         "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[0-9]+\\)"
-         (lambda (m) (if (cl-evenp (length (match-string 1 m))) (concat (match-string 1 m) "\\%" (match-string 2 m)) m))
+         re (lambda (m) (concat (make-string (1+ (* 2 (length (match-string 1 m)))) ?\\) "%" (match-string 2 m)))
          (org-escape-code-in-string (string-trim s)) t t) "")))
 
 (defun lispm-org-capture-templates (&optional prefix)
