@@ -54,10 +54,13 @@
 (defvar lispm-current-call)
 (declare-function lispm-kernel-live-p "lispm-kernel" (runtime))
 (declare-function lispm-kernel-feature-p "lispm-kernel" (runtime feature))
+(declare-function lispm-kernel-exec-runtime "lispm-kernel-exec" (&optional job directory))
 (declare-function lispm-kernel-exec--runtime "lispm-kernel-exec" (&optional job directory))
 (declare-function lispm-kernel-exec-owner-id "lispm-kernel-exec" (owner))
 (declare-function lispm-algebraic-sandbox "lispm-kernel-plan" (&rest args))
 (declare-function lispm-kernel-plan-run "lispm-kernel-plan" (runtime plan &rest args))
+(declare-function lispm-kernel-plan-resume "lispm-kernel-plan" (runtime &rest args))
+(declare-function lispm-kernel-plan-abort "lispm-kernel-plan" (runtime handle &rest args))
 
 ;;;; Runtime Discovery & Feature Gating
 
@@ -87,11 +90,19 @@ batches of 2+ unblocked read/list/search tool calls into a parallel plan."
        (fboundp 'lispm-kernel-feature-p)
        (lispm-kernel-feature-p runtime :experimental-plan)))
 
+(defun lispm-algebraic-plan-continuations-supported-p (runtime)
+  "Return non-nil when live RUNTIME advertises `:plan-continuations-v1'."
+  (and (lispm-algebraic-plan-runtime-supports-p runtime)
+       (lispm-kernel-feature-p runtime :plan-continuations-v1)))
+
 (defun lispm-algebraic-plan-runtime (&optional directory)
   "Return live `lispm-kernel' runtime for DIRECTORY if `:experimental-plan' is on."
   (let ((rt (cond
              ((functionp lispm-algebraic-plan-runtime-function)
               (funcall lispm-algebraic-plan-runtime-function directory))
+             ((and (require 'lispm-kernel-plan nil t)
+                   (fboundp 'lispm-kernel-exec-runtime))
+              (lispm-kernel-exec-runtime :plan-run directory))
              ((and (require 'lispm-kernel-plan nil t)
                    (fboundp 'lispm-kernel-exec--runtime))
               (lispm-kernel-exec--runtime :plan-run directory))
@@ -165,10 +176,12 @@ of an allowed root are omitted so the allowed exception stays readable."
                           allowed-roots))
                raw-denies)
             raw-denies))
-         (allow-effects '(:read-fs))
-         (stage-writes (eq eff-preset :staged))
+         (allow-effects (if (eq eff-preset :interactive)
+                            '(:read-fs :llm :human)
+                          '(:read-fs)))
+         (stage-writes (memq eff-preset '(:staged :interactive)))
          (plist (list :allow-effects allow-effects
-                      :stage-writes stage-writes
+                      :stage-writes (and stage-writes t)
                       :world-policy :deny)))
     (when deny-paths
       (setq plist (append plist (list :deny-paths deny-paths))))
@@ -474,26 +487,241 @@ completed lifted call, or FALLBACK-FN as `(ID)' on transport/submit fallback."
       (error "Plan must be a parenthesized S-expression form"))
     form))
 
+;;;; Outer Algebraic Effect Handler Loop (for :llm / :human suspensions)
+
+(defvar lispm-algebraic-plan-resume-function nil
+  "Optional test hook overriding `lispm-kernel-plan-resume'.
+Called as (FN RUNTIME &key HANDLE SNAPSHOT RESOLUTIONS ROOT ON-RESULT OWNER).")
+
+(defun lispm-algebraic-plan--resume (runtime &rest args)
+  "Invoke `lispm-kernel-plan-resume' or test hook on RUNTIME with ARGS."
+  (if (functionp lispm-algebraic-plan-resume-function)
+      (apply lispm-algebraic-plan-resume-function runtime args)
+    (require 'lispm-kernel-plan)
+    (apply #'lispm-kernel-plan-resume runtime args)))
+
+(defvar lispm-algebraic-plan-abort-function nil
+  "Optional test hook overriding `lispm-kernel-plan-abort'.")
+
+(defun lispm-algebraic-plan--abort (runtime handle &optional owner-id)
+  "Best-effort abort of resident continuation HANDLE on RUNTIME."
+  (when (and runtime (stringp handle))
+    (ignore-errors
+      (if (functionp lispm-algebraic-plan-abort-function)
+          (funcall lispm-algebraic-plan-abort-function runtime handle :owner (or owner-id 0))
+        (require 'lispm-kernel-plan)
+        (lispm-kernel-plan-abort runtime handle :owner (or owner-id 0))))))
+
+(cl-defun lispm-algebraic-plan-run-with-handlers
+    (runtime plan &key root sandbox owner on-llm on-human on-done
+             (consistency :snapshot) workflow-id (max-steps 16)
+             (handler-timeout 300) (workflow-timeout 600))
+  "Execute PLAN on RUNTIME with outer Emacs handlers for `:llm' and `:human'.
+ON-LLM is `(fn REQ RESOLVE)' and ON-HUMAN is `(fn REQ RESOLVE)' where
+RESOLVE is called with `(VAL)' once the host effect completes.
+ON-DONE is called exactly once with `(STATUS PAYLOAD)' on terminal result.
+HANDLER-TIMEOUT bounds each suspended wave in seconds (nil disables).
+WORKFLOW-TIMEOUT bounds the entire workflow (default 600s, nil disables)
+so superseded or abandoned RPCs never stay pending forever.
+Returns a cancellation function `(fn &optional REASON)' that immediately
+aborts any active continuation and settles ON-DONE with `cancelled'."
+  (let ((steps 0)
+        (done-called nil)
+        (active-handle nil)
+        (handler-timer nil)
+        (workflow-timer nil)
+        (eff-root (or root default-directory "."))
+        (owner-id (or (lispm-algebraic-plan--owner-id owner) 0)))
+    (cl-labels
+        ((cancel-timers ()
+           (when (timerp handler-timer)
+             (cancel-timer handler-timer)
+             (setq handler-timer nil))
+           (when (timerp workflow-timer)
+             (cancel-timer workflow-timer)
+             (setq workflow-timer nil)))
+         (finish-once (status payload &optional abort-handle)
+           (unless done-called
+             (setq done-called t)
+             (cancel-timers)
+             (let ((prev active-handle))
+               (setq active-handle nil)
+               (when (not (eq status 'success))
+                 (when (stringp prev)
+                   (lispm-algebraic-plan--abort runtime prev owner-id))
+                 (when (and (stringp abort-handle) (not (equal abort-handle prev)))
+                   (lispm-algebraic-plan--abort runtime abort-handle owner-id))))
+             (funcall on-done status payload)))
+         (handler-for-effect (eff)
+           (pcase eff
+             (:llm on-llm)
+             (:human on-human)
+             (_ nil)))
+         (handle-response (status payload)
+           (when (timerp handler-timer)
+             (cancel-timer handler-timer)
+             (setq handler-timer nil))
+           (cond
+            (done-called
+             ;; If an in-flight resume returned a new suspended handle after we
+             ;; already settled (e.g. a handler resolved and then threw/quit),
+             ;; abort that handle immediately so it never leaks server-side.
+             (when (and (eq status 'success)
+                        (eq (plist-get payload :status) :suspended)
+                        (stringp (plist-get payload :handle)))
+               (lispm-algebraic-plan--abort runtime (plist-get payload :handle) owner-id))
+             nil)
+            ((not (eq status 'success))
+             (finish-once status payload))
+            ((eq (plist-get payload :status) :suspended)
+             (setq steps (1+ steps))
+             (let* ((handle (plist-get payload :handle))
+                    (requests (plist-get payload :requests))
+                    (missing-eff
+                     (cl-some (lambda (r)
+                                (let ((eff (plist-get r :effect)))
+                                  (unless (functionp (handler-for-effect eff)) eff)))
+                              requests)))
+               (setq active-handle handle)
+               (cond
+                ((> steps max-steps)
+                 (finish-once 'failed
+                              (format "Plan exceeded max suspension steps (%d)" max-steps)
+                              handle))
+                ((null requests)
+                 (finish-once 'failed "Suspended plan returned empty :requests" handle))
+                (missing-eff
+                 (finish-once 'failed
+                              (format "No host handler registered for suspended effect %S"
+                                      missing-eff)
+                              handle))
+                (t
+                 (let ((remaining (length requests))
+                       (resolutions (make-hash-table :test #'equal))
+                       (settled nil))
+                   (when (and (numberp handler-timeout) (> handler-timeout 0))
+                     (setq handler-timer
+                           (run-at-time
+                            handler-timeout nil
+                            (lambda ()
+                              (setq settled t)
+                              (finish-once 'timeout
+                                           (format "Host handler timed out after %ss"
+                                                   handler-timeout)
+                                           handle)))))
+                   (dolist (req requests)
+                     (unless done-called
+                       (let* ((req-id (plist-get req :id))
+                              (handler (handler-for-effect (plist-get req :effect)))
+                              (resolve-fn
+                               (lambda (val)
+                                 (unless (or settled done-called (gethash req-id resolutions))
+                                   (puthash req-id (list :id req-id :value val) resolutions)
+                                   (setq remaining (1- remaining))
+                                   (when (zerop remaining)
+                                     (setq settled t)
+                                     (when (timerp handler-timer)
+                                       (cancel-timer handler-timer)
+                                       (setq handler-timer nil))
+                                     (let ((ordered (mapcar (lambda (r)
+                                                              (gethash (plist-get r :id) resolutions))
+                                                            requests)))
+                                       (condition-case err
+                                           (lispm-algebraic-plan--resume
+                                            runtime
+                                            :handle handle
+                                            :root eff-root
+                                            :resolutions ordered
+                                            :consistency consistency
+                                            :owner owner-id
+                                            :on-result #'handle-response)
+                                         ((error quit)
+                                          (finish-once 'failed
+                                                       (if (eq (car err) 'quit)
+                                                           "Quit"
+                                                         (error-message-string err))
+                                                       handle)))))))))
+                         (condition-case err
+                             (funcall handler req resolve-fn)
+                           ((error quit)
+                            (setq settled t)
+                            (finish-once 'failed
+                                         (if (eq (car err) 'quit)
+                                             "Quit"
+                                           (error-message-string err))
+                                         handle)))))))))))
+            (t
+             (setq active-handle nil)
+             (finish-once 'success payload)))))
+      (when (and (numberp workflow-timeout) (> workflow-timeout 0))
+        (setq workflow-timer
+              (run-at-time
+               workflow-timeout nil
+               (lambda ()
+                 (finish-once 'timeout
+                              (format "Plan workflow timed out after %ss" workflow-timeout))))))
+      (if (and (not (functionp lispm-algebraic-plan-runner-function))
+               (not (lispm-algebraic-plan-continuations-supported-p runtime)))
+          (finish-once 'failed "Kernel runtime does not advertise :plan-continuations-v1")
+        (let ((threads (max 1 (min 32 (if (integerp lispm-algebraic-plan-threads)
+                                          lispm-algebraic-plan-threads
+                                        8)))))
+          (condition-case err
+              (if (functionp lispm-algebraic-plan-runner-function)
+                  (funcall lispm-algebraic-plan-runner-function
+                           runtime plan
+                           :root eff-root
+                           :use-cache t
+                           :threads threads
+                           :sandbox sandbox
+                           :allow-suspend t
+                           :consistency consistency
+                           :workflow-id workflow-id
+                           :owner owner-id
+                           :on-result #'handle-response)
+                (require 'lispm-kernel-plan)
+                (lispm-kernel-plan-run runtime plan
+                                       :root eff-root
+                                       :use-cache t
+                                       :threads threads
+                                       :sandbox sandbox
+                                       :allow-suspend t
+                                       :consistency consistency
+                                       :workflow-id workflow-id
+                                       :owner owner-id
+                                       :on-result #'handle-response))
+            ((error quit)
+             (finish-once 'failed
+                          (if (eq (car err) 'quit)
+                              "Quit"
+                            (error-message-string err)))))))
+      (lambda (&optional reason)
+        (finish-once 'cancelled (or reason "Plan workflow cancelled"))))))
+
 (defun lispm-algebraic-plan--format-plan-payload (payload)
   "Format a `lispm-kernel-plan-run' PAYLOAD into concise text for the agent."
-  (let* ((stats (plist-get payload :stats))
-         (results (plist-get payload :results))
-         (patches (plist-get payload :staged-patches))
-         (lines (list (format "Plan completed: %d waves, %d deduped, %d cache hits."
-                              (or (plist-get stats :waves) 0)
-                              (or (plist-get stats :deduped) 0)
-                              (or (plist-get stats :cache-hits) 0)))))
-    (dolist (entry results)
-      (let* ((id (plist-get entry :id))
-             (val (plist-get entry :value))
-             (rendered (if (stringp val) val (format "%S" val))))
-        (push (format "=== %s ===\n%s" id rendered) lines)))
-    (when patches
-      (push (format "=== staged-patches (%d) ===\n%S" (length patches) patches) lines))
-    (mapconcat #'identity (nreverse lines) "\n\n")))
+  (if (eq (plist-get payload :status) :suspended)
+      (format "Plan suspended (%s): %d pending host request(s)."
+              (or (plist-get payload :handle) "no-handle")
+              (length (plist-get payload :requests)))
+    (let* ((stats (plist-get payload :stats))
+           (results (plist-get payload :results))
+           (patches (plist-get payload :staged-patches))
+           (lines (list (format "Plan completed: %d waves, %d deduped, %d cache hits."
+                                (or (plist-get stats :waves) 0)
+                                (or (plist-get stats :deduped) 0)
+                                (or (plist-get stats :cache-hits) 0)))))
+      (dolist (entry results)
+        (let* ((id (plist-get entry :id))
+               (val (plist-get entry :value))
+               (rendered (if (stringp val) val (format "%S" val))))
+          (push (format "=== %s ===\n%s" id rendered) lines)))
+      (when patches
+        (push (format "=== staged-patches (%d) ===\n%S" (length patches) patches) lines))
+      (mapconcat #'identity (nreverse lines) "\n\n"))))
 
 (lispm-deftool run_plan
-    ((plan string "Typed S-expression plan using seq, par, perform (:read-file, :stat-file, :list-dir, :search-files, :write-file, :edit-file), handle, pure, fallback, retry, ref.")
+    ((plan string "Typed S-expression plan using seq, par, branch, returning, splice, perform (:read-file, :stat-file, :list-dir, :search-files, :write-file, :edit-file), handle, pure, fallback, retry, ref.")
      (mode string "Sandbox preset: \"read-only\" (default) or \"staged\" (zero disk writes; captures writes as staged patches)." :optional t))
   "Compile and execute an Algebraic Plan S-expression in `lispm-kernel'.
 Automatically deduplicates identical reads, runs independent reads and searches
