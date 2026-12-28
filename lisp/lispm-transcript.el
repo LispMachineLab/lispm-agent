@@ -586,7 +586,7 @@ See `lispm-transcript-parts'."
          ((assoc "TOOL_ID" props)
           (let* ((json (lispm-transcript--block bbeg own-end))
                  (input (and json (condition-case nil (lispm-json-decode json) (json-error nil))))
-                 result preview reasons stopped)
+                 result preview reasons stopped approvals)
             (pcase-dolist (`(,kbeg ,kbody ,kend) kids)
               (let* ((kid (lispm-transcript--heading kbeg))
                      (title (plist-get kid :title)))
@@ -598,6 +598,13 @@ See `lispm-transcript-parts'."
                       ((and (equal title "Preview") (not preview) (not reasons))
                        (setq preview (lispm-transcript--block kbody kend)
                              reasons (lispm-transcript--reasons kbody kend)))
+                      ((equal title "Approval")
+                       (when-let* ((raw (lispm-transcript--block kbody kend))
+                                   (ev (condition-case nil (lispm-json-decode raw)
+                                         (json-error nil)))
+                                   ((consp ev))
+                                   ((equal (alist-get 'call_id ev) (cdr (assoc "TOOL_ID" props)))))
+                         (push ev approvals)))
                       ((and (equal title "Stopped") (not stopped))
                        (setq stopped (lispm-transcript--text kbody kend))))))
             (push (append (list :kind 'tool
@@ -609,6 +616,7 @@ See `lispm-transcript-parts'."
                                 :properties props
                                 :preview preview
                                 :reasons reasons
+                                :approvals (nreverse approvals)
                                 :stopped (and (assoc "CONDITION" props) stopped))
                           result)
                   parts)))
@@ -939,6 +947,54 @@ read it all at every step."
               :pending-calls (copy-sequence pending)
               :condition condition
               :last-role (alist-get 'role (car (last messages))))))))
+
+(defun lispm-transcript-metrics-scan (&optional limit)
+  "Scan committed transcript metadata up to LIMIT without decoding tool payloads.
+Return `(:assignments N :handover BOOL :tools LIST)'."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (when (and limit (< limit (point-max))) (narrow-to-region (point-min) limit))
+      (let ((count 0) cur handover tools)
+        (dolist (sec (lispm-transcript-sections))
+          (unless (plist-get sec :ignore)
+            (pcase (plist-get sec :kind)
+              ('summary (setq handover t cur nil))
+              ((or 'message 'event) (setq cur nil))
+              ('user (unless (string-blank-p (lispm-transcript-section-text sec))
+                       (setq count (1+ count) cur count)))
+              ('assistant
+               (let* ((beg (plist-get sec :body)) (end (plist-get sec :end))
+                      (body-beg (if (save-excursion (goto-char beg) (looking-at "[ \t]*:PROPERTIES:[ \t]*$"))
+                                    (lispm-transcript--after-drawer beg end) beg)))
+                 (pcase-dolist (`(,hbeg ,bbeg ,cend) (lispm-transcript--sections 2 body-beg end))
+                   (let* ((heading (lispm-transcript--heading hbeg)) (todo (plist-get heading :todo))
+                          (kids (and todo (lispm-transcript--sections 3 bbeg cend)))
+                          (prop-beg (and todo (save-excursion (goto-char bbeg)
+                                                (when (looking-at-p "[ \t]*\\(?:CLOSED\\|DEADLINE\\|SCHEDULED\\):") (forward-line 1))
+                                                (and (looking-at-p "[ \t]*:PROPERTIES:[ \t]*$") (point)))))
+                          (props (and prop-beg (lispm-transcript--properties prop-beg (if kids (caar kids) cend))))
+                          (tid (cdr (assoc "TOOL_ID" props))))
+                     (when (and (stringp tid) (not (string-empty-p tid)))
+                       (let (approvals interrupted)
+                         (pcase-dolist (`(,kbeg ,kbody ,kend) kids)
+                           (let ((title (plist-get (lispm-transcript--heading kbeg) :title)))
+                             (cond
+                              ((equal title "Approval")
+                               (when-let* ((raw (lispm-transcript--block kbody kend))
+                                           (ev (condition-case nil (lispm-json-decode raw) (json-error nil)))
+                                           ((and (consp ev) (equal (alist-get 'call_id ev) tid))))
+                                 (push ev approvals)))
+                              ((and (equal title "Error") (not interrupted))
+                               (save-excursion (goto-char kbody)
+                                 (when (re-search-forward "^[ \t]*#\\+begin_src\\b[^\n]*\n" kend t)
+                                   (let ((head (string-trim-left (buffer-substring-no-properties (point) (min kend (+ (point) 64))))))
+                                     (when (or (string-prefix-p "Interrupted: " head) (string-prefix-p "The call was interrupted:" head))
+                                       (setq interrupted t)))))))))
+                         (push (list :assignment cur :id tid :state todo
+                                     :interrupted interrupted :approvals (nreverse approvals))
+                               tools))))))))))
+        (list :assignments count :handover handover :tools (nreverse tools))))))
 
 (provide 'lispm-transcript)
 ;;; lispm-transcript.el ends here
