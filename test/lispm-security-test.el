@@ -402,7 +402,26 @@
                'high))
             (should (null got-run))
             (should (stringp got-err))
-            (should-not (file-exists-p fake-fifo)))
+            (should-not (file-exists-p fake-fifo))
+            ;; A caller-side file-error inside CALLBACK must propagate once,
+            ;; without re-invoking CALLBACK or deleting the FIFO.
+            (delete-file target)
+            (with-temp-file fake-fifo (insert ""))
+            (let ((calls 0))
+              (cl-letf (((symbol-function 'lispm-sandbox--check-platform) #'ignore)
+                        ((symbol-function 'lispm-sandbox--ready) (lambda () '("srt")))
+                        ((symbol-function 'lispm-sandbox--fifo-async)
+                         (lambda (cb) (funcall cb fake-fifo nil))))
+                (should-error
+                 (lispm-sandbox-prepare-async
+                  '("echo" "hi")
+                  (lambda (_run _err)
+                    (setq calls (1+ calls))
+                    (signal 'file-error '("caller boom")))
+                  'high)
+                 :type 'file-error))
+              (should (= calls 1))
+              (should (file-exists-p fake-fifo))))
         (delete-directory root t)))))
 
 (ert-deftest lispm-test-sandbox-changed-network-survives-bad-tmpdir ()

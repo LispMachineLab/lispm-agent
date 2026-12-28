@@ -825,14 +825,16 @@ struct on success or nil when sandbox setup failed with ERR-MSG."
          (lambda (fifo mkfifo-err)
            (if (not fifo)
                (funcall callback nil (format "Sandbox unavailable: %s" mkfifo-err))
-             (condition-case err
-                 (let ((wrapped (lispm-sandbox--wrap-command command srt file fifo)))
-                   (setf (lispm-sandbox-run-fifo run) fifo
-                         (lispm-sandbox-run-command run) wrapped)
-                   (funcall callback run nil))
-               (file-error
-                (ignore-errors (delete-file fifo))
-                (funcall callback nil (error-message-string err)))))))))))
+             (let (wrapped wrap-err)
+               (condition-case err
+                   (setq wrapped (lispm-sandbox--wrap-command command srt file fifo))
+                 (file-error (setq wrap-err (error-message-string err))))
+               (if wrap-err
+                   (progn (ignore-errors (delete-file fifo))
+                          (funcall callback nil wrap-err))
+                 (setf (lispm-sandbox-run-fifo run) fifo
+                       (lispm-sandbox-run-command run) wrapped)
+                 (funcall callback run nil))))))))))
 
 (defun lispm-sandbox-attach (run process)
   "Note that PROCESS was started for RUN, made by `lispm-sandbox-prepare'.
