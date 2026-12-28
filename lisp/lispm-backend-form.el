@@ -341,7 +341,7 @@ Signal an error when the source needs something that is missing."
        (let* ((cur (string-trim (or (lispm-ui-form-value 'model) "")))
               (primary (if (string-empty-p cur) (car models) cur))
               (msg (lispm-tr-n "Fetched %d model." "Fetched %d models." (length models))))
-         (if (assq 'models lispm-ui-form--fields)
+         (if (assq 'models (lispm-ui-form-fields))
              (let* ((selected (lispm-ui-form-value 'models))
                     (next-selected (if (and (null selected) (<= (length models) 10))
                                        (remove primary models)
@@ -514,7 +514,7 @@ says, once it is valid."
   "Reveal or hide the editable server `Address' field for proxy setups."
   (interactive)
   (setq lispm-model-setup-form--show-address (not lispm-model-setup-form--show-address))
-  (lispm-ui-form--draw))
+  (lispm-ui-form-redraw))
 
 (defun lispm-model-setup-form--confirm-plain-key (source key)
   "Confirm before saving a plain-text KEY in Customize when no secret store exists."

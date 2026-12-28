@@ -172,5 +172,35 @@
                               errors))))
       (delete-directory root t))))
 
+(ert-deftest lispm-layers-test-external-private-and-layer1-gui-checks ()
+  "Boundary verifier flags external `lispm-ui--*'/`lispm-auth--*' leaks and Layer 1 GUI requires."
+  (let* ((root (make-temp-file "lispm-ext-bounds-" t))
+         (lisp-dir (expand-file-name "lisp" root))
+         (lispm-boundaries-layers '((1 . ("lispm-mod-l1")))))
+    (unwind-protect
+        (progn
+          (make-directory lisp-dir t)
+          (with-temp-file (expand-file-name "Makefile" root)
+            (insert "ELS = lisp/lispm-mod-l1.el\n"))
+          (with-temp-file (expand-file-name "lispm-mod-l1.el" lisp-dir)
+            (insert "(require 'lispm-ui-form)\n"
+                    "(defun lispm-mod-l1-bad ()\n"
+                    "  (lispm-ui-form--draw)\n"
+                    "  (lispm-auth--service-program))\n"
+                    "(provide 'lispm-mod-l1)\n"))
+          (let* ((report (lispm-check-boundaries-report root))
+                 (errors (plist-get report :errors)))
+            (should-not (plist-get report :ok))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*lispm-ui-form" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "External private reference:.*lispm-ui-form--draw" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "External private reference:.*lispm-auth--service-program" e))
+                              errors))))
+      (delete-directory root t))))
+
 (provide 'lispm-layers-test)
 ;;; lispm-layers-test.el ends here

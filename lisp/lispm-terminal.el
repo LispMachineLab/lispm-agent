@@ -60,6 +60,7 @@
 (require 'lispm)
 (require 'lispm-agents)
 (require 'lispm-agents-work)
+(require 'lispm-ui-base)
 
 (defgroup lispm-terminal nil
   "LispM as a terminal: the sessions, a listener and a who line."
@@ -126,8 +127,6 @@ read them again.")
   "Timer drawing the terminal again every minute: the time, the ages.")
 
 (defvar lispm-terminal-mode)
-(defvar lispm-ui-in-gui-action)
-(defvar lispm-ui--command-from-mouse)
 
 ;;;; The listener
 
@@ -243,13 +242,13 @@ when a project is opened from the dedicated Sessions pane."
 DIRECTORY defaults to the project of the agent the listener talks to.
 With a prefix argument, choose its ROLE as well."
   (interactive
-   (let ((agent (lispm-terminal-agent))
-         (lispm-ui-in-gui-action nil) (lispm-ui--command-from-mouse nil))
-     (list (lispm-agents-read-directory
-            'lispm (if (and agent (not (lispm-system-agent-p agent)))
-                       (lispm-agent-root agent)
-                     (lispm-agents-default-directory)))
-           (and current-prefix-arg (lispm-read-role (lispm-tr "Role"))))))
+   (lispm-ui-with-gui-action nil
+     (let ((agent (lispm-terminal-agent)))
+       (list (lispm-agents-read-directory
+              'lispm (if (and agent (not (lispm-system-agent-p agent)))
+                         (lispm-agent-root agent)
+                       (lispm-agents-default-directory)))
+             (and current-prefix-arg (lispm-read-role (lispm-tr "Role")))))))
   (lispm-terminal-show (lispm-start role (lispm-project-root directory))))
 
 (defun lispm-terminal--session-ended (agent)
