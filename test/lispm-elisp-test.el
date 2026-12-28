@@ -424,5 +424,36 @@ valid remote TRAMP roots pass `temporary-file-directory' as `:cwd' and
         (should-not (string-search "Code=4864" (caar results)))
         (should (string-search "Elisp worker: boom" (caar results)))))))
 
+(ert-deftest lispm-elisp-test-delayed-worker-timer-cancel-and-recovery ()
+  "Editor timers keep running during a delayed worker, cancellation works, and next call succeeds."
+  (lispm-test-env
+    (lispm-elisp-test--with-kernel
+      (let ((agent (lispm-defagent tester :root project))
+            (timer-fired nil)
+            (first-res nil)
+            (second-res nil))
+        ;; Start a bounded delayed worker (callback deferred).
+        (lispm-elisp--start agent "(sleep-for 1)" 2
+                            (lambda (text err) (setq first-res (list text err))))
+        (should (= (length kernel-submissions) 1))
+        ;; Editor timer fires cleanly while worker is pending.
+        (let ((tm (run-at-time 0.01 nil (lambda () (setq timer-fired t)))))
+          (unwind-protect
+              (let ((deadline (+ (float-time) 1.0)))
+                (while (and (not timer-fired) (< (float-time) deadline))
+                  (accept-process-output nil 0.01)))
+            (cancel-timer tm)))
+        (should timer-fired)
+        ;; Cancel the first worker and verify a subsequent worker succeeds.
+        (lispm-job-cancel-kind 'elisp)
+        (should (equal kernel-cancelled '((test-kernel 1))))
+        (should-not first-res)
+        (lispm-elisp--start agent "(+ 20 22)" 2
+                            (lambda (text err) (setq second-res (list text err))))
+        (should (= (length kernel-submissions) 2))
+        (funcall (alist-get 2 kernel-callbacks) 'chunk "42\n")
+        (funcall (alist-get 2 kernel-callbacks) 'success '(:exit 0 :stderr ""))
+        (should (equal second-res '("42\n" nil)))))))
+
 (provide 'lispm-elisp-test)
 ;;; lispm-elisp-test.el ends here

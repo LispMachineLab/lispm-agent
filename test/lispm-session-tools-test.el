@@ -296,5 +296,123 @@
         (should (= (length (alist-get 'sessions result)) 1))
         (should (= (alist-get 'errors_total result) 0))))))
 
+(ert-deftest lispm-test-inspect-structured-assignment-metrics ()
+  "Structured metrics merge overlapping pending intervals, ignore escaped copies,
+distinguish allowance reuses and supervisor denials, and leak no payloads."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent metrics-agent :root project))
+           (buf (lispm-session-buffer agent)))
+      (with-current-buffer buf
+        (erase-buffer)
+        (insert "#+title: Metrics fixture\n\n"
+                "* User :ignore:\nIgnored user input\n\n"
+                "* Assistant :ignore:\n** FAILED run_shell\n:PROPERTIES:\n:TOOL_ID: tc_ignored\n:TOOL: run_shell\n:END:\n\n"
+                "* User\nSECRET_PROMPT_PAYLOAD\n\n"
+                "* Assistant\n"
+                "** Reply\nQuoted drawer:\n:PROPERTIES:\n:TOOL_ID: tc_quoted\n:TOOL: run_shell\n:END:\n"
+                "** DONE run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_1\n:TOOL: run_shell\n:END:\n"
+                "#+begin_src json\n{\"command\":\"SECRET_TOOL_INPUT\"}\n#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:00Z\",\"event\":\"requested\",\"call_id\":\"tc_1\",\"tool\":\"run_shell\"}\n"
+                "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:05Z\",\"event\":\"approve\",\"call_id\":\"tc_1\",\"tool\":\"run_shell\",\"source\":\"user\",\"scope\":\"once\"}\n"
+                "#+end_src\n"
+                "*** Result\n#+begin_src text\n"
+                "SECRET_TOOL_OUTPUT\n"
+                ",*** Approval\n"
+                ",#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:00Z\",\"event\":\"requested\",\"call_id\":\"tc_fake\"}\n"
+                "{\"time\":\"2026-12-27T10:00:10Z\",\"event\":\"approve\",\"call_id\":\"tc_fake\",\"source\":\"user\"}\n"
+                ",#+end_src\n"
+                "#+end_src\n"
+                "** DONE run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_2\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:02Z\",\"event\":\"requested\",\"call_id\":\"tc_2\",\"tool\":\"run_shell\"}\n"
+                "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:07Z\",\"event\":\"approve\",\"call_id\":\"tc_2\",\"tool\":\"run_shell\",\"source\":\"user\",\"scope\":\"once\"}\n"
+                "#+end_src\n"
+                "** DONE run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_3\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:08Z\",\"event\":\"allow\",\"call_id\":\"tc_3\",\"tool\":\"run_shell\",\"source\":\"allowance\"}\n"
+                "#+end_src\n"
+                "** DENIED run_shell\n"
+                "CLOSED: [2026-12-27 Sun 10:00]\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_4\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:09Z\",\"event\":\"deny\",\"call_id\":\"tc_4\",\"tool\":\"run_shell\",\"source\":\"supervisor\"}\n"
+                "#+end_src\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:00:10Z\",\"event\":\"approve\",\"call_id\":\"tc_wrong\",\"tool\":\"run_shell\",\"source\":\"user\"}\n"
+                "#+end_src\n"
+                "\n* User\nSecond assignment\n\n"
+                "* Assistant\n"
+                "** FAILED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_5\n:TOOL: run_shell\n:END:\n"
+                "*** Approval\n#+begin_src json\n"
+                "{\"time\":\"2026-12-27T10:01:00Z\",\"event\":\"requested\",\"call_id\":\"tc_5\",\"tool\":\"run_shell\"}\n"
+                "#+end_src\n"
+                "*** Error\n#+begin_src text\nInterrupted: the user aborted the turn.\n#+end_src\n"
+                "** FAILED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_6\n:TOOL: run_shell\n:END:\n"
+                "*** Error\n#+begin_src text\nThe call was interrupted: Emacs restarted.\n#+end_src\n"
+                "** FAILED run_shell\n"
+                ":PROPERTIES:\n:TOOL_ID: tc_7\n:TOOL: run_shell\n:END:\n"
+                "*** Error\n#+begin_src text\nInterrupted system call\n#+end_src\n"
+                "\n* Event: timer\nTimer woke agent\n\n* Assistant\n"
+                "** DONE run_shell\n:PROPERTIES:\n:TOOL_ID: tc_event\n:TOOL: run_shell\n:END:\n"
+                "\n* User\n"))
+      ;; Out-of-range assignment signals an error even in `summary' viewspec.
+      (should-error (lispm-inspect-session-metrics agent 10))
+      (should-error (lispm-inspect-text agent 'summary 10))
+      (should (string-search "# Metrics" (lispm-inspect-text agent 'summary 1)))
+      ;; Empty trailing `* User' and `:ignore:' sections are excluded; Event turns stay out of assignment 2.
+      (let ((m1 (lispm-inspect-session-metrics agent 1))
+            (m2 (lispm-inspect-session-metrics agent 2))
+            (mall (lispm-inspect-session-metrics agent nil (float-time (parse-iso8601-time-string "2026-12-27T10:10:00Z"))))
+            (txt (lispm-inspect-text agent 'compact 1)))
+        ;; Assignment 1: 4 real calls (quoted Reply drawer excluded; CLOSED planning line accepted), 2 human decisions, 7s merged pending.
+        (should (= (plist-get m1 :assignments) 2))
+        (should (= (plist-get m1 :calls) 4))
+        (should (= (plist-get m1 :completed) 3))
+        (should (= (plist-get m1 :denied) 1))
+        (should (= (plist-get m1 :user-decisions) 2))
+        (should (= (plist-get m1 :user-approvals) 2))
+        (should (= (plist-get m1 :allowance-reuses) 1))
+        (should (= (plist-get m1 :supervisor-denials) 1))
+        (should (= (round (plist-get m1 :pending-seconds)) 7))
+        (should (eq (plist-get m1 :active-seconds) 'unknown))
+        (should (eq (plist-get m1 :usage) 'unknown))
+        ;; Assignment 2 excludes the independent `* Event' turn's call.
+        (should (= (plist-get m2 :calls) 3))
+        ;; Whole session includes the Event turn's call too: 8 calls total.
+        (should (= (plist-get mall :calls) 8))
+        (should (= (plist-get mall :failed) 3))
+        (should (= (plist-get mall :interrupted) 2))
+        (should (= (plist-get mall :pending) 0))
+        (should (= (plist-get mall :user-decisions) 2))
+        (should (= (round (plist-get mall :pending-seconds)) 7))
+        ;; Inspector text exposes metrics and leaks zero prompt/tool payloads.
+        (should (string-search "# Metrics" txt))
+        (should (string-search "pending 7.0s" txt))
+        (should-not (string-search "SECRET_PROMPT_PAYLOAD" txt))
+        (should-not (string-search "SECRET_TOOL_INPUT" txt))
+        (should-not (string-search "SECRET_TOOL_OUTPUT" txt)))
+      ;; Inhibited edit to committed text followed by normal streaming append still invalidates cache.
+      (with-current-buffer buf
+        (let ((limit (point-max)))
+          (let ((inhibit-modification-hooks t))
+            (goto-char (point-min))
+            (when (search-forward "** DONE run_shell" nil t)
+              (replace-match "** FAIL run_shell" t t)))
+          (goto-char (point-max))
+          (insert "streamed chunk")
+          (cl-letf (((symbol-function 'lispm-live-region) (lambda (_) (cons limit (point-max)))))
+            (should (= (plist-get (lispm-inspect-session-metrics agent) :calls) 7))))))))
+
 (provide 'lispm-session-tools-test)
 ;;; lispm-session-tools-test.el ends here

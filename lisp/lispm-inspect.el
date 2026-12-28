@@ -49,6 +49,7 @@
 
 ;;; Code:
 
+(require 'parse-time)
 (require 'lispm-core)
 (require 'lispm-policy)
 (require 'lispm-agents)
@@ -204,7 +205,250 @@ objects: readers must not change them.  No transcript or diary is read."
                                (lispm-tr "%d in, %d out, %d from cache"
                                          (nth 0 usage) (nth 1 usage) (nth 2 usage)))))))
 
-(defun lispm-inspect-sections (agent &optional viewspec)
+(defun lispm-inspect--parse-iso-time (value)
+  "Parse ISO-8601 timestamp string VALUE into float epoch seconds, or nil."
+  (when (and (stringp value) (not (string-empty-p value)))
+    (when-let* ((decoded (ignore-errors (parse-iso8601-time-string value))))
+      (float-time decoded))))
+
+(defun lispm-inspect--merge-intervals (intervals)
+  "Return total merged duration in seconds for INTERVALS of `(START . END)'."
+  (let* ((valid (seq-filter (lambda (iv) (and (numberp (car iv)) (numberp (cdr iv))
+                                              (<= (car iv) (cdr iv))))
+                            intervals))
+         (sorted (sort (copy-sequence valid) (lambda (a b) (< (car a) (car b)))))
+         (total 0.0)
+         (cur-start nil)
+         (cur-end nil))
+    (dolist (iv sorted)
+      (cond
+       ((null cur-start)
+        (setq cur-start (car iv) cur-end (cdr iv)))
+       ((<= (car iv) cur-end)
+        (setq cur-end (max cur-end (cdr iv))))
+       (t
+        (setq total (+ total (- cur-end cur-start))
+              cur-start (car iv)
+              cur-end (cdr iv)))))
+    (when cur-start
+      (setq total (+ total (- cur-end cur-start))))
+    total))
+
+(defvar-local lispm-inspect--metrics-cache nil
+  "Cached `(TICK LIMIT . AGGREGATES-PLIST)' for transcript metrics.")
+
+(defvar-local lispm-inspect--metrics-dirty-pos nil
+  "Earliest modified buffer position observed by `after-change-functions'.")
+
+(defvar-local lispm-inspect--metrics-hook-tick nil
+  "Buffer tick recorded at the last `after-change-functions' callback.")
+
+(defvar-local lispm-inspect--metrics-hook-missed nil
+  "Non-nil when a buffer modification occurred without running the change hook.")
+
+(defun lispm-inspect--metrics-note-change (beg _end _len)
+  "Record BEG and buffer tick for metrics cache invalidation."
+  (let ((tick (buffer-chars-modified-tick)))
+    (when (and lispm-inspect--metrics-hook-tick
+               (> (- tick lispm-inspect--metrics-hook-tick) 1))
+      (setq lispm-inspect--metrics-hook-missed t))
+    (setq lispm-inspect--metrics-hook-tick tick))
+  (when (or (null lispm-inspect--metrics-dirty-pos)
+            (< beg lispm-inspect--metrics-dirty-pos))
+    (setq lispm-inspect--metrics-dirty-pos beg)))
+
+(defun lispm-inspect--aggregate-tools (tools)
+  "Aggregate structured counters, closed intervals, and open wait starts for TOOLS."
+  (let ((calls 0) (completed 0) (failed 0) (denied 0) (interrupted 0) (pending 0)
+        (user-decisions 0) (user-approvals 0) (user-allowances 0) (user-denials 0)
+        (allowance-reuses 0) (supervisor-denials 0)
+        (closed-intervals nil) (open-starts nil))
+    (dolist (tool tools)
+      (let* ((state (plist-get tool :state))
+             (waiting-p (equal state "WAITING"))
+             (is-interrupted (plist-get tool :interrupted))
+             (open-start nil)
+             (unmatched-request nil))
+        (setq calls (1+ calls))
+        (pcase state
+          ("DONE" (setq completed (1+ completed)))
+          ("FAILED" (setq failed (1+ failed)))
+          ("DENIED" (setq denied (1+ denied))))
+        (dolist (ev (plist-get tool :approvals))
+          (let* ((ev-name (alist-get 'event ev))
+                 (src (or (alist-get 'source ev) "user"))
+                 (ts (lispm-inspect--parse-iso-time (alist-get 'time ev))))
+            (pcase ev-name
+              ((or "requested" "resumed")
+               (setq unmatched-request t)
+               (when (and ts (null open-start))
+                 (setq open-start ts)))
+              ((or "approve" "allow" "deny")
+               (setq unmatched-request nil)
+               (when (and open-start ts (<= open-start ts))
+                 (push (cons open-start ts) closed-intervals))
+               (setq open-start nil)
+               (cond
+                ((and (equal src "allowance")
+                      (member ev-name '("approve" "allow")))
+                 (setq allowance-reuses (1+ allowance-reuses)))
+                ((and (equal src "supervisor")
+                      (equal ev-name "deny"))
+                 (setq supervisor-denials (1+ supervisor-denials)))
+                ((equal src "user")
+                 (setq user-decisions (1+ user-decisions))
+                 (pcase ev-name
+                   ("approve" (setq user-approvals (1+ user-approvals)))
+                   ("allow" (setq user-allowances (1+ user-allowances)))
+                   ("deny" (setq user-denials (1+ user-denials))))))))))
+        (when (or is-interrupted (and (equal state "FAILED") unmatched-request))
+          (setq interrupted (1+ interrupted)))
+        (when waiting-p
+          (setq pending (1+ pending))
+          (when open-start
+            (push open-start open-starts)))))
+    (list :calls calls :completed completed :failed failed :denied denied
+          :interrupted interrupted :pending pending
+          :user-decisions user-decisions :user-approvals user-approvals
+          :user-allowances user-allowances :user-denials user-denials
+          :allowance-reuses allowance-reuses :supervisor-denials supervisor-denials
+          :closed-intervals closed-intervals
+          :closed-pending-seconds (lispm-inspect--merge-intervals closed-intervals)
+          :open-starts open-starts)))
+
+(defun lispm-inspect--build-metrics-cache (scan)
+  "Build pre-aggregated session and per-assignment cache from SCAN."
+  (let* ((tools (plist-get scan :tools))
+         (by-assignment (make-hash-table :test #'eql)))
+    (dolist (tool tools)
+      (let ((a (plist-get tool :assignment)))
+        (puthash a (cons tool (gethash a by-assignment)) by-assignment)))
+    (let ((per-assignment (make-hash-table :test #'eql)))
+      (maphash (lambda (a list)
+                 (puthash a (lispm-inspect--aggregate-tools (nreverse list)) per-assignment))
+               by-assignment)
+      (list :assignments (plist-get scan :assignments)
+            :handover (plist-get scan :handover)
+            :all (lispm-inspect--aggregate-tools tools)
+            :by-assignment per-assignment))))
+
+(defun lispm-inspect--cached-aggregates (buf)
+  "Return cached pre-aggregated metrics for transcript BUF.
+Edits confined to the excluded live streaming region preserve the cache,
+while edits bypassing `after-change-functions' invalidate it via buffer tick."
+  (with-current-buffer buf
+    (add-hook 'after-change-functions #'lispm-inspect--metrics-note-change nil t)
+    (let* ((live (and (fboundp 'lispm-live-region) (lispm-live-region buf)))
+           (limit (and (consp live) (car live)))
+           (tick (buffer-chars-modified-tick))
+           (cached-tick (car lispm-inspect--metrics-cache))
+           (cached-limit (cadr lispm-inspect--metrics-cache))
+           (dirty lispm-inspect--metrics-dirty-pos)
+           (unchanged (eql tick cached-tick))
+           (streaming-only (and (not lispm-inspect--metrics-hook-missed)
+                                (eql tick lispm-inspect--metrics-hook-tick)
+                                limit dirty (>= dirty limit))))
+      (if (and lispm-inspect--metrics-cache
+               (eql cached-limit limit)
+               (or unchanged streaming-only))
+          (cddr lispm-inspect--metrics-cache)
+        (let ((agg (lispm-inspect--build-metrics-cache (lispm-transcript-metrics-scan limit))))
+          (setq lispm-inspect--metrics-cache (cons tick (cons limit agg))
+                lispm-inspect--metrics-dirty-pos nil
+                lispm-inspect--metrics-hook-tick tick
+                lispm-inspect--metrics-hook-missed nil)
+          agg)))))
+
+(defun lispm-inspect-session-metrics (target &optional assignment now)
+  "Compute read-only tool and approval metrics from structured Org events.
+TARGET is a `lispm-agent' or a live transcript buffer.  When ASSIGNMENT is
+a positive integer, summarize only that 1-based non-empty `* User'
+assignment; when nil, summarize the current transcript segment (or whole
+session when no handover summary is present).  NOW overrides current
+float-time for still-WAITING pending intervals.  `:allowance-reuses'
+counts recorded allowance settlement events in `Approval' subsections
+(automatically dispatched calls emit no approval event).  Reveals no
+prompt text or tool payloads."
+  (let* ((agent (and (lispm-agent-p target) target))
+         (buf (if agent (lispm-agent-buffer agent) target))
+         (now-ts (or now (float-time))))
+    (when (and assignment (not (and (integerp assignment) (> assignment 0))))
+      (error "assignment must be a positive integer"))
+    (when (and assignment (not (buffer-live-p buf)))
+      (error "No live transcript buffer for assignment %d" assignment))
+    (let* ((cache (and (buffer-live-p buf) (lispm-inspect--cached-aggregates buf)))
+           (assignments (if cache (plist-get cache :assignments) 0))
+           (handover (and cache (plist-get cache :handover))))
+      (when (and assignment (> assignment assignments))
+        (error "Assignment %d not found (%d in transcript)" assignment assignments))
+      (let* ((agg (cond
+                   ((null cache) nil)
+                   (assignment (gethash assignment (plist-get cache :by-assignment)))
+                   (t (plist-get cache :all))))
+             (open-starts (plist-get agg :open-starts))
+             (pending-sec
+              (cond
+               ((null agg) 0.0)
+               ((null open-starts) (plist-get agg :closed-pending-seconds))
+               (t (lispm-inspect--merge-intervals
+                   (append (plist-get agg :closed-intervals)
+                           (delq nil (mapcar (lambda (s) (and (<= s now-ts) (cons s now-ts)))
+                                             open-starts)))))))
+             (scope-kind (cond (assignment 'assignment)
+                               (handover 'segment)
+                               (t 'session))))
+        (list :scope (or assignment scope-kind)
+              :scope-kind scope-kind
+              :assignments assignments
+              :calls (or (plist-get agg :calls) 0)
+              :completed (or (plist-get agg :completed) 0)
+              :failed (or (plist-get agg :failed) 0)
+              :denied (or (plist-get agg :denied) 0)
+              :interrupted (or (plist-get agg :interrupted) 0)
+              :pending (or (plist-get agg :pending) 0)
+              :user-decisions (or (plist-get agg :user-decisions) 0)
+              :user-approvals (or (plist-get agg :user-approvals) 0)
+              :user-allowances (or (plist-get agg :user-allowances) 0)
+              :user-denials (or (plist-get agg :user-denials) 0)
+              :allowance-reuses (or (plist-get agg :allowance-reuses) 0)
+              :supervisor-denials (or (plist-get agg :supervisor-denials) 0)
+              :pending-seconds pending-sec
+              :active-seconds 'unknown
+              :usage 'unknown)))))
+
+(defun lispm-inspect--metrics-section (agent &optional assignment)
+  "Return the read-only \"Metrics\" section for AGENT (or ASSIGNMENT), or nil."
+  (let* ((m (lispm-inspect-session-metrics agent assignment))
+         (calls (plist-get m :calls))
+         (decisions (plist-get m :user-decisions))
+         (reuses (plist-get m :allowance-reuses))
+         (sup (plist-get m :supervisor-denials)))
+    (when (or assignment (> calls 0) (> decisions 0) (> reuses 0) (> sup 0))
+      (let* ((scope (plist-get m :scope))
+             (scope-label (cond ((integerp scope) (lispm-tr "assignment %d" scope))
+                                ((eq scope 'segment) (lispm-tr "current segment"))
+                                (t (lispm-tr "session"))))
+             (pending-s (plist-get m :pending-seconds))
+             (active-s (plist-get m :active-seconds))
+             (active-label (if (numberp active-s)
+                               (format "%.1fs" active-s)
+                             (lispm-tr "unknown")))
+             (usage-label (lispm-tr "unknown")))
+        (lispm-inspect--section
+         (lispm-tr "Metrics")
+         (lispm-inspect--line
+          (lispm-tr "calls")
+          (lispm-tr "%s: %d total (%d done, %d failed, %d denied, %d interrupted, %d pending)"
+                    scope-label calls (plist-get m :completed) (plist-get m :failed)
+                    (plist-get m :denied) (plist-get m :interrupted) (plist-get m :pending)))
+         (lispm-inspect--line
+          (lispm-tr "approvals")
+          (lispm-tr "%d user (%d once, %d allow, %d deny), %d allowance settled, %d supervisor deny; pending %.1fs, active %s, usage %s"
+                    decisions (plist-get m :user-approvals) (plist-get m :user-allowances)
+                    (plist-get m :user-denials) reuses sup pending-s
+                    active-label usage-label)))))))
+
+(defun lispm-inspect-sections (agent &optional viewspec assignment)
   "What the inspector shows of AGENT: a list of (TITLE . LINES).
 VIEWSPEC controls the level of detail (`full', `compact' or `summary';
 by default `lispm-inspect-viewspec' or `full').
@@ -223,6 +467,8 @@ LINES are strings, whose objects are presented."
           (list
            (lispm-inspect--agent-section agent summaryp)
            (lispm-inspect--state-section agent summaryp)
+           (and (or assignment (not summaryp))
+                (lispm-inspect--metrics-section agent assignment))
            (and fullp
                 (lispm-inspect--section
                  (lispm-tr "Policy")
@@ -353,13 +599,14 @@ memory.  A running entry's text is held in memory, not in that file."
       (list :handling (record entry 'running)
             :queued (mapcar (lambda (entry) (record entry 'queued)) inbox)))))
 
-(defun lispm-inspect-text (agent &optional viewspec)
+(defun lispm-inspect-text (agent &optional viewspec assignment)
   "What the inspector shows of AGENT, as plain text, in English: what an
-agent reads of it.  VIEWSPEC is `full' (default), `compact' or `summary'."
+agent reads of it.  VIEWSPEC is `full' (default), `compact' or `summary'.
+Optional ASSIGNMENT selects a 1-based assignment for the Metrics section."
   (lispm-in-english
     (mapconcat (pcase-lambda (`(,title . ,lines))
                  (concat "# " title "\n" (mapconcat #'substring-no-properties lines "\n")))
-               (lispm-inspect-sections agent viewspec) "\n\n")))
+               (lispm-inspect-sections agent viewspec assignment) "\n\n")))
 
 (defun lispm-inspect--draw ()
   "Draw the inspector in the current buffer again."
@@ -506,9 +753,12 @@ with `lispm-accept' (click an agent presentation on screen or complete)."
 (lispm-deftool inspect_agent
     ((agent string "The agent to inspect (see list_agents); yourself if not given." :optional t)
      (viewspec string "Level of detail to display: full (default), compact or summary."
-               :optional t :enum ("full" "compact" "summary")))
-  "Inspect a LispM agent's permissions, approval policy and pending requests.
-Read its state, the calls it has pending and
+               :optional t :enum ("full" "compact" "summary"))
+     (assignment integer "Optional 1-based assignment index for structured tool/approval metrics."
+                 :optional t))
+  "Inspect a LispM agent's permissions, approval policy, pending requests and
+read-only structured tool/approval metrics (for the whole session or one
+1-based assignment). Read its state, the calls it has pending and
 what they wait for, its inbox, whom it waits on and who waits on it,
 its policy and ceiling, remembered allowances, and files its turns changed.
 Use this to diagnose repeated permission prompts or requests for full access.
@@ -516,12 +766,13 @@ This only reports LispM's policy; it does not grant access or change settings,
 and does not inspect macOS privacy permissions."
   :permission comm
   :deferred t
-  :keywords '("LispM permissions" "approval policy" "full access" "repeated prompts" "allowance")
+  :keywords '("LispM permissions" "approval policy" "full access" "repeated prompts" "allowance" "metrics")
   (lispm-inspect-text (if agent
                           (or (lispm-get-agent agent t)
                               (error "No agent named %s; list_agents shows them" agent))
                         lispm-current-agent)
-                      (and viewspec (intern viewspec))))
+                      (and viewspec (intern viewspec))
+                      assignment))
 
 
 (setq lispm-presentations-inspect-function #'lispm-inspect)

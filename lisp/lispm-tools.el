@@ -641,15 +641,16 @@ Past `lispm-tools--backtrace-frames' of them, \"...\" stands for the rest."
 
 (lispm-deftool eval_elisp
     ((code string "One or more Emacs Lisp forms, evaluated in order with lexical binding."))
-  "Evaluate Emacs Lisp in the running Emacs and return the last value,
+  "Evaluate Emacs Lisp in the running interactive Emacs and return the last value,
 plus anything printed.  This reaches all of Emacs: buffers, windows,
-processes, the network, org, magit, any installed package.  Use this when
-you need the live editor; keep its work short because it can block the UI.
-Use run_elisp for standalone file/JSON processing or heavy computation in
-a separate process launched by LispM Kernel. A timer or lispm-async does
-not offload computation. Find functions with apropos, and the skills of this
-system's parts and apps with search_tools; learn functions with
-describe_symbol, and from the manuals with read_info, which search_tools finds.
+processes, the network, org, magit, any installed package.  Use this ONLY for
+live editor access and keep its work short: synchronous Elisp loops or heavy
+parsing block the UI until C-g, and in-process timers or lispm-async cannot
+preempt Elisp loops.  For transcript/file parsing, loops or batch computation,
+check runtime_status for exec_worker readiness and use run_elisp instead.
+Find functions with apropos, and the skills of this system's parts and apps
+with search_tools; learn functions with describe_symbol, and from the manuals
+with read_info, which search_tools finds.
 To wait for something asynchronous (a process, a page loading, a
 timer), end with (lispm-async (lambda (resolve) ...)) and call
 \(funcall resolve VALUE) once the value is there.  An error comes back
