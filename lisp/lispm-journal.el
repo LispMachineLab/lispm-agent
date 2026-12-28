@@ -280,11 +280,11 @@ error in a process sentinel, which ends a batch Emacs."
        (lambda (process _event)
          (unless (process-live-p process)
            (with-demoted-errors "LispM: taking a snapshot: %S"
-             (let* ((ok (and (zerop (process-exit-status process)) (file-directory-p top)))
-                    (buffer (process-buffer process))
-                    (files (when ok
-                             (split-string (with-current-buffer buffer (buffer-string)) "\0" t))))
-               (kill-buffer buffer)
+             (let* ((buffer (process-buffer process))
+                    (live (buffer-live-p buffer))
+                    (ok (and live (zerop (process-exit-status process)) (file-directory-p top)))
+                    (files (when ok (split-string (with-current-buffer buffer (buffer-string)) "\0" t))))
+               (when live (kill-buffer buffer))
                ;; A snapshot that fails, its project gone say, is no journal
                ;; entry: never an error in a sentinel.
                (if (not ok)
@@ -322,9 +322,10 @@ INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME and CALLBACK are as for
                (unless (process-live-p process)
                  (with-demoted-errors "LispM: taking a snapshot: %S"
                    (let* ((buffer (process-buffer process))
-                          (words (and (zerop (process-exit-status process))
+                          (live (buffer-live-p buffer))
+                          (words (and live (zerop (process-exit-status process))
                                       (split-string (with-current-buffer buffer (buffer-string))))))
-                     (kill-buffer buffer)
+                     (when live (kill-buffer buffer))
                      (funcall callback (car words) (cadr words)))))))))
       ;; After ./, no name is taken for an option of find or a magic
       ;; pathspec of git.

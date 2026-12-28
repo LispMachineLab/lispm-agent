@@ -132,7 +132,11 @@ Coalesced events retain the latest text and SOURCE together."
     (setq same (and (not id) event (seq-find (lambda (e) (equal (plist-get e :event) event))
                                     (lispm-agent-inbox agent))))
     (if same
-        (setq entry (plist-put (plist-put same :text text) :source source))
+        (progn
+          (setq entry (plist-put (plist-put (copy-sequence same) :text text) :source source))
+          (setf (lispm-agent-inbox agent)
+                (mapcar (lambda (e) (if (eq e same) entry e))
+                        (lispm-agent-inbox agent))))
       (setq entry (list :id (or id (lispm-inbox-new-id)) :receipt (and id t)
                         :text text :from from :event event :source source
                         :callback callback :reply-to reply-to :request-id request-id :answer-to answer-to
