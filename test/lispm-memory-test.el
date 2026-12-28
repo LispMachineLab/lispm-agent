@@ -669,5 +669,60 @@ this week stay as they are."
           (should (string-match-p "bar: roll up the episodes of 2026-01 (2026-W02, 2026-W03)" log))
           (should (string-match-p "^-Monday's work\\.$" log)))))))
 
+(ert-deftest lispm-test-org-curation-helpers ()
+  "Refile targets and capture templates resolve project and system Org files."
+  (lispm-test-env
+    (let* ((agent (lispm-register-agent 'curate :root project))
+           (mem (lispm-memory-file agent))
+           (tasks (lispm-tasks-file agent))
+           (sys-mem (expand-file-name "memory.org" (lispm-system-directory))))
+      ;; Empty before any memory/tasks files exist.
+      (should-not (lispm-org-refile-targets agent))
+      (make-directory (file-name-directory mem) t)
+      (make-directory (file-name-directory sys-mem) t)
+      (with-temp-file mem (insert "* Project memory\n"))
+      (with-temp-file tasks (insert "* TODO Existing task\n"))
+      (with-temp-file sys-mem (insert "* System memory\n"))
+      ;; `lispm-memory-files' includes project and system memory files.
+      (should (member mem (lispm-memory-files)))
+      (should (member sys-mem (lispm-memory-files)))
+      ;; `lispm-org-refile-targets' prioritizes the agent's own files and deduplicates.
+      (let* ((targets (lispm-org-refile-targets agent))
+             (files (caar targets)))
+        (should (= (length targets) 1))
+        (should (equal (cdar targets) '(:maxlevel . 2)))
+        (should (equal (nth 0 files) mem))
+        (should (equal (nth 1 files) tasks))
+        (should (member sys-mem files))
+        (should (= (length files) (length (delete-dups (copy-sequence files))))))
+      ;; `lispm-org-capture-templates' defines group + memory + task templates.
+      (let ((templates (lispm-org-capture-templates "x")))
+        (should (equal (car (nth 0 templates)) "x"))
+        (should (equal (car (nth 1 templates)) "xm"))
+        (should (equal (nth 3 (nth 1 templates)) '(file lispm--org-capture-memory-file)))
+        (should (equal (car (nth 2 templates)) "xt"))
+        (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file))))
+      ;; Capture target helpers resolve to the agent's files inside a project,
+      ;; and fall back to system files outside any project agent.
+      (let ((default-directory project))
+        (should (equal (lispm--org-capture-memory-file) mem))
+        (should (equal (lispm--org-capture-tasks-file) tasks)))
+      (let ((lispm--agents nil)
+            (default-directory tmp))
+        (should (equal (lispm--org-capture-memory-file) sys-mem))
+        (should (equal (lispm--org-capture-tasks-file)
+                       (expand-file-name "tasks.org" (lispm-system-directory))))))))
+
+(ert-deftest lispm-test-org-transcript-property-creates-drawer ()
+  "`lispm-transcript-set-property' creates a missing drawer and deletes in `org-mode'."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Assistant\nBody text.\n")
+    (lispm-transcript-set-property (point-min) "TREE" "0123456789abcdef0123456789abcdef01234567")
+    (should (equal (org-entry-get (point-min) "TREE")
+                   "0123456789abcdef0123456789abcdef01234567"))
+    (lispm-transcript-set-property (point-min) "TREE" nil)
+    (should-not (org-entry-get (point-min) "TREE"))))
+
 (provide 'lispm-memory-test)
 ;;; lispm-memory-test.el ends here
