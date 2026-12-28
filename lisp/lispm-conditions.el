@@ -650,9 +650,10 @@ that asked for the handover starts the next one."
   (if (plist-get condition :resume)
       (lispm-turns-request agent)
     ;; Do not try again before the input that asked for it.
-    (when (lispm-agent-inbox agent)
-      (setcar (lispm-agent-inbox agent)
-              (plist-put (car (lispm-agent-inbox agent)) :no-compact t)))
+    (when-let* ((inbox (lispm-agent-inbox agent)))
+      (setf (lispm-agent-inbox agent)
+            (cons (plist-put (copy-sequence (car inbox)) :no-compact t)
+                  (cdr inbox))))
     (lispm-set-state agent 'idle)
     (lispm-turns-drain-inbox agent)))
 

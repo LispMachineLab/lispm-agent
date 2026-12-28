@@ -563,5 +563,45 @@
         (should (equal (lispm-test--call agent "eval_elisp" '((code . "(lispm-test-g)")))
                        '("Wrong type argument: listp, 3" . t)))))))
 
+(ert-deftest lispm-test-compaction-skip-inbox-non-destructive ()
+  "Skipping compaction updates the queued inbox head without mutating caller-held cells."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (orig-entry (list :id "e1" :text "hello"))
+           (orig-tail (list (list :id "e2" :text "later")))
+           (orig-inbox (cons orig-entry orig-tail))
+           (captured nil))
+      (setf (lispm-agent-inbox agent) orig-inbox)
+      (cl-letf (((symbol-function 'lispm-turns-drain-inbox)
+                 (lambda (a) (setq captured (lispm-agent-inbox a)))))
+        (lispm--restart-compaction-skip agent '(:resume nil) nil))
+      (should-not (plist-get orig-entry :no-compact))
+      (should (eq (car orig-inbox) orig-entry))
+      (should-not (eq captured orig-inbox))
+      (should-not (eq (car captured) orig-entry))
+      (should (eq (plist-get (car captured) :no-compact) t))
+      (should (equal (plist-get (car captured) :id) "e1"))
+      (should (eq (cdr captured) orig-tail)))))
+
+(ert-deftest lispm-test-tell-coalesce-inbox-non-destructive ()
+  "Coalescing an inbox event replaces the entry without mutating the prior plist or spine."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project)))
+      (cl-letf (((symbol-function 'run-at-time) #'ignore))
+        (lispm-tell agent "first" :event "tick" :source 'alpha)
+        (let* ((orig-inbox (lispm-agent-inbox agent))
+               (orig-entry (car orig-inbox)))
+          (lispm-tell agent "second" :event "tick" :source 'beta)
+          (let* ((new-inbox (lispm-agent-inbox agent))
+                 (new-entry (car new-inbox)))
+            (should (equal (plist-get orig-entry :text) "first"))
+            (should (eq (plist-get orig-entry :source) 'alpha))
+            (should (eq (car orig-inbox) orig-entry))
+            (should-not (eq new-inbox orig-inbox))
+            (should-not (eq new-entry orig-entry))
+            (should (= (length new-inbox) 1))
+            (should (equal (plist-get new-entry :text) "second"))
+            (should (eq (plist-get new-entry :source) 'beta))))))))
+
 (provide 'lispm-conditions-test)
 ;;; lispm-conditions-test.el ends here

@@ -689,10 +689,13 @@ time a level other than none is used."
                            ((zerop (process-exit-status process))
                             (lispm-sandbox--install-failed "node, from Node.js 22.12 or later, is not found"))
                            (t (lispm-sandbox--install-failed
-                               (with-current-buffer (process-buffer process)
-                                 (string-trim (buffer-substring
-                                               (max (point-min) (- (point-max) 300))
-                                               (point-max)))))))
+                               (let ((buffer (process-buffer process)))
+                                 (if (buffer-live-p buffer)
+                                     (with-current-buffer buffer
+                                       (string-trim (buffer-substring
+                                                     (max (point-min) (- (point-max) 300))
+                                                     (point-max))))
+                                   (format "exit status %d" (process-exit-status process)))))))
                      (run-hooks 'lispm-sandbox-change-hook)))))
           t)))
      (t

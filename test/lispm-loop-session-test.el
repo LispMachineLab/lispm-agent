@@ -728,5 +728,30 @@ whatever their names, and leaves out larger ones and symbolic links."
                            #'string<)
                      '("-dash.txt" ":colon.txt" "README" "dir/inner.txt" "small.txt" "sp ace.txt"))))))
 
+(ert-deftest lispm-test-journal-sentinels-survive-killed-buffer ()
+  "Journal snapshot and commit sentinels invoke CALLBACK even when their process buffer was killed."
+  (lispm-test-env
+    (lispm-test--git-repo project)
+    (let* ((dir (lispm-journal--directory project))
+           (index (expand-file-name "index-killed" dir))
+           (snap-result 'pending)
+           (commit-result 'pending)
+           (snap-proc (lispm-journal--snapshot
+                       project dir :index index
+                       :ref "refs/turns/test/killed-snap" :message "m" :author "test"
+                       :callback (lambda (tree commit) (setq snap-result (list tree commit))))))
+      (should (processp snap-proc))
+      (kill-buffer (process-buffer snap-proc))
+      (should (lispm-test--wait (lambda () (not (eq snap-result 'pending)))))
+      (should (equal snap-result '(nil nil)))
+      (let ((commit-proc (lispm-journal--commit
+                          project dir index '("README")
+                          "refs/turns/test/killed-commit" "m" "test" nil nil
+                          (lambda (tree commit) (setq commit-result (list tree commit))))))
+        (should (processp commit-proc))
+        (kill-buffer (process-buffer commit-proc))
+        (should (lispm-test--wait (lambda () (not (eq commit-result 'pending)))))
+        (should (equal commit-result '(nil nil)))))))
+
 (provide 'lispm-loop-session-test)
 ;;; lispm-loop-session-test.el ends here
