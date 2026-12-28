@@ -45,48 +45,18 @@
 ;;                  and Emacs itself (lispm-tools.el), which agents
 ;;                  compose in Lisp programs, each call under the
 ;;                  policy (lispm-lisp.el);
-;;   permissions    tool calls are org TODO entries: WAITING until the
-;;                  user changes their state (lispm-runtime.el);
-;;   memory, tasks  org files under git, per project, per role and for
-;;                  the system, which consolidate themselves at idle
-;;                  (lispm-memory.el); what happened, kept by day and
-;;                  rolled up by week and month (lispm-episodes.el);
-;;   execution      the Emacs event loop: processes, hooks and timers
-;;                  wake agents up (lispm-runtime.el);
-;;   collaboration  agents message and delegate to each other
-;;                  (lispm-collab.el);
-;;   MCP            the tools of Model Context Protocol servers, such as
-;;                  Peekaboo's for using the computer (lispm-mcp.el);
-;;   sandbox        shell commands and MCP servers confined by the
-;;                  operating system, at a level from None to High
-;;                  or by rules of your own, with Anthropic's srt
-;;                  (lispm-sandbox.el);
-;;   Emacs itself   found with apropos and read in its manuals
-;;                  (lispm-emacs.el), used with eval_elisp;
-;;   development    definitions edited in their files, evaluated into
-;;                  Emacs and tested there; xref and flymake for code
-;;                  in any language (lispm-develop.el);
-;;   skills         how to do things with Emacs, such as browse the
-;;                  web, loaded when needed (lispm-skills.el, skills/);
-;;   audit, undo    every edit is an undo step and a journal entry
-;;                  (`lispm-turn-diff', `lispm-revert-turn'), and a
-;;                  project in git is snapshotted turn by turn
-;;                  (lispm-journal.el); every turn is a git commit;
-;;   persistence    what agents were doing outlives Emacs: turns,
-;;                  inboxes (lispm-inbox.el), delegations, snapshots
-;;                  (`lispm-resume-agents').
+;;   permissions    tool calls are org TODO entries under `lispm-runtime.el';
+;;   memory, tasks  org files under git (`lispm-memory.el', `lispm-episodes.el');
+;;   execution      Emacs event loop drives turns (`lispm-runtime.el');
+;;   collaboration  messaging and delegation (`lispm-collab.el');
+;;   MCP & sandbox  MCP tools (`lispm-mcp.el') and OS sandboxing (`lispm-sandbox.el');
+;;   Emacs & dev    introspection (`lispm-emacs.el'), eval/xref (`lispm-develop.el');
+;;   skills & audit on-demand skills (`lispm-skills.el'), journal/undo (`lispm-journal.el');
+;;   persistence    durable turns, inboxes, delegations, snapshots (`lispm-resume-agents').
 ;;
-;; Agents that are programs of their own, as Claude Code and Codex, run
-;; in terminals beside them, their sessions listed and resumed as one
-;; (lispm-agents.el), shown Emacs's state over MCP or Claude's IDE
-;; protocol (lispm-agents-context.el).  While LispM runs they are peers
-;; of its agents, which they message and ask, and they use its skills
-;; and tools (lispm-agents-bridge.el).  Agents LispM did not start, run
-;; anywhere else, reach this Emacs over an MCP server of its own, with
-;; the command bin/lispm-mcp, and use its tools under the same policy
-;; (lispm-mcp-server.el).
-;;
-;; Start with M-x lispm.  See README.org and DESIGN.org.
+;; External CLI agents (Claude Code, Codex) run in terminals beside LispM
+;; (`lispm-agents.el', `lispm-agents-bridge.el') and share tools via MCP
+;; (`bin/lispm-mcp', `lispm-mcp-server.el').  Start with M-x lispm.
 
 ;;; Code:
 
@@ -642,6 +612,19 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
          (files (seq-filter #'file-exists-p
                             (delete-dups (append preferred (lispm-org-memory-files) (lispm-agenda-files))))))
     (when files `((,files :regexp . "\\`a\\`")))))
+(defun lispm--org-after-refile-ensure-task-id ()
+  "Ensure an entry refiled into a LispM `tasks.org' has a unique `ID'."
+  (when-let* ((file (buffer-file-name))
+              ((equal (file-name-nondirectory file) "tasks.org"))
+              ((file-in-directory-p file lispm-directory)))
+    (let* ((pos (save-excursion (org-back-to-heading t) (point)))
+           (cur (org-entry-get pos "ID"))
+           (others (delq nil (mapcar (lambda (e) (unless (= (plist-get e :beg) pos) (plist-get e :id)))
+                                     (lispm-memory-entries (current-buffer))))))
+      (when (or (null cur) (member cur others))
+        (org-entry-put pos "ID" (cl-loop for c = (format "T%04x" (random #x10000)) unless (member c others) return c))))))
+(with-eval-after-load 'org-refile
+  (add-hook 'org-after-refile-insert-hook #'lispm--org-after-refile-ensure-task-id))
 (defun lispm--org-capture-file (kind)
   "Initialize and return target file for `org-capture' KIND (`memory'/`tasks')."
   (let* ((agent (or (ignore-errors (lispm-buffer-agent)) (lispm--project-agent)))
@@ -663,26 +646,26 @@ headings; pair with `org-refile-use-outline-path' set to `full-file-path'."
   (let* ((buf (or (and (boundp 'org-capture-plist) (plist-get org-capture-plist :buffer)) (current-buffer)))
          (ids (and (buffer-live-p buf) (mapcar (lambda (e) (plist-get e :id)) (lispm-memory-entries buf)))))
     (cl-loop for cand = (format "T%04x" (random #x10000)) unless (member cand ids) return cand)))
-(defun lispm--org-capture-prop (key &optional escape-headings)
+(defun lispm--org-capture-prop (key)
   "Return escaped `org-capture' property KEY from link or capture plist."
   (let ((s (or (and (boundp 'org-store-link-plist) (plist-get org-store-link-plist key))
                (and (boundp 'org-capture-plist) (plist-get org-capture-plist key))))
         (re (if (and (fboundp 'org-version) (version<= "9.8" (org-version)))
-                "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[0-9]+\\)" "\\(\\\\*\\)%\\(\\^\\|\\\\[0-9]+\\)")))
+                "\\(\\\\*\\)%\\(\\^\\|\\\\\\*?[1-9][0-9]*\\)" "\\(\\\\*\\)%\\(\\^\\|\\\\[1-9][0-9]*\\)")))
     (if (and (stringp s) (not (string-empty-p (string-trim s))) (not (equal s "[[]]")))
         (replace-regexp-in-string
          re (lambda (m) (concat (make-string (1+ (* 2 (length (match-string 1 m)))) ?\\) "%" (match-string 2 m)))
-         (if escape-headings (org-escape-code-in-string (string-trim s)) (string-trim s)) t t) "")))
+         (org-escape-code-in-string (string-trim s)) t t) "")))
 (defun lispm-org-capture-templates (&optional prefix)
   "Return optional `org-capture-templates' entries for LispM curation.
 PREFIX defaults to \"l\", defining `<PREFIX>m' (memory) and `<PREFIX>t' (task)."
   (let ((p (or prefix "l")))
     (list (list p "LispM")
           (list (concat p "m") "Memory insight" 'entry '(file lispm--org-capture-memory-file)
-                "* %?\n:PROPERTIES:\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-prop :initial t)\n%(lispm--org-capture-prop :annotation)\n"
+                "* %?\n:PROPERTIES:\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-prop :initial)\n%(lispm--org-capture-prop :annotation)\n"
                 :empty-lines 1)
           (list (concat p "t") "Task" 'entry '(file lispm--org-capture-tasks-file)
-                "* TODO %?\n:PROPERTIES:\n:ID: %(lispm--org-capture-task-id)\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-prop :initial t)\n%(lispm--org-capture-prop :annotation)\n"
+                "* TODO %?\n:PROPERTIES:\n:ID: %(lispm--org-capture-task-id)\n:CREATED: %(lispm-memory-stamp)\n:END:\n%(lispm--org-capture-prop :initial)\n%(lispm--org-capture-prop :annotation)\n"
                 :empty-lines 1))))
 
 (defun lispm-agenda ()

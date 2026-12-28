@@ -721,24 +721,40 @@ this week stay as they are."
         (should (equal (car (nth 1 templates)) "xm"))
         (should (equal (nth 3 (nth 1 templates)) '(file lispm--org-capture-memory-file)))
         (should (string-match-p ":CREATED: %(lispm-memory-stamp)" (nth 4 (nth 1 templates))))
-        (should (string-match-p "%(lispm--org-capture-prop :initial t)" (nth 4 (nth 1 templates))))
+        (should (string-match-p "%(lispm--org-capture-prop :initial)" (nth 4 (nth 1 templates))))
         (should (equal (car (nth 2 templates)) "xt"))
         (should (equal (nth 3 (nth 2 templates)) '(file lispm--org-capture-tasks-file)))
         (should (string-match-p ":ID: %(lispm--org-capture-task-id)" (nth 4 (nth 2 templates))))
-        ;; Real `org-capture-fill-template' preserves org-protocol link props, backslashes, and annotations.
+        ;; Real `org-capture-fill-template' preserves org-protocol link props, backslashes, %0, and multiline annotations.
         (require 'org-capture)
         (let* ((org-store-link-plist
-                '(:initial "* Injected heading\n100% complete %s %? %^{p0} \\%^{p1} \\\\%^{p2} %\\1"
-                  :annotation "[[https://example.com][Doc %^{ann} %\\1]]"))
+                '(:initial "* Injected heading\n100% complete %s %? %\\0 %\\01 %^{p0} \\%^{p1} \\\\%^{p2} %\\1"
+                  :annotation "[[https://example.com][Doc %^{ann} %\\1]]\n* TODO Spurious"))
                (org-capture-plist '(:initial "shadowed"))
                (filled (org-capture-fill-template (nth 4 (nth 1 templates)))))
           (should (string-match-p "^,\\* Injected heading$" filled))
           (should (string-match-p
-                   (regexp-quote "100% complete %s %? %^{p0} \\%^{p1} \\\\%^{p2} %\\1")
+                   (regexp-quote "100% complete %s %? %\\0 %\\01 %^{p0} \\%^{p1} \\\\%^{p2} %\\1")
                    filled))
           (should (string-match-p
                    (regexp-quote "[[https://example.com][Doc %^{ann} %\\1]]")
-                   filled))))
+                   filled))
+          (should (string-match-p "^,\\* TODO Spurious$" filled))))
+      ;; Refile hook assigns missing task IDs and resolves duplicate ID collisions.
+      (let ((tbuf (find-file-noselect tasks)))
+        (with-current-buffer tbuf
+          (org-mode)
+          (goto-char (point-min))
+          (lispm--org-after-refile-ensure-task-id)
+          (let ((first-id (org-entry-get (point-min) "ID")))
+            (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" first-id))
+            (goto-char (point-max))
+            (insert (format "\n* TODO Duplicate\n:PROPERTIES:\n:ID: %s\n:END:\n" first-id))
+            (org-back-to-heading t)
+            (lispm--org-after-refile-ensure-task-id)
+            (let ((second-id (org-entry-get nil "ID")))
+              (should (string-match-p "\\`T[0-9a-f]\\{4\\}\\'" second-id))
+              (should-not (equal second-id first-id))))))
       ;; Capture target helpers initialize new task files with the LispM TODO workflow,
       ;; and captured tasks with generated IDs participate in `lispm-tasks-update'.
       (let ((default-directory project))
