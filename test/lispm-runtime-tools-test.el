@@ -146,12 +146,19 @@
             (should-not started)
             (should (eq (alist-get 'ready st) :false))
             (should (equal (alist-get 'reason st) "no live kernel runtime")))))
-      ;; Missing or directory executable gives executable-specific recovery hint.
-      (dolist (bad (list "/no/such/emacs-binary" project))
+      ;; Missing, directory, or remote TRAMP executable gives executable-specific recovery hint.
+      (dolist (bad (list "/no/such/emacs-binary" project "/ssh:example.invalid:/usr/bin/emacs"))
         (let ((lispm-elisp-program bad))
           (let ((st (lispm-elisp-worker-status)))
             (should (eq (alist-get 'ready st) :false))
             (should (string-search "lispm-elisp-program" (alist-get 'recovery st))))))
+      ;; Batch peek provider (`lispm-elisp-peek-runtime-function') reports ready=t.
+      (let ((lispm-elisp-peek-runtime-function (lambda () 'batch-rt)))
+        (cl-letf (((symbol-function 'lispm-kernel-live-p) (lambda (_) t))
+                  ((symbol-function 'lispm-kernel-runtime-hello)
+                   (lambda (_) '(:jobs (:exec)))))
+          (let ((st (lispm-elisp-worker-status)))
+            (should (eq (alist-get 'ready st) t)))))
       ;; Pending handshake is distinguished from missing :exec job.
       (let ((lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime))
         (cl-letf (((symbol-function 'featurep)

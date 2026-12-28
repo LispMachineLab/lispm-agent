@@ -235,34 +235,120 @@ objects: readers must not change them.  No transcript or diary is read."
     total))
 
 (defvar-local lispm-inspect--metrics-cache nil
-  "Cached `(LIMIT . SCAN-PLIST)' from `lispm-transcript-metrics-scan'.")
+  "Cached `(TICK LIMIT . AGGREGATES-PLIST)' for transcript metrics.")
 
 (defvar-local lispm-inspect--metrics-dirty-pos nil
-  "Earliest modified buffer position since `lispm-inspect--metrics-cache'.")
+  "Earliest modified buffer position observed by `after-change-functions'.")
+
+(defvar-local lispm-inspect--metrics-hook-tick nil
+  "Buffer tick recorded at the last `after-change-functions' callback.")
 
 (defun lispm-inspect--metrics-note-change (beg _end _len)
-  "Record BEG as the earliest edit position for metrics cache invalidation."
+  "Record BEG and buffer tick for metrics cache invalidation."
+  (setq lispm-inspect--metrics-hook-tick (buffer-chars-modified-tick))
   (when (or (null lispm-inspect--metrics-dirty-pos)
             (< beg lispm-inspect--metrics-dirty-pos))
     (setq lispm-inspect--metrics-dirty-pos beg)))
 
-(defun lispm-inspect--transcript-scan (buf)
-  "Return cached metadata-only metrics scan for transcript BUF.
-Edits confined to the excluded live streaming region preserve the cache."
+(defun lispm-inspect--aggregate-tools (tools)
+  "Aggregate structured counters, closed intervals, and open wait starts for TOOLS."
+  (let ((calls 0) (completed 0) (failed 0) (denied 0) (interrupted 0) (pending 0)
+        (user-decisions 0) (user-approvals 0) (user-allowances 0) (user-denials 0)
+        (allowance-reuses 0) (supervisor-denials 0)
+        (closed-intervals nil) (open-starts nil))
+    (dolist (tool tools)
+      (let* ((state (plist-get tool :state))
+             (waiting-p (equal state "WAITING"))
+             (is-interrupted (plist-get tool :interrupted))
+             (open-start nil)
+             (unmatched-request nil))
+        (setq calls (1+ calls))
+        (pcase state
+          ("DONE" (setq completed (1+ completed)))
+          ("FAILED" (setq failed (1+ failed)))
+          ("DENIED" (setq denied (1+ denied))))
+        (dolist (ev (plist-get tool :approvals))
+          (let* ((ev-name (alist-get 'event ev))
+                 (src (or (alist-get 'source ev) "user"))
+                 (ts (lispm-inspect--parse-iso-time (alist-get 'time ev))))
+            (pcase ev-name
+              ((or "requested" "resumed")
+               (setq unmatched-request t)
+               (when (and ts (null open-start))
+                 (setq open-start ts)))
+              ((or "approve" "allow" "deny")
+               (setq unmatched-request nil)
+               (when (and open-start ts (<= open-start ts))
+                 (push (cons open-start ts) closed-intervals))
+               (setq open-start nil)
+               (cond
+                ((and (equal src "allowance")
+                      (member ev-name '("approve" "allow")))
+                 (setq allowance-reuses (1+ allowance-reuses)))
+                ((and (equal src "supervisor")
+                      (equal ev-name "deny"))
+                 (setq supervisor-denials (1+ supervisor-denials)))
+                ((equal src "user")
+                 (setq user-decisions (1+ user-decisions))
+                 (pcase ev-name
+                   ("approve" (setq user-approvals (1+ user-approvals)))
+                   ("allow" (setq user-allowances (1+ user-allowances)))
+                   ("deny" (setq user-denials (1+ user-denials))))))))))
+        (when (or is-interrupted (and (equal state "FAILED") unmatched-request))
+          (setq interrupted (1+ interrupted)))
+        (when waiting-p
+          (setq pending (1+ pending))
+          (when open-start
+            (push open-start open-starts)))))
+    (list :calls calls :completed completed :failed failed :denied denied
+          :interrupted interrupted :pending pending
+          :user-decisions user-decisions :user-approvals user-approvals
+          :user-allowances user-allowances :user-denials user-denials
+          :allowance-reuses allowance-reuses :supervisor-denials supervisor-denials
+          :closed-intervals closed-intervals
+          :closed-pending-seconds (lispm-inspect--merge-intervals closed-intervals)
+          :open-starts open-starts)))
+
+(defun lispm-inspect--build-metrics-cache (scan)
+  "Build pre-aggregated session and per-assignment cache from SCAN."
+  (let* ((tools (plist-get scan :tools))
+         (by-assignment (make-hash-table :test #'eql)))
+    (dolist (tool tools)
+      (let ((a (plist-get tool :assignment)))
+        (puthash a (cons tool (gethash a by-assignment)) by-assignment)))
+    (let ((per-assignment (make-hash-table :test #'eql)))
+      (maphash (lambda (a list)
+                 (puthash a (lispm-inspect--aggregate-tools (nreverse list)) per-assignment))
+               by-assignment)
+      (list :assignments (plist-get scan :assignments)
+            :handover (plist-get scan :handover)
+            :all (lispm-inspect--aggregate-tools tools)
+            :by-assignment per-assignment))))
+
+(defun lispm-inspect--cached-aggregates (buf)
+  "Return cached pre-aggregated metrics for transcript BUF.
+Edits confined to the excluded live streaming region preserve the cache,
+while edits bypassing `after-change-functions' invalidate it via buffer tick."
   (with-current-buffer buf
     (add-hook 'after-change-functions #'lispm-inspect--metrics-note-change nil t)
     (let* ((live (and (fboundp 'lispm-live-region) (lispm-live-region buf)))
            (limit (and (consp live) (car live)))
+           (tick (buffer-chars-modified-tick))
+           (cached-tick (car lispm-inspect--metrics-cache))
+           (cached-limit (cadr lispm-inspect--metrics-cache))
            (dirty lispm-inspect--metrics-dirty-pos)
-           (prefix-clean (or (null dirty) (and limit (>= dirty limit)))))
+           (unchanged (eql tick cached-tick))
+           (streaming-only (and (eql tick lispm-inspect--metrics-hook-tick)
+                                limit dirty (>= dirty limit))))
       (if (and lispm-inspect--metrics-cache
-               (eql (car lispm-inspect--metrics-cache) limit)
-               prefix-clean)
-          (cdr lispm-inspect--metrics-cache)
-        (let ((scan (lispm-transcript-metrics-scan limit)))
-          (setq lispm-inspect--metrics-cache (cons limit scan)
-                lispm-inspect--metrics-dirty-pos nil)
-          scan)))))
+               (eql cached-limit limit)
+               (or unchanged streaming-only))
+          (cddr lispm-inspect--metrics-cache)
+        (let ((agg (lispm-inspect--build-metrics-cache (lispm-transcript-metrics-scan limit))))
+          (setq lispm-inspect--metrics-cache (cons tick (cons limit agg))
+                lispm-inspect--metrics-dirty-pos nil
+                lispm-inspect--metrics-hook-tick tick)
+          agg)))))
 
 (defun lispm-inspect-session-metrics (target &optional assignment now)
   "Compute read-only tool and approval metrics from structured Org events.
@@ -270,93 +356,56 @@ TARGET is a `lispm-agent' or a live transcript buffer.  When ASSIGNMENT is
 a positive integer, summarize only that 1-based non-empty `* User'
 assignment; when nil, summarize the current transcript segment (or whole
 session when no handover summary is present).  NOW overrides current
-float-time for still-WAITING pending intervals.  Reveals no prompt text
-or tool payloads."
+float-time for still-WAITING pending intervals.  `:allowance-reuses'
+counts recorded allowance settlement events in `Approval' subsections
+(automatically dispatched calls emit no approval event).  Reveals no
+prompt text or tool payloads."
   (let* ((agent (and (lispm-agent-p target) target))
          (buf (if agent (lispm-agent-buffer agent) target))
-         (now-ts (or now (float-time)))
-         (assignments 0) (handover nil)
-         (calls 0) (completed 0) (failed 0) (denied 0) (interrupted 0) (pending 0)
-         (user-decisions 0) (user-approvals 0) (user-allowances 0) (user-denials 0)
-         (allowance-reuses 0) (supervisor-denials 0)
-         (intervals nil))
+         (now-ts (or now (float-time))))
     (when (and assignment (not (and (integerp assignment) (> assignment 0))))
       (error "assignment must be a positive integer"))
     (when (and assignment (not (buffer-live-p buf)))
       (error "No live transcript buffer for assignment %d" assignment))
-    (when (buffer-live-p buf)
-      (let ((scan (lispm-inspect--transcript-scan buf)))
-        (setq assignments (plist-get scan :assignments)
-              handover (plist-get scan :handover))
-        (when (and assignment (> assignment assignments))
-          (error "Assignment %d not found (%d in transcript)" assignment assignments))
-        (dolist (tool (plist-get scan :tools))
-          (when (or (null assignment) (= (plist-get tool :assignment) assignment))
-            (let* ((state (plist-get tool :state))
-                   (waiting-p (equal state "WAITING"))
-                   (is-interrupted (plist-get tool :interrupted))
-                   (open-start nil)
-                   (unmatched-request nil))
-              (setq calls (1+ calls))
-              (pcase state
-                ("DONE" (setq completed (1+ completed)))
-                ("FAILED" (setq failed (1+ failed)))
-                ("DENIED" (setq denied (1+ denied))))
-              (dolist (ev (plist-get tool :approvals))
-                (let* ((ev-name (alist-get 'event ev))
-                       (src (or (alist-get 'source ev) "user"))
-                       (ts (lispm-inspect--parse-iso-time (alist-get 'time ev))))
-                  (pcase ev-name
-                    ((or "requested" "resumed")
-                     (setq unmatched-request t)
-                     (when (and ts (null open-start))
-                       (setq open-start ts)))
-                    ((or "approve" "allow" "deny")
-                     (setq unmatched-request nil)
-                     (when (and open-start ts (<= open-start ts))
-                       (push (cons open-start ts) intervals))
-                     (setq open-start nil)
-                     (cond
-                      ((and (equal src "allowance")
-                            (member ev-name '("approve" "allow")))
-                       (setq allowance-reuses (1+ allowance-reuses)))
-                      ((and (equal src "supervisor")
-                            (equal ev-name "deny"))
-                       (setq supervisor-denials (1+ supervisor-denials)))
-                      ((equal src "user")
-                       (setq user-decisions (1+ user-decisions))
-                       (pcase ev-name
-                         ("approve" (setq user-approvals (1+ user-approvals)))
-                         ("allow" (setq user-allowances (1+ user-allowances)))
-                         ("deny" (setq user-denials (1+ user-denials))))))))))
-              (when (or is-interrupted (and (equal state "FAILED") unmatched-request))
-                (setq interrupted (1+ interrupted)))
-              (when waiting-p
-                (setq pending (1+ pending))
-                (when (and open-start (<= open-start now-ts))
-                  (push (cons open-start now-ts) intervals))))))))
-    (let* ((pending-sec (lispm-inspect--merge-intervals intervals))
-           (scope-kind (cond (assignment 'assignment)
-                             (handover 'segment)
-                             (t 'session))))
-      (list :scope (or assignment scope-kind)
-            :scope-kind scope-kind
-            :assignments assignments
-            :calls calls
-            :completed completed
-            :failed failed
-            :denied denied
-            :interrupted interrupted
-            :pending pending
-            :user-decisions user-decisions
-            :user-approvals user-approvals
-            :user-allowances user-allowances
-            :user-denials user-denials
-            :allowance-reuses allowance-reuses
-            :supervisor-denials supervisor-denials
-            :pending-seconds pending-sec
-            :active-seconds 'unknown
-            :usage 'unknown))))
+    (let* ((cache (and (buffer-live-p buf) (lispm-inspect--cached-aggregates buf)))
+           (assignments (if cache (plist-get cache :assignments) 0))
+           (handover (and cache (plist-get cache :handover))))
+      (when (and assignment (> assignment assignments))
+        (error "Assignment %d not found (%d in transcript)" assignment assignments))
+      (let* ((agg (cond
+                   ((null cache) nil)
+                   (assignment (gethash assignment (plist-get cache :by-assignment)))
+                   (t (plist-get cache :all))))
+             (open-starts (plist-get agg :open-starts))
+             (pending-sec
+              (cond
+               ((null agg) 0.0)
+               ((null open-starts) (plist-get agg :closed-pending-seconds))
+               (t (lispm-inspect--merge-intervals
+                   (append (plist-get agg :closed-intervals)
+                           (delq nil (mapcar (lambda (s) (and (<= s now-ts) (cons s now-ts)))
+                                             open-starts)))))))
+             (scope-kind (cond (assignment 'assignment)
+                               (handover 'segment)
+                               (t 'session))))
+        (list :scope (or assignment scope-kind)
+              :scope-kind scope-kind
+              :assignments assignments
+              :calls (or (plist-get agg :calls) 0)
+              :completed (or (plist-get agg :completed) 0)
+              :failed (or (plist-get agg :failed) 0)
+              :denied (or (plist-get agg :denied) 0)
+              :interrupted (or (plist-get agg :interrupted) 0)
+              :pending (or (plist-get agg :pending) 0)
+              :user-decisions (or (plist-get agg :user-decisions) 0)
+              :user-approvals (or (plist-get agg :user-approvals) 0)
+              :user-allowances (or (plist-get agg :user-allowances) 0)
+              :user-denials (or (plist-get agg :user-denials) 0)
+              :allowance-reuses (or (plist-get agg :allowance-reuses) 0)
+              :supervisor-denials (or (plist-get agg :supervisor-denials) 0)
+              :pending-seconds pending-sec
+              :active-seconds 'unknown
+              :usage 'unknown)))))
 
 (defun lispm-inspect--metrics-section (agent &optional assignment)
   "Return the read-only \"Metrics\" section for AGENT (or ASSIGNMENT), or nil."
@@ -385,7 +434,7 @@ or tool payloads."
                     (plist-get m :denied) (plist-get m :interrupted) (plist-get m :pending)))
          (lispm-inspect--line
           (lispm-tr "approvals")
-          (lispm-tr "%d user (%d once, %d allow, %d deny), %d allowance reuse, %d supervisor deny; pending %.1fs, active %s, usage %s"
+          (lispm-tr "%d user (%d once, %d allow, %d deny), %d allowance settled, %d supervisor deny; pending %.1fs, active %s, usage %s"
                     decisions (plist-get m :user-approvals) (plist-get m :user-allowances)
                     (plist-get m :user-denials) reuses sup pending-s
                     active-label usage-label)))))))

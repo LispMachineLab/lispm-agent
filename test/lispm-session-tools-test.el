@@ -394,7 +394,14 @@ distinguish allowance reuses and supervisor denials, and leak no payloads."
         (should (string-search "pending 7.0s" txt))
         (should-not (string-search "SECRET_PROMPT_PAYLOAD" txt))
         (should-not (string-search "SECRET_TOOL_INPUT" txt))
-        (should-not (string-search "SECRET_TOOL_OUTPUT" txt))))))
+        (should-not (string-search "SECRET_TOOL_OUTPUT" txt)))
+      ;; Edits bypassing `after-change-functions' still invalidate cached metrics.
+      (with-current-buffer buf
+        (let ((inhibit-modification-hooks t))
+          (goto-char (point-max))
+          (insert "* User\nThird assignment\n\n* Assistant\n"
+                  "** DONE run_shell\n:PROPERTIES:\n:TOOL_ID: tc_8\n:TOOL: run_shell\n:END:\n")))
+      (should (= (plist-get (lispm-inspect-session-metrics agent) :calls) 8)))))
 
 (provide 'lispm-session-tools-test)
 ;;; lispm-session-tools-test.el ends here

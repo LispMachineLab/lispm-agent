@@ -223,7 +223,7 @@
   ("current segment" . "segment courant")
   ("unknown" . "inconnu")
   ("%s: %d total (%d done, %d failed, %d denied, %d interrupted, %d pending)" . "%s : %d au total (%d terminés, %d échoués, %d refusés, %d interrompus, %d en attente)")
-  ("%d user (%d once, %d allow, %d deny), %d allowance reuse, %d supervisor deny; pending %.1fs, active %s, usage %s" . "%d utilisateur (%d une fois, %d autorisé, %d refusé), %d réutilisations, %d refus superviseur ; en attente %.1fs, actif %s, usage %s")
+  ("%d user (%d once, %d allow, %d deny), %d allowance settled, %d supervisor deny; pending %.1fs, active %s, usage %s" . "%d utilisateur (%d une fois, %d autorisé, %d refusé), %d autorisations enregistrées, %d refus superviseur ; en attente %.1fs, actif %s, usage %s")
   ("policy" . "politique")
   ("ceiling" . "plafond")
   ("allowed" . "autorisés")

@@ -223,7 +223,7 @@
   ("current segment" . "目前分段")
   ("unknown" . "未知")
   ("%s: %d total (%d done, %d failed, %d denied, %d interrupted, %d pending)" . "%s：共 %d（完成 %d、失敗 %d、拒絕 %d、中斷 %d、掛起 %d）")
-  ("%d user (%d once, %d allow, %d deny), %d allowance reuse, %d supervisor deny; pending %.1fs, active %s, usage %s" . "人工 %d（單次 %d、允許 %d、拒絕 %d），重用許可 %d，監督者拒絕 %d；掛起 %.1fs，活躍 %s，用量 %s")
+  ("%d user (%d once, %d allow, %d deny), %d allowance settled, %d supervisor deny; pending %.1fs, active %s, usage %s" . "人工 %d（單次 %d、允許 %d、拒絕 %d），已記錄許可放行 %d，監督者拒絕 %d；掛起 %.1fs，活躍 %s，用量 %s")
   ("policy" . "原則")
   ("ceiling" . "上限")
   ("allowed" . "已允許")

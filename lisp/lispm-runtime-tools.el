@@ -34,7 +34,9 @@
 
 (defun lispm-runtime-tools--exec-worker ()
   "Report `run_elisp' worker readiness without loading `lispm-elisp' or kernel."
-  (if (fboundp 'lispm-elisp-worker-status)
+  (if (and (featurep 'lispm-elisp)
+           (fboundp 'lispm-elisp-worker-status)
+           (not (autoloadp (symbol-function 'lispm-elisp-worker-status))))
       (copy-alist (lispm-elisp-worker-status))
     (list (cons 'ready :false)
           (cons 'reason "lispm-elisp not loaded")

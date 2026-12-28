@@ -303,6 +303,7 @@ cache_read + cache_write), while each call's `input_tokens' in
 
 (defvar tramp-persistency-file-name)
 (defvar lispm-kernel-exec-runtime-function)
+(defvar lispm-elisp-peek-runtime-function)
 (declare-function lispm-kernel-start "lispm-kernel" (program))
 (declare-function lispm-kernel-stop "lispm-kernel" (runtime))
 (declare-function lispm-kernel-dispatch "lispm-kernel" (runtime))
@@ -596,6 +597,11 @@ BINDINGS is (STATE-DIR BACKEND-SPEC OPTIONS KERNEL-RT)."
                    (lambda () ,kernel-rt)
                  (and (boundp 'lispm-kernel-exec-runtime-function)
                       lispm-kernel-exec-runtime-function)))
+              (lispm-elisp-peek-runtime-function
+               (if ,kernel-rt
+                   (lambda () ,kernel-rt)
+                 (and (boundp 'lispm-elisp-peek-runtime-function)
+                      lispm-elisp-peek-runtime-function)))
               (,had-exec-mode (bound-and-true-p lispm-kernel-exec-mode)))
          (when (and ,kernel-rt (fboundp 'lispm-kernel-exec-mode))
            (lispm-kernel-exec-mode 1))

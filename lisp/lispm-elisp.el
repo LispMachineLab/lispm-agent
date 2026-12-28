@@ -56,18 +56,31 @@
   "Wait for the LispM Kernel handshake to complete and retry run_elisp."
   "Recovery guidance while a live kernel's initial hello is still pending.")
 
-(defun lispm-elisp--program-executable-p (path)
-  "Non-nil when PATH is an absolute, regular, executable file (not a directory)."
-  (and (stringp path)
-       (file-name-absolute-p path)
-       (file-regular-p path)
-       (file-executable-p path)))
+(defvar lispm-elisp-peek-runtime-function nil
+  "Optional side-effect-free function returning a live exec kernel runtime.
+Bound by callers such as `lispm-batch--with-environment' so `runtime_status'
+can inspect an already-started runtime without invoking starting providers.")
+
+(defun lispm-elisp--resolved-program ()
+  "Return the normalized local executable path for `lispm-elisp-program', or nil.
+Rejects remote TRAMP paths and directories."
+  (when (and (stringp lispm-elisp-program)
+             (not (file-remote-p lispm-elisp-program))
+             (file-name-absolute-p lispm-elisp-program))
+    (let ((resolved (expand-file-name lispm-elisp-program)))
+      (when (and (not (file-remote-p resolved))
+                 (file-regular-p resolved)
+                 (file-executable-p resolved))
+        resolved))))
 
 (defun lispm-elisp--peek-runtime ()
   "Return `(ok . RUNTIME)' or `(unpeekable . nil)' without starting a kernel."
-  (when (and (featurep 'lispm-kernel-exec)
-             (boundp 'lispm-kernel-exec-runtime-function)
-             lispm-kernel-exec-runtime-function)
+  (cond
+   ((functionp lispm-elisp-peek-runtime-function)
+    (cons 'ok (ignore-errors (funcall lispm-elisp-peek-runtime-function))))
+   ((and (featurep 'lispm-kernel-exec)
+         (boundp 'lispm-kernel-exec-runtime-function)
+         lispm-kernel-exec-runtime-function)
     (cond
      ((memq lispm-kernel-exec-runtime-function
             '(lispm-kernel-desktop-runtime lispm-kernel-exec--sessions-runtime))
@@ -76,11 +89,11 @@
                        (or (eq lispm-kernel-exec-runtime-function #'lispm-kernel-desktop-runtime)
                            (bound-and-true-p lispm-kernel-desktop-mode)))
               (ignore-errors (lispm-kernel-desktop-peek-runtime)))))
-     (t (cons 'unpeekable nil)))))
+     (t (cons 'unpeekable nil))))))
 
 (defun lispm-elisp-worker-status ()
   "Return an alist of `run_elisp' worker readiness without loading libraries."
-  (let* ((exec-ok (lispm-elisp--program-executable-p lispm-elisp-program))
+  (let* ((exec-ok (and (lispm-elisp--resolved-program) t))
          (peek (lispm-elisp--peek-runtime))
          (unpeekable (eq (car peek) 'unpeekable))
          (runtime (and (eq (car peek) 'ok) (cdr peek)))
@@ -91,7 +104,9 @@
          (has-exec (and hello (memq :exec (plist-get hello :jobs))))
          (reason (cond
                   ((not exec-ok) "Emacs executable not found")
-                  ((not (featurep 'lispm-kernel-exec)) "lispm-kernel-exec not loaded")
+                  ((and (not (functionp lispm-elisp-peek-runtime-function))
+                        (not (featurep 'lispm-kernel-exec)))
+                   "lispm-kernel-exec not loaded")
                   (unpeekable "custom runtime provider cannot be peeked")
                   ((not live) "no live kernel runtime")
                   ((null hello) "kernel handshake pending")
@@ -191,25 +206,25 @@ No worker is started in Emacs when the kernel is unavailable."
       (error "timeout must be an integer from 1 to 86400 seconds"))
     (unless (file-directory-p cwd)
       (error "No worker directory: %s" directory))
-    (unless (lispm-elisp--program-executable-p lispm-elisp-program)
-      (error "No Emacs executable for run_elisp: %s" lispm-elisp-program))
-    (let* ((runtime (lispm-elisp--runtime))
-           (collector (lispm-chunk-collector-create (max 0 lispm-tool-output-limit)))
-           (job (lispm-elisp--job-create :agent agent :runtime runtime :done done
-                                         :collector collector))
-           (print-escape-newlines t)
-           (print-escape-control-characters t))
-      ;; Keep the id before C-g can unwind a submission that reached
-      ;; the kernel.  The error/quit handler can then cancel it.
-      (lispm-tools-with-async-start (lispm-elisp--cancel job)
-        (setf (lispm-elisp--job-handle job)
-              (lispm-job-register agent 'elisp
-                                  (lambda () (lispm-elisp--stop-kernel job))
-                                  job))
-        (setf (lispm-elisp--job-id job)
-              (lispm-kernel-submit
-               runtime 'exec
-               (list :program lispm-elisp-program
+    (let ((program (or (lispm-elisp--resolved-program)
+                       (error "No Emacs executable for run_elisp: %s" lispm-elisp-program))))
+      (let* ((runtime (lispm-elisp--runtime))
+             (collector (lispm-chunk-collector-create (max 0 lispm-tool-output-limit)))
+             (job (lispm-elisp--job-create :agent agent :runtime runtime :done done
+                                           :collector collector))
+             (print-escape-newlines t)
+             (print-escape-control-characters t))
+        ;; Keep the id before C-g can unwind a submission that reached
+        ;; the kernel.  The error/quit handler can then cancel it.
+        (lispm-tools-with-async-start (lispm-elisp--cancel job)
+          (setf (lispm-elisp--job-handle job)
+                (lispm-job-register agent 'elisp
+                                    (lambda () (lispm-elisp--stop-kernel job))
+                                    job))
+          (setf (lispm-elisp--job-id job)
+                (lispm-kernel-submit
+                 runtime 'exec
+                 (list :program program
                      :args (list "-Q" "--batch" "--load" lispm-elisp--worker
                                  "--funcall" "lispm-elisp-worker-main")
                      :cwd cwd
@@ -219,8 +234,8 @@ No worker is started in Emacs when the kernel is unavailable."
                :owner (if (fboundp 'lispm-kernel-exec-owner-id)
                           (lispm-kernel-exec-owner-id (and agent (lispm-principal-id agent)))
                         4)
-               :timeout (+ timeout 10)
-               :on-result (lambda (kind value) (lispm-elisp--result job kind value)))))))
+                 :timeout (+ timeout 10)
+                 :on-result (lambda (kind value) (lispm-elisp--result job kind value))))))))
   nil)
 
 (lispm-deftool run_elisp
