@@ -57,7 +57,7 @@
 (require 'lispm-spotlight)
 (require 'lispm-memory)
 (require 'lispm-blackboard)
-(require 'lispm-prolog)
+(require 'lispm-prolog nil t)
 (require 'lispm-inbox)
 (require 'lispm-journal)
 (require 'lispm-monitor)

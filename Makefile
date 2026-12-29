@@ -18,7 +18,7 @@ ELS = $(addprefix lisp/, \
       lispm-tool-buffers.el lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-git.el lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
-      lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-prolog.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
+      lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-agents-kernel-sessions.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
@@ -52,7 +52,7 @@ deps: .deps/.installed
 # Remove orphaned bytecode for runtime primitives moved to lispm-kernel so
 # incremental upgrades do not shadow lispm-kernel/lisp.
 compile: deps
-	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc lisp/lispm-characters.elc lisp/lispm-character-comfyui.elc lisp/lispm-character-rag.elc
+	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc lisp/lispm-characters.elc lisp/lispm-character-comfyui.elc lisp/lispm-character-rag.elc lisp/lispm-prolog.elc
 	$(EMACS) -Q --batch $(DEPS) -L lisp --eval "(setq byte-compile-error-on-warn t)" \
 	  -f batch-byte-compile $(ELS)
 
@@ -92,7 +92,6 @@ test: deps test-launcher
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
-	  -l test/lispm-prolog-test.el \
 	  -l test/lispm-windows-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \
