@@ -98,7 +98,7 @@ overhead until opted in from the Control Panel or Customize."
         (lispm-kernel-exec-runtime :exec directory))))
 
 (defun lispm-prolog-runtime (&optional directory)
-  "Return live `lispm-kernel-runtime' supporting `:prolog', or nil."
+  "Return live `lispm-kernel-runtime' for DIRECTORY with `:prolog', or nil."
   (let ((rt (and lispm-prolog-runtime-function
                  (funcall lispm-prolog-runtime-function directory))))
     (when (and rt
@@ -171,8 +171,9 @@ overhead until opted in from the Control Panel or Customize."
     (buffer-substring-no-properties (point-min) (point-max))))
 
 (defun lispm-prolog--inbox-dir-spec (inbox-dir rel-path title root all-p)
-  "Return a non-migrating in-memory Prolog file spec for partitioned INBOX-DIR.
-When ROOT is non-nil, filter entries to ROOT; otherwise include all worktrees."
+  "Return a non-migrating Prolog file spec for partitioned INBOX-DIR.
+Uses REL-PATH and TITLE, filtering to ROOT when non-nil, and namespaces
+Org IDs when ALL-P is non-nil."
   (when-let* ((text (lispm-inbox-export-org-directory inbox-dir title root)))
     (let ((ns (when all-p (lispm-prolog--file-namespace rel-path))))
       (list :path rel-path
@@ -251,7 +252,7 @@ Return plist `(:workspace ID :root DIR :files SPECS)'."
           :files (nreverse specs))))
 
 (defun lispm-prolog--collect-extra-rules (agent scope rules)
-  "Combine plugin rules from `lispm-prolog-extra-rules-functions' with RULES."
+  "Combine plugin rules for AGENT under SCOPE with explicit RULES."
   (let ((parts (delq nil (mapcar (lambda (fn) (funcall fn agent scope))
                                  lispm-prolog-extra-rules-functions))))
     (when (and (stringp rules) (not (string-empty-p (string-trim rules))))
@@ -286,7 +287,9 @@ Return plist `(:workspace ID :root DIR :files SPECS)'."
                                         max-steps max-solutions
                                         (prelude t) trace timeout)
   "Synchronously run a Prolog query for AGENT over its Org workspace.
-Return plist `(:status STATUS :summary PLIST :solutions LIST)'."
+Accepts PRESET or QUERY, optional RULES, SCOPE, CHANGED-FILES, MERKLE,
+MAX-STEPS, MAX-SOLUTIONS, PRELUDE, TRACE, and TIMEOUT.  Returns plist
+`(:status STATUS :summary PLIST :solutions LIST)'."
   (let* ((dir (lispm-prolog--agent-root agent))
          (rt (lispm-prolog-runtime dir)))
     (unless rt
@@ -328,7 +331,8 @@ Return plist `(:status STATUS :summary PLIST :solutions LIST)'."
                                           changed-files merkle
                                           max-steps (prelude t) timeout)
   "Synchronously run `prolog-explain' for AGENT over its Org workspace.
-Return `(STATUS . VALUE)'."
+Accepts PRESET or QUERY, optional RULES, SCOPE, CHANGED-FILES, MERKLE,
+MAX-STEPS, PRELUDE, and TIMEOUT.  Returns `(STATUS . VALUE)'."
   (let* ((dir (lispm-prolog--agent-root agent))
          (rt (lispm-prolog-runtime dir)))
     (unless rt
@@ -371,7 +375,7 @@ Return `(STATUS . VALUE)'."
                bindings ", ")))
 
 (defun lispm-prolog--check-hint (agent query rules)
-  "Run lightweight `prolog-check' for QUERY/RULES and return warning text or nil."
+  "Run `prolog-check' for AGENT on QUERY and RULES; return hint or nil."
   (when-let* ((rt (lispm-prolog-runtime (lispm-prolog--agent-root agent)))
               ((not (and (fboundp 'lispm-kernel-dispatching-p)
                          (lispm-kernel-dispatching-p rt))))
@@ -457,7 +461,7 @@ Return `(STATUS . VALUE)'."
 ;;;; Agent deferred read-only tools
 
 (defun lispm-prolog--tool-available-p (&optional agent)
-  "Return non-nil when Prolog tools are opted in and supported by the kernel."
+  "Return non-nil when Prolog tools are enabled and active for AGENT."
   (and lispm-prolog-enabled
        (lispm-prolog-active-p (lispm-prolog--agent-root agent))))
 
