@@ -67,9 +67,20 @@ overhead until opted in from the Control Panel or Customize."
   :type 'integer
   :group 'lispm)
 
-(defcustom lispm-prolog-max-output-chars 4096
-  "Maximum characters returned to an agent from a single `prolog_query' call."
+(defcustom lispm-prolog-max-tool-solutions 200
+  "Hard ceiling on `max_solutions' accepted by the `prolog_query' agent tool."
   :type 'integer
+  :group 'lispm)
+
+(defcustom lispm-prolog-max-output-chars 4096
+  "Maximum characters returned to an agent from a single Prolog tool call."
+  :type 'integer
+  :group 'lispm)
+
+(defcustom lispm-prolog-check-on-empty nil
+  "When non-nil, run `prolog-check' when a custom `prolog_query' returns 0 hits.
+Disabled by default to avoid a second synchronous RPC on empty queries."
+  :type 'boolean
   :group 'lispm)
 
 (defvar lispm-prolog-extra-files-functions nil
@@ -134,34 +145,27 @@ overhead until opted in from the Control Panel or Customize."
   "Return Org TEXT with local IDs and ID references qualified by PREFIX."
   (if (or (null prefix) (string-empty-p prefix))
       text
-    (let ((out text))
-      ;; Qualify single-value :ID: and :APPROVAL: properties
-      (setq out (replace-regexp-in-string
-                 "^\\([ \t]*:\\(?:ID\\|APPROVAL\\):[ \t]+\\)\\([^ \t\r\n]+\\)"
-                 (lambda (m)
-                   (concat (match-string 1 m)
-                           (lispm-prolog--qualify-id-token (match-string 2 m) prefix)))
-                 out t t))
-      ;; Qualify multi-token :DEPENDS: and :DEPENDS_ON: properties
-      (setq out (replace-regexp-in-string
-                 "^\\([ \t]*:\\(?:DEPENDS_ON\\|DEPENDS\\):[ \t]+\\)\\([^\r\n]+\\)"
-                 (lambda (m)
-                   (let* ((head (match-string 1 m))
-                          (raw (string-trim (match-string 2 m)))
-                          (toks (split-string raw "[, \t]+" t))
-                          (qtoks (mapcar (lambda (tok)
-                                           (lispm-prolog--qualify-id-token tok prefix))
-                                         toks)))
-                     (concat head (mapconcat #'identity qtoks " "))))
-                 out t t))
-      ;; Qualify [[id:TARGET]] and [[id:TARGET][DESC]] links
-      (setq out (replace-regexp-in-string
-                 "\\[\\[id:\\([^]\r\n]+\\)"
-                 (lambda (m)
-                   (concat "[[id:"
-                           (lispm-prolog--qualify-id-token (match-string 1 m) prefix)))
-                 out t t))
-      out)))
+    (replace-regexp-in-string
+     (concat "^\\([ \t]*:\\(?:ID\\|APPROVAL\\):[ \t]+\\)\\([^ \t\r\n]+\\)"
+             "\\|^\\([ \t]*:\\(?:DEPENDS_ON\\|DEPENDS\\):[ \t]+\\)\\([^\r\n]+\\)"
+             "\\|\\[\\[id:\\([^]\r\n]+\\)")
+     (lambda (m)
+       (cond
+        ((match-string 1 m)
+         (concat (match-string 1 m)
+                 (lispm-prolog--qualify-id-token (match-string 2 m) prefix)))
+        ((match-string 3 m)
+         (let* ((head (match-string 3 m))
+                (raw (string-trim (match-string 4 m)))
+                (toks (split-string raw "[, \t]+" t)))
+           (concat head
+                   (mapconcat (lambda (tok)
+                                (lispm-prolog--qualify-id-token tok prefix))
+                              toks " "))))
+        (t
+         (concat "[[id:"
+                 (lispm-prolog--qualify-id-token (match-string 5 m) prefix)))))
+     text t t)))
 
 (defun lispm-prolog--read-file-text (file)
   "Return UTF-8 text of FILE without modifying buffers."
@@ -318,13 +322,15 @@ MAX-STEPS, MAX-SOLUTIONS, PRELUDE, TRACE, and TIMEOUT.  Returns plist
        :max-solutions (or max-solutions lispm-prolog-default-max-solutions)
        :trace trace
        :timeout (or timeout lispm-prolog-timeout)
-       :on-solution (lambda (sol) (push sol solutions))
-       :on-result (lambda (kind val) (setq status kind summary val done t)))
+       :on-result (lambda (kind val)
+                    (setq status kind summary val done t)))
       (unless (lispm-prolog--wait rt (lambda () done) timeout)
         (setq status 'timeout summary "Timed out waiting for prolog-query"))
+      (when (and (eq status 'success) (listp summary))
+        (setq solutions (plist-get summary :solutions)))
       (list :status status
             :summary summary
-            :solutions (nreverse solutions)
+            :solutions solutions
             :files-count (length files)))))
 
 (cl-defun lispm-prolog-run-explain (agent &key preset query rules scope
@@ -396,67 +402,106 @@ MAX-STEPS, PRELUDE, and TIMEOUT.  Returns `(STATUS . VALUE)'."
   "Format `lispm-prolog-run-query' RESULT plist into concise text for an agent."
   (let ((status (plist-get result :status))
         (summary (plist-get result :summary))
-        (solutions (plist-get result :solutions)))
+        (solutions (plist-get result :solutions))
+        (limit (and (integerp lispm-prolog-max-output-chars)
+                    (> lispm-prolog-max-output-chars 0)
+                    lispm-prolog-max-output-chars)))
     (if (not (eq status 'success))
         (format "Prolog query failed (%s): %s" status summary)
-      (let* ((header (format "Status: %s | Solutions: %d | Steps: %d%s"
-                             (plist-get summary :status)
-                             (length solutions)
-                             (or (plist-get summary :steps) 0)
-                             (if (plist-get summary :truncated) " (truncated)" "")))
-             (body (if (null solutions)
-                       (concat header "\nNo matching solutions.")
-                     (concat header "\n"
-                             (mapconcat (lambda (sol)
-                                          (concat "- " (lispm-prolog--format-bindings
-                                                        (plist-get sol :bindings))))
-                                        solutions "\n")))))
-        (if (and (integerp lispm-prolog-max-output-chars)
-                 (> (length body) lispm-prolog-max-output-chars))
-            (concat (substring body 0 lispm-prolog-max-output-chars)
-                    "\n... (output truncated; narrow query or raise max_solutions)")
-          body)))))
+      (with-temp-buffer
+        (insert (format "Status: %s | Solutions: %d | Steps: %d%s"
+                        (plist-get summary :status)
+                        (length solutions)
+                        (or (plist-get summary :steps) 0)
+                        (if (plist-get summary :truncated) " (truncated)" "")))
+        (let ((truncated nil))
+          (if (null solutions)
+              (insert "\nNo matching solutions.")
+            (let ((rest solutions))
+              (while (and rest (not truncated))
+                (let ((line (concat "\n- " (lispm-prolog--format-bindings
+                                            (plist-get (car rest) :bindings)))))
+                  (if (and limit (> (+ (buffer-size) (length line)) limit))
+                      (let ((rem (max 0 (- limit (buffer-size)))))
+                        (when (> rem 0)
+                          (insert (substring line 0 rem)))
+                        (setq truncated t))
+                    (insert line)))
+                (setq rest (cdr rest)))))
+          (when (and (not truncated) limit (> (buffer-size) limit))
+            (delete-region (+ (point-min) limit) (point-max))
+            (setq truncated t))
+          (when truncated
+            (insert "\n... (output truncated; narrow query or raise max_solutions)")))
+        (buffer-string)))))
 
-(defun lispm-prolog--format-derivation (node indent)
-  "Format derivation tree NODE recursively at INDENT spaces."
+(defun lispm-prolog--insert-derivation (node indent limit)
+  "Insert derivation tree NODE at INDENT spaces into current buffer up to LIMIT.
+Return non-nil when output was truncated by LIMIT."
   (let* ((pad (make-string indent ?\s))
          (goal (or (plist-get node :goal) "?"))
          (clause (plist-get node :clause))
          (kids (plist-get node :children))
-         (line (format "%s- %s%s%s"
-                       pad goal
+         (prefix (if (> (buffer-size) 0) "\n" ""))
+         (line (format "%s%s- %s%s%s"
+                       prefix pad goal
                        (if clause (format "  <= %s" clause) "")
                        (if (plist-get node :truncated) " [truncated]" ""))))
-    (if (null kids)
-        line
-      (concat line "\n"
-              (mapconcat (lambda (k) (lispm-prolog--format-derivation k (+ indent 2)))
-                         kids "\n")))))
+    (if (and limit (> (+ (buffer-size) (length line)) limit))
+        (let ((rem (max 0 (- limit (buffer-size)))))
+          (when (> rem 0)
+            (insert (substring line 0 rem)))
+          t)
+      (insert line)
+      (let ((truncated nil))
+        (while (and kids (not truncated))
+          (setq truncated (lispm-prolog--insert-derivation (car kids) (+ indent 2) limit))
+          (setq kids (cdr kids)))
+        truncated))))
 
 (defun lispm-prolog-format-explain-result (res)
   "Format `lispm-prolog-run-explain' `(STATUS . VALUE)' RES into concise text."
   (let ((status (car res))
-        (val (cdr res)))
+        (val (cdr res))
+        (limit (and (integerp lispm-prolog-max-output-chars)
+                    (> lispm-prolog-max-output-chars 0)
+                    lispm-prolog-max-output-chars)))
     (if (not (eq status 'success))
         (format "Prolog explain failed (%s): %s" status val)
-      (pcase (plist-get val :status)
-        (:proved
-         (concat (format "Proved (%d steps): %s\n"
-                         (or (plist-get val :steps) 0)
-                         (lispm-prolog--format-bindings (plist-get val :bindings)))
-                 (lispm-prolog--format-derivation (plist-get val :derivation) 0)))
-        (other
-         (let ((failed (plist-get val :failed-goals)))
-           (concat (format "Status: %s (%d steps)\n" other (or (plist-get val :steps) 0))
-                   (if (null failed)
-                       "No failure frontier recorded."
-                     (concat "Failure frontier:\n"
-                             (mapconcat (lambda (fg)
-                                          (format "- [depth %d] %s (%s)"
-                                                  (or (plist-get fg :depth) 0)
-                                                  (plist-get fg :goal)
-                                                  (plist-get fg :reason)))
-                                        failed "\n"))))))))))
+      (with-temp-buffer
+        (let ((truncated nil))
+          (pcase (plist-get val :status)
+            (:proved
+             (insert (format "Proved (%d steps): %s"
+                             (or (plist-get val :steps) 0)
+                             (lispm-prolog--format-bindings (plist-get val :bindings))))
+             (setq truncated
+                   (lispm-prolog--insert-derivation (plist-get val :derivation) 0 limit)))
+            (other
+             (let ((failed (plist-get val :failed-goals)))
+               (insert (format "Status: %s (%d steps)\n" other (or (plist-get val :steps) 0)))
+               (if (null failed)
+                   (insert "No failure frontier recorded.")
+                 (insert "Failure frontier:")
+                 (while (and failed (not truncated))
+                   (let* ((fg (car failed))
+                          (line (format "\n- [depth %d] %s (%s)"
+                                        (or (plist-get fg :depth) 0)
+                                        (plist-get fg :goal)
+                                        (plist-get fg :reason))))
+                     (if (and limit (> (+ (buffer-size) (length line)) limit))
+                         (let ((rem (max 0 (- limit (buffer-size)))))
+                           (when (> rem 0)
+                             (insert (substring line 0 rem)))
+                           (setq truncated t))
+                       (insert line)))
+                   (setq failed (cdr failed)))))))
+          (when (and (not truncated) limit (> (buffer-size) limit))
+            (delete-region (+ (point-min) limit) (point-max))
+            (setq truncated t))
+          (when truncated
+            (insert "\n... (output truncated)")))
+        (buffer-string)))))
 
 ;;;; Agent deferred read-only tools
 
@@ -489,6 +534,9 @@ or multi-agent workspace conflicts."
   :keywords '("prolog" "org query" "relational query" "dependencies"
               "dependency cycle" "stale memory" "workspace conflict")
   (let* ((cf (when changed_files (append changed_files nil)))
+         (clamped-max
+          (when (integerp max_solutions)
+            (max 1 (min max_solutions (max 1 lispm-prolog-max-tool-solutions)))))
          (res (lispm-prolog-run-query
                lispm-current-agent
                :preset preset
@@ -496,12 +544,14 @@ or multi-agent workspace conflicts."
                :rules rules
                :scope (if (equal scope "all") 'all 'project)
                :changed-files cf
-               :max-solutions max_solutions)))
+               :max-solutions clamped-max)))
     (unless (eq (plist-get res :status) 'success)
       (error "Prolog query failed (%s): %s"
              (plist-get res :status) (plist-get res :summary)))
     (let* ((txt (lispm-prolog-format-query-result res))
-           (hint (when (and (stringp query) (null (plist-get res :solutions)))
+           (hint (when (and lispm-prolog-check-on-empty
+                            (stringp query)
+                            (null (plist-get res :solutions)))
                    (lispm-prolog--check-hint lispm-current-agent query rules))))
       (if hint (concat txt hint) txt))))
 
