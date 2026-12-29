@@ -232,7 +232,7 @@ Return plist `(:workspace ID :root DIR :files SPECS)'."
           (let* ((inbox-dir (lispm-inbox-directory root))
                  (legacy-path (expand-file-name (lispm-inbox-file root)))
                  (rel (file-relative-name legacy-path base-dir)))
-            (or (add-inbox-dir inbox-dir rel (abbreviate-file-name root) root)
+            (or (add-inbox-dir inbox-dir rel (abbreviate-file-name root) (unless all-p root))
                 (add-file legacy-path)))))
       (when all-p
         (dolist (inbox-dir (file-expand-wildcards
