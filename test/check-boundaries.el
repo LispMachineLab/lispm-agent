@@ -13,9 +13,11 @@
 ;;   3. Every `(require ...)' and `(declare-function ...)' targeting an in-repo
 ;;      module points strictly downward in both layer number and `Makefile' order.
 ;;   4. Lower layers (Layers 0-2) contain no direct `lispm-chat--' or
-;;      `lispm-agents-roster-' references.
-;;   5. Zero duplicate `--' definitions across modules and zero cross-module
-;;      `--' internal symbol references.
+;;      `lispm-agents-roster-' references, and Layers 0-1 contain no
+;;      top-level GUI package `require's.
+;;   5. Zero duplicate `--' definitions across modules, zero cross-module
+;;      `--' internal symbol references, and zero external `lispm-ui--*'
+;;      or `lispm-auth--*' private symbol references.
 ;;   6. Every `.el' file under `lisp/' and `test/' stays within
 ;;      `lispm-boundaries-max-lines' (1,000 lines).
 
@@ -60,6 +62,22 @@
 
 (defconst lispm-boundaries-max-lines 1000
   "Maximum allowed line count for any `.el' file under `lisp/' or `test/'.")
+
+(defconst lispm-boundaries-external-private-regexp
+  "\\`lispm-\\(ui\\|auth\\)\\(-[a-z0-9-]+\\)?--"
+  "Regexp matching private (`--') symbols owned by `lispm-ui' or `lispm-auth'.")
+
+(defconst lispm-boundaries-layer1-allowed-ui-requires
+  '("lispm-ui-base" "lispm-ui-i18n")
+  "Non-GUI foundation `lispm-ui-*' modules permitted at load time in Layers 0-1.")
+
+(defun lispm-boundaries--layer1-forbidden-gui-require-p (req)
+  "Return non-nil when REQ is a GUI module forbidden at load time in Layers 0-1."
+  (or (equal req "lispm-ui")
+      (equal req "lispm-finder")
+      (string-prefix-p "lispm-finder-" req)
+      (and (string-prefix-p "lispm-ui-" req)
+           (not (member req lispm-boundaries-layer1-allowed-ui-requires)))))
 
 (defconst lispm-boundaries--root
   (file-name-directory (directory-file-name (file-name-directory (or load-file-name buffer-file-name))))
@@ -165,9 +183,12 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
     (cons defs (nreverse dup-errors))))
 
 (defun lispm-boundaries--scan-private-refs (file mod defs)
-  "Return alist of `(SYM . OWNERS)' referenced in FILE (MOD) beyond DEFS."
+  "Return `(INTERNAL-LEAKS . EXTERNAL-LEAKS)' referenced in FILE (MOD).
+INTERNAL-LEAKS is a sorted alist of `(SYM . OWNERS)' beyond DEFS;
+EXTERNAL-LEAKS is a sorted list of external `lispm-ui--*' / `lispm-auth--*'
+symbols referenced in FILE."
   (let ((table (make-syntax-table emacs-lisp-mode-syntax-table))
-        leaks)
+        leaks ext-leaks)
     (modify-syntax-entry ?\; "<" table)
     (modify-syntax-entry ?\n ">" table)
     (with-temp-buffer
@@ -179,10 +200,14 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
                 ((walk (form)
                    (cond
                     ((symbolp form)
-                     (when (string-match-p "--" (symbol-name form))
-                       (when-let* ((owners (gethash form defs)))
-                         (unless (or (member mod owners) (assq form leaks))
-                           (push (cons form owners) leaks)))))
+                     (let ((name (symbol-name form)))
+                       (when (string-match-p "--" name)
+                         (when-let* ((owners (gethash form defs)))
+                           (unless (or (member mod owners) (assq form leaks))
+                             (push (cons form owners) leaks)))
+                         (when (and (string-match-p lispm-boundaries-external-private-regexp name)
+                                    (not (memq form ext-leaks)))
+                           (push form ext-leaks)))))
                     ((consp form)
                      (let ((tail form))
                        (while (consp tail)
@@ -195,11 +220,12 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
               (while (progn (skip-chars-forward " \t\n\r") (not (eobp)))
                 (walk (read (current-buffer)))))
           (end-of-file nil))))
-    (sort leaks (lambda (a b) (string< (symbol-name (car a)) (symbol-name (car b)))))))
+    (cons (sort leaks (lambda (a b) (string< (symbol-name (car a)) (symbol-name (car b)))))
+          (sort ext-leaks (lambda (a b) (string< (symbol-name a) (symbol-name b)))))))
 
 (defun lispm-boundaries--scan-file (file)
-  "Scan FILE and return a plist of :requires, :declares, and :upward refs."
-  (let (requires declares upward-refs)
+  "Scan FILE and return a plist of :requires, :top-requires, :declares, and :upward."
+  (let (requires top-requires declares upward-refs)
     (with-temp-buffer
       (insert-file-contents file)
       (let ((table (make-syntax-table emacs-lisp-mode-syntax-table)))
@@ -209,16 +235,67 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
           (goto-char (point-min))
           (condition-case nil
               (cl-labels
-                  ((walk (form)
-                     (when (consp form)
-                       (let ((head (car form)))
-                         (cond
-                          ((and (eq head 'require)
+                  ((require-name (form)
+                     (when (and (consp form)
+                                (eq (car form) 'require)
                                 (consp (cdr form))
                                 (consp (cadr form))
                                 (eq (car (cadr form)) 'quote)
                                 (symbolp (cadr (cadr form))))
-                           (push (symbol-name (cadr (cadr form))) requires))
+                       (symbol-name (cadr (cadr form)))))
+                   (walk-load-time (form)
+                     (when (consp form)
+                       (let ((head (car form)))
+                         (cond
+                          ((when-let* ((req (require-name form)))
+                             (push req top-requires)
+                             t))
+                          ((memq head '(quote function \` declare-function
+                                        defgroup defface cl-defstruct define-error
+                                        defun cl-defun defmacro cl-defmacro
+                                        defsubst cl-defsubst lambda closure
+                                        eval-when-compile with-eval-after-load
+                                        define-derived-mode define-minor-mode
+                                        define-globalized-minor-mode
+                                        define-generic-mode ert-deftest
+                                        cl-defmethod cl-defgeneric))
+                           nil)
+                          ((memq head '(defvar defvar-local defconst defcustom))
+                           (when (>= (length form) 3)
+                             (walk-load-time (nth 2 form))))
+                          ((memq head '(setq setq-default))
+                           (let ((rest (cdr form)))
+                             (while (consp (cdr rest))
+                               (walk-load-time (cadr rest))
+                               (setq rest (cddr rest)))))
+                          ((memq head '(let let* when-let when-let* if-let if-let*))
+                           (when (listp (cadr form))
+                             (dolist (binding (cadr form))
+                               (when (consp binding)
+                                 (dolist (expr (cdr binding)) (walk-load-time expr)))))
+                           (dolist (sub (cddr form)) (walk-load-time sub)))
+                          ((eq head 'condition-case)
+                           (when (>= (length form) 3)
+                             (walk-load-time (nth 2 form)))
+                           (dolist (handler (nthcdr 3 form))
+                             (when (consp handler)
+                               (dolist (sub (cdr handler)) (walk-load-time sub)))))
+                          ((eq head 'cond)
+                           (dolist (clause (cdr form))
+                             (when (consp clause)
+                               (dolist (sub clause) (walk-load-time sub)))))
+                          (t
+                           (let ((tail (cdr form)))
+                             (while (consp tail)
+                               (walk-load-time (car tail))
+                               (setq tail (cdr tail)))))))))
+                   (walk (form)
+                     (when (consp form)
+                       (let ((head (car form)))
+                         (cond
+                          ((when-let* ((req (require-name form)))
+                             (push req requires)
+                             t))
                           ((and (eq head 'declare-function)
                                 (>= (length form) 3)
                                 (stringp (nth 2 form)))
@@ -228,7 +305,9 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
                              (walk (car tail))
                              (setq tail (cdr tail))))))))
                 (while (progn (skip-chars-forward " \t\n\r") (not (eobp)))
-                  (walk (read (current-buffer)))))
+                  (let ((form (read (current-buffer))))
+                    (walk-load-time form)
+                    (walk form))))
             (end-of-file nil))))
       ;; Scan code lines for disallowed lower-layer UI references outside comments.
       (goto-char (point-min))
@@ -239,15 +318,11 @@ Return `(DEFS . DUPLICATE-ERRORS)'."
             (while (string-match
                     "\\_<\\(lispm-chat--[a-z0-9-]+\\|lispm-agents-roster-[a-z0-9-]+\\)\\_>"
                     line pos)
-              (let ((sym (match-string 1 line)))
-                (unless (and (or (string-suffix-p "/lispm-agents-core.el" file)
-                                 (string-suffix-p "/lispm-agents-terminals.el" file))
-                             (member sym '("lispm-agents-roster-notify"
-                                           "lispm-agents-roster-change-functions")))
-                  (push sym upward-refs)))
+              (push (match-string 1 line) upward-refs)
               (setq pos (match-end 0)))))
         (forward-line 1)))
     (list :requires (delete-dups (nreverse requires))
+          :top-requires (delete-dups (nreverse top-requires))
           :declares (delete-dups (nreverse declares))
           :upward (delete-dups (nreverse upward-refs)))))
 
@@ -383,14 +458,24 @@ Return plist (:ok BOOL :modules INT :errors LIST :cycles LIST)."
                     (push (format "Backward declare-function in ELS order: %s (%d) -> `%s' (%s %d)"
                                   mod src-pos sym dst dst-pos)
                           errors))))))
+          (when (and src-layer (<= src-layer 1))
+            (dolist (req (plist-get scan :top-requires))
+              (when (lispm-boundaries--layer1-forbidden-gui-require-p req)
+                (push (format "Layer %d GUI coupling: %s has load-time `(require '%s)'"
+                              src-layer mod req)
+                      errors))))
           (when (and src-layer (<= src-layer 2))
             (dolist (sym (plist-get scan :upward))
               (push (format "Upward UI reference in Layer %d (%s): %s" src-layer mod sym) errors)))
-          (pcase-dolist (`(,sym . ,owners)
-                         (lispm-boundaries--scan-private-refs file mod private-defs))
-            (push (format "Cross-module private reference: %s references `%s' (owned by %s)"
-                          mod sym (string-join (sort (copy-sequence owners) #'string<) ", "))
-                  errors)))))
+          (pcase-let* ((`(,internal-leaks . ,external-leaks)
+                        (lispm-boundaries--scan-private-refs file mod private-defs)))
+            (pcase-dolist (`(,sym . ,owners) internal-leaks)
+              (push (format "Cross-module private reference: %s references `%s' (owned by %s)"
+                            mod sym (string-join (sort (copy-sequence owners) #'string<) ", "))
+                    errors))
+            (dolist (sym external-leaks)
+              (push (format "External private reference: %s references `%s'" mod sym)
+                    errors))))))
     (setq errors (nconc (nreverse (lispm-boundaries--check-line-counts root)) errors))
     (let ((cycles (lispm-boundaries--find-cycles disk-mods edges)))
       (dolist (cycle cycles)

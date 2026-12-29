@@ -29,19 +29,29 @@
 (require 'subr-x)
 (require 'lispm-i18n)
 (require 'lispm-core)
-(require 'lispm-ui-ask)
-(require 'lispm-ui-form)
-(require 'lispm-finder nil t)
 (require 'lispm-agents-core)
 (require 'lispm-agents-sessions)
 
+(eval-when-compile
+  (require 'lispm-ui-base))
+
 (declare-function project-root "project" (project))
 (declare-function project-known-project-roots "project" ())
+(declare-function lispm-ui-gui-action-p "lispm-ui-base" ())
+(declare-function lispm-ui-tr "lispm-ui-i18n" (string &rest args))
+(declare-function lispm-ui-choose-file "lispm-ui-ask" (&rest props))
+(declare-function lispm-ui-form "lispm-ui-form" (title fields &rest props))
+(declare-function lispm-ui-form-value "lispm-ui-form" (key &optional buffer))
+(declare-function lispm-ui-form-set "lispm-ui-form" (&rest pairs))
+(declare-function lispm-ui-form-cancel "lispm-ui-form" ())
+(declare-function lispm-ui-form-first-field "lispm-ui-form" ())
 (declare-function lispm-ui-form-focus-submit "lispm-ui-form" ())
 (declare-function nerd-icons-mdicon "nerd-icons" (icon-name &rest args))
 (declare-function nerd-icons-codicon "nerd-icons" (icon-name &rest args))
 (defvar project-current-directory-override)
 (defvar lispm-agents-work-directory)
+(defvar lispm-ui-form-modal-show-function)
+(defvar lispm-ui-form-choice-buttons-supported)
 (defvar lispm-finder--directory)
 (defvar lispm-finder--had-focus)
 
@@ -137,7 +147,7 @@ same NAME is returned instead of restarted."
       ;; loses nothing a resume cannot restore: kill it without asking.
       (when-let* ((process (get-buffer-process buffer)))
         (set-process-query-on-exit-flag process nil))
-      (lispm-agents-roster-notify buffer '(agents))
+      (lispm-emit-change buffer '(agents))
       buffer)))
 
 (defun lispm-agents-buffer-label (buffer)
@@ -192,7 +202,7 @@ directory take the sessions in the order they began."
                   lispm-agents-buffer-session session)
             (lispm-agents-session-opened agent lispm-agents-buffer-session-id
                                          lispm-agents-buffer-launched)
-            (lispm-agents-roster-notify buffer '(agents key parent root))
+            (lispm-emit-change buffer '(agents key parent root))
             (push (plist-get session :id) claimed)))))))
 
 (defun lispm-agents-opened-buffer (agent buffer time &optional id)
@@ -253,7 +263,7 @@ once its first prompt is recorded, and a renamed session follows its new name."
                                                  lispm-agents-buffer-session-id) known))))
           (unless (equal session lispm-agents-buffer-session)
             (setq lispm-agents-buffer-session session)
-            (lispm-agents-roster-notify buffer '(name parent root)))
+            (lispm-emit-change buffer '(name parent root)))
           (when-let* ((title (plist-get session :title)))
             (setq lispm-agents-buffer-title title)))))))
 
@@ -412,7 +422,7 @@ chosen directory.")
          (expanded (directory-file-name (expand-file-name directory)))
          (name (file-name-nondirectory trimmed)))
     (cond ((string= expanded home)
-           (format "%s (%s)" (lispm-ui-tr "Home") directory))
+           (format "%s (%s)" (if (fboundp 'lispm-ui-tr) (lispm-ui-tr "Home") "Home") directory))
           ((and (not (string-empty-p name)) (not (equal name trimmed)))
            (format "%s (%s)" name trimmed))
           (t directory))))
@@ -434,6 +444,7 @@ chosen directory.")
 
 (defun lispm-agents--choose-directory (start)
   "Prompt for a directory starting at START, preserving the selected modal frame."
+  (require 'lispm-ui-ask)
   (let ((modal-frame (selected-frame)))
     (condition-case nil
         (unwind-protect
@@ -449,9 +460,6 @@ chosen directory.")
 
 (defun lispm-agents--setup-modal-form ()
   "Configure the current `lispm-ui-form' buffer as a modal dialog."
-  (when (boundp 'lispm-ui-form--props)
-    (set 'lispm-ui-form--props
-         (plist-put (symbol-value 'lispm-ui-form--props) :modal t)))
   (use-local-map (copy-keymap (current-local-map)))
   (local-set-key [remap keyboard-quit] #'lispm-ui-form-cancel)
   (local-set-key (kbd "ESC") #'lispm-ui-form-cancel)
@@ -510,6 +518,9 @@ chosen directory.")
 (defun lispm-agents--read-directory-form (title initial)
   "Ask for a session directory in a modal form titled TITLE.
 INITIAL is pre-selected in the project choice menu."
+  (require 'lispm-ui-base)
+  (require 'lispm-ui-ask)
+  (require 'lispm-ui-form)
   (let* ((base-dir (file-name-as-directory (expand-file-name default-directory)))
          (resolve (lispm-agents--directory-resolver base-dir))
          (validate (lispm-agents--directory-validator resolve))
@@ -537,6 +548,7 @@ INITIAL is pre-selected in the project choice menu."
     (setq buffer
           (lispm-ui-form
            title fields
+           :modal t
            :on-submit (lambda (values)
                         (funcall exit-with t (or (alist-get :project values) selected)))
            :on-cancel (apply-partially exit-with nil)
@@ -550,12 +562,10 @@ INITIAL is pre-selected in the project choice menu."
             (cond ((fboundp 'lispm-ui-form-focus-submit)
                    (lispm-ui-form-focus-submit))
                   ((fboundp 'lispm-ui-form-first-field)
-                   (lispm-ui-form-first-field))
-                  (t (lispm-ui-form--first-field)))
+                   (lispm-ui-form-first-field)))
             (when-let* ((win (get-buffer-window buffer t)))
               (set-window-point win (point))))
-          (let ((lispm-ui-in-gui-action nil)
-                (lispm-ui--command-from-mouse nil))
+          (lispm-ui-without-gui-action
             (recursive-edit)))
       (setq closing t)
       (when (functionp cleanup) (ignore-errors (funcall cleanup)))
@@ -581,13 +591,18 @@ the minibuffer."
            (title (if-let* ((name (and agent (plist-get (lispm-agents-props agent) :name))))
                       (lispm-tr "New %s session" name)
                     (lispm-tr "New session"))))
-      (if (lispm-ui-gui-action-p)
+      (if (and (require 'lispm-ui-base nil t)
+               (fboundp 'lispm-ui-gui-action-p)
+               (lispm-ui-gui-action-p))
           (lispm-agents--read-directory-form title initial)
-        (let ((lispm-ui-in-gui-action nil)
-              (lispm-ui--command-from-mouse nil))
-          (file-name-as-directory
-           (expand-file-name
-            (read-directory-name (lispm-tr "New session in: ") initial initial t))))))))
+        (let ((read-dir (lambda ()
+                          (file-name-as-directory
+                           (expand-file-name
+                            (read-directory-name (lispm-tr "New session in: ")
+                                                 initial initial t))))))
+          (if (require 'lispm-ui-base nil t)
+              (lispm-ui-without-gui-action (funcall read-dir))
+            (funcall read-dir)))))))
 
 (defun lispm-agents-fresh-name (agent directory)
   "Return an unused terminal name for a new AGENT session in DIRECTORY."

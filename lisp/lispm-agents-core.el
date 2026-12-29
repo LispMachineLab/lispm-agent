@@ -31,11 +31,13 @@
 (require 'lispm-agents-context)
 (require 'lispm-i18n)
 (require 'lispm-core)
-(require 'lispm-ui-ask)
 
 (declare-function eat-make "eat" (name program &optional startfile &rest switches))
 (declare-function eat-term-send-string-as-yank "eat" (terminal args))
 (declare-function eat-term-send-string "eat" (terminal string))
+(declare-function lispm-ui-confirm "lispm-ui-ask" (question &optional detail action))
+(unless (fboundp 'lispm-ui-confirm)
+  (autoload 'lispm-ui-confirm "lispm-ui-ask"))
 (defvar eat-terminal)
 (defvar lispm-session-agent)
 
@@ -353,27 +355,6 @@ agent does.  A list of the agents shows them anew once Emacs is idle.")
   "Hook run once a session was shown, renamed, archived or deleted.
 A list of the sessions reads them anew and shows them at once, see
 `lispm-agents-reread-sessions-hook'.")
-
-(defvar lispm-agents-roster-change-functions nil
-  "Abnormal hook run with (KEYS FIELDS EVENT) after roster changes.
-KEYS are stable (KIND SESSION-ID) keys, including departed agents;
-FIELDS name changed record fields or lazy work, such as `calls' and
-`turn'.  EVENT is nil or a plist with :events,
-the ordered events collected together, each with a unique :sequence.
-Message events carry :id, :from, :to and :request-id when known.
-Changes in one command, timer or process output are collected by a
-single zero-delay timer, never an idle or repeating timer.  Observers
-read `lispm-agents-roster' again, or its lazy details for an inspector.")
-
-(defun lispm-agents-roster-notify (subject fields &optional event)
-  "Report changes to SUBJECT's FIELDS, with optional one-shot EVENT.
-SUBJECT is an agent, buffer, stable (KIND SESSION-ID) key, or nil when
-the affected agents must be found by comparing snapshots.  FIELDS is
-a list of symbols naming record fields; nil asks only for comparison.
-EVENT is a plist, as `lispm-agents-roster-change-functions' describes.
-Delegates to `lispm-emit-change' for registered observers."
-  (when lispm-agents-roster-change-functions
-    (lispm-emit-change subject fields event)))
 
 (defun lispm-agents--changed ()
   "Forget what was worked out from the agents, and tell who shows them."
