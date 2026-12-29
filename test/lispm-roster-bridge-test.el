@@ -18,9 +18,9 @@ Only the delivery text reaches the terminal; mailbox snapshots own their data."
            (lispm-agents-bridge-settle-time 3600)
            (changes nil))
       (push terminal lispm-test--busy)
-      (cl-letf (((symbol-function 'lispm-agents-roster-notify)
-                 (lambda (subject fields &optional event)
-                   (push (list subject fields event) changes))))
+      (let ((lispm-change-functions
+             (list (lambda (subject fields &optional event)
+                     (push (list subject fields event) changes)))))
         (should-not (lispm-agents-bridge-deliver
                      terminal "[Request R7 from boss]\nOne."
                      '(:id "m1" :from "boss" :to "codex" :reply-to "R7" :queued 12.5 :text "One.")))

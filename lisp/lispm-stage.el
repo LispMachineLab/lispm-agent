@@ -409,7 +409,7 @@ When MOVE-FOCUS-P is non-nil, return focus to the conversation window."
   "Check whether the active zoom has exceeded `lispm-stage-zoom-timeout'."
   (let ((ctrl (lispm-stage--controller)))
     (lispm-stage--sync-config ctrl)
-    (lispm-ui-stage--check-timeout ctrl)))
+    (lispm-ui-stage-check-timeout ctrl)))
 
 ;;;; Stage window presentation entry point
 

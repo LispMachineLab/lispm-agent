@@ -211,7 +211,7 @@ it was given, or has had `lispm-agents-bridge-settle-time' to be."
       ;; message even without a background session reader.
       (when (and (null given) (buffer-local-value 'lispm-agents-bridge--handling terminal))
         (with-current-buffer terminal (setq lispm-agents-bridge--handling nil))
-        (lispm-agents-roster-notify terminal '(mailbox)))
+        (lispm-emit-change terminal '(mailbox)))
       (or (null given) (> (- (float-time) given) lispm-agents-bridge-settle-time)))))
 
 (defun lispm-agents-bridge-mailbox-summary (terminal)
@@ -242,7 +242,7 @@ terminal is ready.  A :deliver program owns its mailbox, which is unknown."
 
 (defun lispm-agents-bridge--message-change (terminal entry type)
   "Report the message ENTRY of TERMINAL as TYPE to roster observers."
-  (lispm-agents-roster-notify
+  (lispm-emit-change
    terminal '(mailbox)
    (list :type type :id (plist-get entry :id)
          :from (plist-get entry :from) :to (plist-get entry :to)
@@ -285,7 +285,7 @@ observed work since delivery.  A metadata write alone proves neither."
                    (null (buffer-local-value 'lispm-agents-bridge--given terminal))))
               ((plist-get work :turn-ended)))
     (with-current-buffer terminal (setq lispm-agents-bridge--handling nil))
-    (lispm-agents-roster-notify terminal '(mailbox))))
+    (lispm-emit-change terminal '(mailbox))))
 
 (defun lispm-agents-bridge-observe (terminal)
   "Observe TERMINAL's mailbox after actual output, without a polling timer.

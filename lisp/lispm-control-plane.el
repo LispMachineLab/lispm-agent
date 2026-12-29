@@ -163,14 +163,24 @@ Optional RUNTIME overrides the lookup from `lispm-control-plane-runtime'."
   "Return registered `lispm-agent' whose id equals ID, or nil."
   (cl-find-if (lambda (ag) (equal (lispm-agent-id ag) id)) (lispm-agents)))
 
+(defun lispm-control-plane--agent-live-p (agent)
+  "Return non-nil when AGENT is registered or still owns a live buffer."
+  (and (lispm-agent-p agent)
+       (or (memq agent (lispm-agents))
+           (buffer-live-p (lispm-agent-buffer agent)))
+       t))
+
 (defun lispm-control-plane-session (agent-or-id &optional create runtime)
   "Return the `lispm-control-session' for AGENT-OR-ID.
-When CREATE is non-nil, initialize a missing session bound to RUNTIME."
+When CREATE is non-nil, initialize a missing session bound to RUNTIME.
+Rebinds an existing session to the current live agent for its ID."
   (let* ((id (lispm-control-plane-session-id agent-or-id))
          (sess (gethash id lispm-control-plane--sessions))
-         (resolved-agent (or (and (lispm-agent-p agent-or-id) agent-or-id)
-                             (and sess (lispm-control-session-agent sess))
-                             (lispm-control-plane--find-live-agent id))))
+         (live-agent (lispm-control-plane--find-live-agent id))
+         (current-agent (and sess (lispm-control-session-agent sess)))
+         (resolved-agent (or live-agent
+                             (and (lispm-agent-p agent-or-id) agent-or-id)
+                             current-agent)))
     (when (and (null sess) create)
       (setq sess (lispm-control-session--create
                   :id id
@@ -178,8 +188,16 @@ When CREATE is non-nil, initialize a missing session bound to RUNTIME."
                   :runtime runtime))
       (puthash id sess lispm-control-plane--sessions))
     (when sess
-      (when (and resolved-agent (null (lispm-control-session-agent sess)))
-        (setf (lispm-control-session-agent sess) resolved-agent))
+      (cond
+       (live-agent
+        (unless (eq current-agent live-agent)
+          (setf (lispm-control-session-agent sess) live-agent)))
+       ((and (lispm-agent-p agent-or-id)
+             (or (null current-agent)
+                 (and create
+                      (lispm-control-plane--agent-live-p agent-or-id)
+                      (not (lispm-control-plane--agent-live-p current-agent)))))
+        (setf (lispm-control-session-agent sess) agent-or-id)))
       (when runtime
         (setf (lispm-control-session-runtime sess) runtime)))
     sess))

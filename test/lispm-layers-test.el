@@ -172,5 +172,64 @@
                               errors))))
       (delete-directory root t))))
 
+(ert-deftest lispm-layers-test-external-private-and-layer1-gui-checks ()
+  "Boundary verifier flags external `lispm-ui--*'/`lispm-auth--*' leaks and Layer 1 GUI requires."
+  (let* ((root (make-temp-file "lispm-ext-bounds-" t))
+         (lisp-dir (expand-file-name "lisp" root))
+         (lispm-boundaries-layers '((1 . ("lispm-mod-l1")))))
+    (unwind-protect
+        (progn
+          (make-directory lisp-dir t)
+          (with-temp-file (expand-file-name "Makefile" root)
+            (insert "ELS = lisp/lispm-mod-l1.el\n"))
+          (with-temp-file (expand-file-name "lispm-mod-l1.el" lisp-dir)
+            (insert "(eval-when-compile (require 'lispm-ui-base))\n"
+                    "(when t (require 'lispm-ui-file-dialog))\n"
+                    "(eval-and-compile (require 'lispm-ui-form-widgets))\n"
+                    "(let ((x 1)) (ignore x) (require 'lispm-finder))\n"
+                    "(defvar lispm-mod-l1-init (require 'lispm-ui-form nil t))\n"
+                    "(ignore-errors (require 'lispm-finder-panel))\n"
+                    "(defvar lispm-ui--shadowed nil)\n"
+                    "(defun lispm-mod-l1-lazy () (require 'lispm-ui-ask) nil)\n"
+                    "(defun lispm-mod-l1-bad ()\n"
+                    "  (lispm-ui-form--draw)\n"
+                    "  (lispm-auth--service-program)\n"
+                    "  lispm-ui--shadowed)\n"
+                    "(provide 'lispm-mod-l1)\n"))
+          (let* ((report (lispm-check-boundaries-report root))
+                 (errors (plist-get report :errors)))
+            (should-not (plist-get report :ok))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*lispm-ui-file-dialog" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*lispm-ui-form-widgets" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*'lispm-finder)" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*'lispm-ui-form)" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "Layer 1 GUI coupling:.*'lispm-finder-panel)" e))
+                              errors))
+            (should-not (seq-some (lambda (e)
+                                    (string-match-p "Layer 1 GUI coupling:.*lispm-ui-ask" e))
+                                  errors))
+            (should-not (seq-some (lambda (e)
+                                    (string-match-p "Layer 1 GUI coupling:.*lispm-ui-base" e))
+                                  errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "External private reference:.*lispm-ui-form--draw" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "External private reference:.*lispm-auth--service-program" e))
+                              errors))
+            (should (seq-some (lambda (e)
+                                (string-match-p "External private reference:.*lispm-ui--shadowed" e))
+                              errors))))
+      (delete-directory root t))))
+
 (provide 'lispm-layers-test)
 ;;; lispm-layers-test.el ends here

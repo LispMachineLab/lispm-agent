@@ -731,6 +731,33 @@ had; the change hook hears an installation start and end."
       (should (equal (lispm-sandbox-srt-status)
                      '(failed . "srt could not be installed: npm error network unreachable"))))))
 
+(ert-deftest lispm-test-sandbox-install-sentinel-survives-killed-buffer ()
+  "Killing the sandbox install buffer before npm exits still records failure and runs hooks."
+  (lispm-test-env
+    (let* ((bin (expand-file-name "bin" project))
+           (npm (expand-file-name "npm" bin))
+           (exec-path (cons bin exec-path))
+           (lispm-sandbox-srt-program nil)
+           (lispm-sandbox--installer nil)
+           (lispm-sandbox--install-failure nil)
+           (sent nil)
+           (hook-after-exit nil)
+           (lispm-sandbox-change-hook
+            (list (lambda () (when sent (setq hook-after-exit t))))))
+      (make-directory bin t)
+      (with-temp-file npm
+        (insert "#!/bin/sh\nread -r go\nexit 1\n"))
+      (set-file-modes npm #o755)
+      (lispm-sandbox-install)
+      (let ((proc lispm-sandbox--installer))
+        (should (process-live-p proc))
+        (kill-buffer (process-buffer proc))
+        (setq sent t)
+        (process-send-string proc "go\n")
+        (should (lispm-test--wait (lambda () (and (not (process-live-p proc)) hook-after-exit))))
+        (should (equal (lispm-sandbox-srt-status)
+                       '(failed . "srt could not be installed: exit status 1")))))))
+
 (ert-deftest lispm-test-sandbox-mcp ()
   "An MCP server started over stdio runs in the sandbox, at its own level if
 it has one; a change of the level set then passes it by."
