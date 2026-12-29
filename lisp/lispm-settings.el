@@ -73,7 +73,7 @@
     lispm-compact-threshold lispm-compact-idle lispm-compact-save-memory lispm-git
     lispm-memory-max-entries lispm-memory-max-tokens lispm-memory-model lispm-episodes
     lispm-default-role lispm-role-directories lispm-skill-directories
-    lispm-mcp-servers lispm-mcp-autostart)
+    lispm-mcp-servers lispm-mcp-autostart lispm-prolog-enabled)
   "LispM's settings, as `lispm-settings-set' sets them and
 `lispm-settings-change-hook' watches them.")
 

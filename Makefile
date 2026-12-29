@@ -18,13 +18,13 @@ ELS = $(addprefix lisp/, \
       lispm-tool-buffers.el lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-git.el lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
-      lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
+      lispm-inbox.el lispm-journal.el lispm-merkle-kernel.el lispm-prolog.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-agents-kernel-sessions.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
       lispm-title.el lispm-episodes.el lispm-emacs.el \
       lispm-develop-core.el lispm-develop.el lispm-skills-core.el lispm-skills.el \
-      lispm-characters.el lispm-character-rag.el lispm-character-comfyui.el lispm-agents-bridge.el \
+      lispm-agents-bridge.el \
       lispm-mcp-server.el lispm-ground.el lispm-presentations.el lispm-inspect.el \
       lispm-agents-roster.el lispm-settings.el \
       lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
@@ -73,7 +73,7 @@ test: deps test-launcher
 	  -l test/lispm-sandbox-test.el -l test/lispm-remote-disk-test.el \
 	  -l test/lispm-loop-session-test.el -l test/lispm-conditions-test.el \
 	  -l test/lispm-tool-errors-test.el -l test/lispm-roles-worktrees-test.el \
-	  -l test/lispm-characters-test.el -l test/lispm-memory-test.el \
+	  -l test/lispm-memory-test.el \
 	  -l test/lispm-chat-edits-test.el -l test/lispm-presentations-test.el \
 	  -l test/lispm-policy-settings-test.el -l test/lispm-i18n-test.el \
 	  -l test/lispm-agents-test.el -l test/lispm-peers-test.el \
@@ -92,6 +92,7 @@ test: deps test-launcher
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
+	  -l test/lispm-prolog-test.el \
 	  -l test/lispm-windows-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \

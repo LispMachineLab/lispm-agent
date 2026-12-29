@@ -128,7 +128,7 @@
       (should (lispm-agent-continuing agent)))
     ;; Re-registering a character updates live agent's role and ignores missing roles.
     (lispm-register-role 'sec-reviewer :description "Reviews security." :policy '((write . deny)))
-    (let* ((char (lispm-create-character "Iris" :description "Helper." :role 'assistant))
+    (let* ((char (lispm-register-character 'iris :title "Iris" :description "Helper." :role 'assistant))
            (agent (lispm-character-agent char)))
       (should (eq (lispm-agent-role agent) 'assistant))
       (lispm-register-character 'iris :description "Helper." :role 'sec-reviewer)
@@ -137,60 +137,8 @@
       (should (eq (lispm-agent-role agent) 'sec-reviewer)))))
 
 (ert-deftest lispm-correctness-test-rag-comfyui-and-memory ()
-  "Character RAG splits system/request context, escapes lorebook, and memory retries."
+  "Memory and tasks operations work when their buffer is narrowed."
   (lispm-test-env
-    (let* ((ext-doc (expand-file-name "guide.md" project))
-           (_ (lispm-test--write ext-doc "# Notes\n\nPhoton emitter calibration guide.\n"))
-           (char (lispm-create-character "Lyra" :description "Lab assistant."
-                                         :workflow "hero.json" :knowledge ext-doc))
-           (agent (lispm-character-agent char)))
-      ;; System prompt holds static summary; request context fetches per-turn RAG hits.
-      (with-current-buffer (lispm-session-buffer agent)
-        (let ((inhibit-read-only t))
-          (goto-char (point-max))
-          (insert "* User\nphoton calibration\n")))
-      (let ((sys (lispm-system-prompt agent))
-            (ctx (lispm-characters--rag-context agent)))
-        (should (string-match-p "# Your knowledge base (RAG)" sys))
-        (should-not (string-match-p "calibration guide" sys))
-        (should (string-match-p "calibration guide" (or ctx ""))))
-      ;; `--character-backend' resolves active backend even when `lispm-backend' is nil.
-      (let ((lispm-backend nil)
-            (lispm-backends (cons '(keyed :api openai :url "https://k.example/v1" :key "sk-k")
-                                  lispm-backends)))
-        (should (equal (plist-get (lispm-characters--character-backend 'lyra) :url)
-                       "https://k.example/v1")))
-      ;; `lispm-character-rag-add' escapes leading `*' and `#+'.
-      (let ((file (lispm-character-rag-add 'lyra "Escaping Test" "* Fake heading\n#+title: hijack")))
-        (should (string-match-p "^,\\* Fake heading" (lispm-file-text file)))
-        (let ((hits (lispm-character-rag-search 'lyra "hijack" 2)))
-          (should hits)
-          (should (string-search "* Fake heading" (plist-get (car hits) :text)))))
-      ;; Explicit `workflow' takes precedence over an unrelated open canvas buffer.
-      (let* ((other (generate-new-buffer " *other-canvas*"))
-             (hero (generate-new-buffer " *hero-canvas*"))
-             (opened-target nil)
-             (run-buf nil))
-        (unwind-protect
-            (progn
-              (with-current-buffer other (setq buffer-file-name (expand-file-name "other.json" project)))
-              (with-current-buffer hero (setq buffer-file-name (expand-file-name "hero.json" project)))
-              (cl-letf (((symbol-function 'require) (lambda (_f &rest _) t))
-                        ((symbol-function 'lispm-comfyui--canvas-buffers) (lambda () (list other)))
-                        ((symbol-function 'lispm-comfyui-open)
-                         (lambda (wf) (setq opened-target wf) hero))
-                        ((symbol-function 'lispm-characters--comfyui-set-prompts) #'ignore)
-                        ((symbol-function 'lispm-comfyui-run)
-                         (lambda (cb) (setq run-buf (current-buffer))
-                           (funcall cb (list :status 'done :files (list ext-doc))))))
-                (let (res)
-                  (lispm-characters--comfyui-generate
-                   "prompt" :workflow "hero.json" :callback (lambda (files _err) (setq res files)))
-                  (should (equal opened-target "hero.json"))
-                  (should (eq run-buf hero))
-                  (should (equal res (list ext-doc))))))
-          (kill-buffer other)
-          (kill-buffer hero))))
     ;; Memory and tasks operations work when their buffer is narrowed.
     (let* ((lispm-memory-max-entries 1)
            (mem-file (expand-file-name "mem.org" project))

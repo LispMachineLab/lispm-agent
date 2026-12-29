@@ -193,45 +193,9 @@
         (should (= (hash-table-count lispm-eval-stage--sessions) 0))))))
 
 (ert-deftest lispm-concurrency-test-async-rag-media-journal-sandbox ()
-  "RAG, media poster, journal begin, sandbox mkfifo and bridge avoid sync subprocesses."
+  "Media poster, journal begin, sandbox mkfifo and bridge avoid sync subprocesses."
   (lispm-test-env
-    ;; 1. RAG async embedding + cached context never calls synchronous curl.
-    (let* ((char (lispm-create-character "Lyra" :description "Helper."
-                                         :rag t :embedding-model "embed-1"))
-           (_ (lispm-character-rag-add char "Channels" "Async channel pipelines scale lock-free."))
-           (lispm-characters--rag-query-cache (make-hash-table :test #'equal))
-           (lispm-characters--rag-warming (make-hash-table :test #'equal))
-           (agent (lispm-character-agent char project))
-           (rag-res nil)
-           (async-calls nil))
-      (with-current-buffer (lispm-session-buffer agent)
-        (let ((inhibit-read-only t))
-          (goto-char (point-max))
-          (insert "* User\nchannels\n")))
-      (cl-letf (((symbol-function 'call-process)
-                 (lambda (&rest args) (error "Unexpected sync call-process: %S" args)))
-                ((symbol-function 'call-process-region)
-                 (lambda (&rest args) (error "Unexpected sync call-process-region: %S" args)))
-                ((symbol-function 'lispm-characters-last-input)
-                 (lambda (_a) (cons 1 "channels")))
-                (lispm-exec-function
-                 (lambda (program _args cb &rest _)
-                   (push program async-calls)
-                   (run-at-time 0 nil cb 0
-                                "{\"data\":[{\"index\":0,\"embedding\":[1.0,0.0]},{\"index\":1,\"embedding\":[1.0,0.0]}]}"
-                                ""))))
-        ;; Context assembly runs non-blocking without call-process-region.
-        (should (string-match-p "Async channel" (or (lispm-characters--rag-context agent) "")))
-        ;; Clear warming state and test async fetch-embeddings-async + rag_search.
-        (clrhash lispm-characters--rag-warming)
-        (let ((lispm-current-agent agent))
-          (lispm-tool-invoke (lispm-get-tool "rag_search") '((query . "channels"))
-                             (lambda (text err &rest _) (setq rag-res (cons text err)))))
-        (should (lispm-test--wait (lambda () rag-res)))
-        (should-not (cdr rag-res))
-        (should (string-match-p "Channels" (car rag-res)))
-        (should async-calls)))
-    ;; 2. Video chat render checks poster cache without ffprobe/ffmpeg sync subprocesses.
+    ;; 1. Video chat render checks poster cache without ffprobe/ffmpeg sync subprocesses.
     (let* ((vid (expand-file-name "clip.mp4" project))
            (ready-file nil)
            (hook-fn (lambda (f) (setq ready-file f))))
@@ -522,41 +486,6 @@
                  (lambda (owner) (push owner released-owners))))
         (run-hook-with-args 'lispm-session-end-functions agent)
         (should (equal released-owners (list (lispm-agent-id agent))))))))
-
-(ert-deftest lispm-concurrency-test-rag-warm-error-and-disk-merge ()
-  "RAG async warm clears inflight key on sync error and merges concurrent disk updates."
-  (lispm-test-env
-    (let* ((char (lispm-create-character "Nova" :description "Helper."
-                                         :rag t :embedding-model "embed-1"))
-           (_ (lispm-character-rag-add char "Alpha" "First chunk content."))
-           (_ (lispm-character-rag-add char "Beta" "Second chunk content."))
-           (lispm-characters--rag-query-cache (make-hash-table :test #'equal))
-           (lispm-characters--rag-warming (make-hash-table :test #'equal))
-           (chunks (lispm-character-rag-chunks char))
-           (index-file (lispm-characters--rag-index-file char)))
-      ;; 1. Synchronous throw while initiating fetch must clear warming key.
-      (cl-letf (((symbol-function 'lispm-characters--fetch-embeddings-async)
-                 (lambda (&rest _) (error "Sync boom"))))
-        (should-error
-         (lispm-characters--warm-embeddings-async char "alpha" chunks))
-        (should (= (hash-table-count lispm-characters--rag-warming) 0)))
-      ;; 2. Concurrent disk cache write before completion is merged, not overwritten.
-      (let ((pending-cb nil)
-            (other-key (concat "embed-1:" "custom-other")))
-        (cl-letf (((symbol-function 'lispm-characters--fetch-embeddings-async)
-                   (lambda (_backend _model texts cb)
-                     (setq pending-cb (cons (length texts) cb)))))
-          (lispm-characters--warm-embeddings-async char "alpha" chunks)
-          (should pending-cb)
-          ;; Simulate another async worker writing `other-key' to disk while inflight.
-          (let ((disk (lispm-characters--rag-read-cache index-file)))
-            (puthash other-key [9.0 9.0] disk)
-            (lispm-characters--rag-write-cache index-file disk))
-          (funcall (cdr pending-cb)
-                   (make-list (car pending-cb) [1.0 0.0]))
-          (let ((final (lispm-characters--rag-read-cache index-file)))
-            (should (equal (gethash other-key final) [9.0 9.0]))
-            (should (= (hash-table-count final) 3))))))))
 
 (provide 'lispm-concurrency-test)
 ;;; lispm-concurrency-test.el ends here

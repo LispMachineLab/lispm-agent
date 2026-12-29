@@ -57,6 +57,7 @@
 (require 'lispm-spotlight)
 (require 'lispm-memory)
 (require 'lispm-blackboard)
+(require 'lispm-prolog)
 (require 'lispm-inbox)
 (require 'lispm-journal)
 (require 'lispm-monitor)
@@ -71,9 +72,9 @@
 (require 'lispm-mcp)
 (require 'lispm-title)
 (require 'lispm-episodes)
-(require 'lispm-characters)
-(require 'lispm-character-rag)
-(require 'lispm-character-comfyui)
+(when (require 'lispm-characters nil t)
+  (require 'lispm-character-rag nil t)
+  (require 'lispm-character-comfyui nil t))
 (require 'lispm-emacs)
 (require 'lispm-develop)
 (require 'lispm-skills)
@@ -120,7 +121,7 @@
 (lispm-load-roles)
 
 ;; The characters there are.
-(lispm-load-characters)
+(when (fboundp 'lispm-load-characters) (lispm-load-characters))
 
 ;;;; Starting, resuming and switching
 
@@ -189,14 +190,6 @@ ROLE.  DIRECTORY defaults to the current project's root."
    (list (and current-prefix-arg (lispm-read-role (lispm-tr "Role")))
          (lispm-agents-read-directory 'lispm)))
   (lispm-show (lispm-start role directory)))
-
-;;;###autoload
-(defun lispm-character (character &optional here)
-  "Talk to CHARACTER, in its own conversation, which goes on.
-With a prefix argument, HERE: in its conversation in the current
-project.  See lispm-characters.el."
-  (interactive (list (lispm-read-character (lispm-tr "Talk to: ")) current-prefix-arg))
-  (lispm-show (lispm-character-agent character (and here (lispm-project-root)))))
 
 ;;;###autoload
 (defun lispm-resume (session)
