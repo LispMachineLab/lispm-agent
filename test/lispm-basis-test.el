@@ -79,7 +79,7 @@
   "Canonical agent scopes are total and system/character scopes are exclusive."
   (lispm-test-env
     (let* ((sys (lispm-system-agent))
-           (char (lispm-create-character "Ada" :description "Reviewer"))
+           (char (lispm-register-character 'ada :title "Ada" :description "Reviewer"))
            (char-agent (lispm-character-agent char))
            (standing (lispm-defagent keeper :root project))
            (child (lispm-start 'assistant project))
@@ -161,42 +161,14 @@
               (should-not (memq #'lispm-job--terminal-ended lispm-agents-context-release-functions))))
         (when (buffer-live-p terminal) (kill-buffer terminal))))))
 
-;;;; 4. Character extension architecture laws
+;;;; 4. Character extension slot law (full extension tests live in lispm-characters)
 
 (ert-deftest lispm-basis-test-character-extensions-laws ()
-  "Characters store optional capabilities in extensions without hardcoded core slots."
+  "Core `lispm-character' keeps optional capabilities in `extensions', not hardcoded slots."
   (let ((slots (mapcar #'car (cdr (cl-struct-slot-info 'lispm-character)))))
     (should (memq 'extensions slots))
     (dolist (removed '(rag comfyui appearance workflow knowledge embedding-model))
-      (should-not (memq removed slots))))
-  (lispm-test-env
-    (let ((lispm-character-extensions (copy-tree lispm-character-extensions))
-          (ada (lispm-create-character "Ada" :description "Helper" :rag t)))
-      (should (lispm-character-rag ada))
-      (setf (lispm-character-extension ada :badge) "core")
-      (should (equal (lispm-character-extension ada :badge) "core"))
-      ;; Custom extension integrates into file I/O and form without modifying core or characters.el.
-      (lispm-character-register-extension
-       'custom-badge
-       :keys '(:badge)
-       :read (lambda (line _bool _sym) (list :badge (funcall line "badge")))
-       :format (lambda (props line-fn) `(("badge" . ,(funcall line-fn (plist-get props :badge)))))
-       :form-values (lambda (character) `((badge . ,(and character (lispm-character-extension character :badge)))))
-       :form-props (lambda (get) (list :badge (funcall get 'badge)))
-       :form-fields (lambda () '((badge :type text :label "Badge"))))
-      (let* ((zoe (lispm-create-character "Zoe" :badge "architect"))
-             (file (lispm-character-file zoe)))
-        (should (string-search "#+badge: architect\n" (lispm-file-text file)))
-        (let ((lispm--characters nil))
-          (lispm-load-characters)
-          (should (equal (lispm-character-extension (lispm-get-character 'zoe) :badge)
-                         "architect")))
-        (with-current-buffer (lispm-character-form "Zoe")
-          (should (equal (alist-get 'badge (lispm-ui-form-values)) "architect"))
-          (lispm-test--form-type 'badge "lead-")
-          (lispm-ui-form-submit))
-        (should (equal (lispm-character-extension (lispm-get-character 'zoe) :badge)
-                       "lead-architect"))))))
+      (should-not (memq removed slots)))))
 
 (provide 'lispm-basis-test)
 ;;; lispm-basis-test.el ends here

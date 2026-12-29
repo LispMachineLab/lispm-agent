@@ -67,7 +67,7 @@
 (declare-function lispm-mcp-start "lispm-mcp" (&optional server))
 (declare-function lispm-mcp-stop "lispm-mcp" (&optional server))
 
-(defconst lispm-settings-variables
+(defvar lispm-settings-variables
   '(lispm-backends lispm-backend lispm-model lispm-effort
     lispm-default-policy lispm-auto-approve-all lispm-trusted-skills
     lispm-compact-threshold lispm-compact-idle lispm-compact-save-memory lispm-git
@@ -103,6 +103,15 @@ OPERATION and WHERE are those of `add-variable-watcher'."
 
 (dolist (variable lispm-settings-variables)
   (add-variable-watcher variable #'lispm-settings--watch))
+
+(defun lispm-settings-register-variable (variable)
+  "Register optional plugin VARIABLE in `lispm-settings-variables'.
+Attaches the settings change watcher so Control Panel toggles persist it."
+  (unless (memq variable lispm-settings-variables)
+    (setq lispm-settings-variables
+          (append lispm-settings-variables (list variable)))
+    (add-variable-watcher variable #'lispm-settings--watch))
+  variable)
 
 (add-hook 'lispm-skills-change-hook #'lispm-settings--schedule)
 (add-hook 'lispm-mcp-change-hook #'lispm-settings--schedule)

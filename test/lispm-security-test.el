@@ -262,25 +262,13 @@
   (lispm-test-env
     ;; Curl header newline injection refused.
     (should-error (lispm-api-curl-config '("Authorization: Bearer a\nEvil: 1")))
-    ;; `lispm-characters--fetch-embeddings' passes `--config -' on stdin without `-H Authorization:...'.
-    (let (captured-args captured-stdin)
-      (cl-letf (((symbol-function 'call-process-region)
-                 (lambda (beg end _prog _del _dest _disp &rest args)
-                   (setq captured-stdin (buffer-substring-no-properties beg end)
-                         captured-args args)
-                   0)))
-        (lispm-characters--fetch-embeddings '(:url "https://api.example.com" :key "sk-sec-999")
-                                            "text-embed" '("hello")))
-      (should (member "--config" captured-args))
-      (should (not (seq-some (lambda (a) (string-search "sk-sec-999" a)) captured-args)))
-      (should (string-search "Authorization: Bearer sk-sec-999" captured-stdin))
     ;; `bin/lispm-tool' and `bin/lispm-mcp' reject newline-injected tokens cleanly.
     (let* ((bad-server (expand-file-name "bad-mcp-server" tmp))
            (process-environment (cons (concat "LISPM_TOOL_SERVER=" bad-server)
                                       (cons (concat "LISPM_MCP_SERVER=" bad-server)
                                             process-environment))))
       (lispm-test--write bad-server "http://127.0.0.1:9999\ntok\rbad\n")
-      (should (= (call-process lispm-agents-mcp-tool-program nil nil nil) 2))))
+      (should (= (call-process lispm-agents-mcp-tool-program nil nil nil) 2)))
     ;; `.md' skill cannot execute `:lispm load' code blocks.
     (let* ((lispm-skill-directories (list (expand-file-name "skills/" project)))
            (md-skill (expand-file-name "skills/mdsec/SKILL.md" project))

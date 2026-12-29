@@ -24,7 +24,7 @@ ELS = $(addprefix lisp/, \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
       lispm-title.el lispm-episodes.el lispm-emacs.el \
       lispm-develop-core.el lispm-develop.el lispm-skills-core.el lispm-skills.el \
-      lispm-characters.el lispm-character-rag.el lispm-character-comfyui.el lispm-agents-bridge.el \
+      lispm-agents-bridge.el \
       lispm-mcp-server.el lispm-ground.el lispm-presentations.el lispm-inspect.el \
       lispm-agents-roster.el lispm-settings.el \
       lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
@@ -52,7 +52,7 @@ deps: .deps/.installed
 # Remove orphaned bytecode for runtime primitives moved to lispm-kernel so
 # incremental upgrades do not shadow lispm-kernel/lisp.
 compile: deps
-	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc
+	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc lisp/lispm-characters.elc lisp/lispm-character-comfyui.elc lisp/lispm-character-rag.elc lisp/lispm-prolog.elc
 	$(EMACS) -Q --batch $(DEPS) -L lisp --eval "(setq byte-compile-error-on-warn t)" \
 	  -f batch-byte-compile $(ELS)
 
@@ -73,7 +73,7 @@ test: deps test-launcher
 	  -l test/lispm-sandbox-test.el -l test/lispm-remote-disk-test.el \
 	  -l test/lispm-loop-session-test.el -l test/lispm-conditions-test.el \
 	  -l test/lispm-tool-errors-test.el -l test/lispm-roles-worktrees-test.el \
-	  -l test/lispm-characters-test.el -l test/lispm-memory-test.el \
+	  -l test/lispm-memory-test.el \
 	  -l test/lispm-chat-edits-test.el -l test/lispm-presentations-test.el \
 	  -l test/lispm-policy-settings-test.el -l test/lispm-i18n-test.el \
 	  -l test/lispm-agents-test.el -l test/lispm-peers-test.el \

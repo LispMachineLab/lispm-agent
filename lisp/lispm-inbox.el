@@ -563,6 +563,54 @@ under `lispm-directory'."
 
 ;;;; On-demand read-only Org export & view
 
+(defvar lispm-inbox--org-export-cache (make-hash-table :test #'equal)
+  "Bounded cache of rendered read-only Org strings for partitioned inboxes.")
+
+(defun lispm-inbox--dir-signature (inbox-dir)
+  "Return a lightweight filesystem signature for partitioned INBOX-DIR.
+Inspects directory mtimes and `.eld' filenames without opening record files."
+  (when-let* ((root-attrs (file-attributes inbox-dir)))
+    (let ((sdirs (sort (directory-files inbox-dir t "\\`[^.]" t) #'string<))
+          (sessions nil))
+      (dolist (sdir sdirs)
+        (when (file-directory-p sdir)
+          (let ((state-sigs nil))
+            (dolist (state lispm-inbox--states)
+              (let ((stdir (lispm-inbox--state-dir sdir state)))
+                (when-let* ((st-attrs (file-attributes stdir)))
+                  (push (cons (file-attribute-modification-time st-attrs)
+                              (directory-files stdir nil "\\.eld\\'"))
+                        state-sigs))))
+            (push (cons (file-name-nondirectory sdir) (nreverse state-sigs))
+                  sessions))))
+      (cons (file-attribute-modification-time root-attrs) (nreverse sessions)))))
+
+(defun lispm-inbox-export-org-directory (inbox-dir &optional title root)
+  "Render partitioned INBOX-DIR as a read-only Org string without migrating.
+When ROOT is non-nil, filter entries to ROOT; otherwise combine all worktrees.
+Returns nil when INBOX-DIR does not exist."
+  (when (file-directory-p inbox-dir)
+    (let* ((key (list (expand-file-name inbox-dir)
+                      (or title "")
+                      (and root (lispm-inbox--canon-root root))))
+           (sig (lispm-inbox--dir-signature inbox-dir))
+           (cached (gethash key lispm-inbox--org-export-cache)))
+      (if (and cached (equal (car cached) sig))
+          (cdr cached)
+        (let* ((entries (lispm-inbox--read-directory inbox-dir root))
+               (rendered
+                (concat (format "#+title: Inbox of %s\n#+todo: QUEUED RUNNING | DONE\n"
+                                (or title (abbreviate-file-name inbox-dir)))
+                        (mapconcat (lambda (entry)
+                                     (lispm-inbox--render (plist-get entry :agent)
+                                                          entry
+                                                          (plist-get entry :state)))
+                                   entries ""))))
+          (when (>= (hash-table-count lispm-inbox--org-export-cache) 64)
+            (clrhash lispm-inbox--org-export-cache))
+          (puthash key (cons sig rendered) lispm-inbox--org-export-cache)
+          rendered)))))
+
 (defun lispm-inbox-export-org (root)
   "Render project ROOT's current partitioned inbox as an Org string, or nil.
 This is a pure read-only projection and never modifies `inbox.org'."
