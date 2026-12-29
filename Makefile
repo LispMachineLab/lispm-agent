@@ -52,7 +52,7 @@ deps: .deps/.installed
 # Remove orphaned bytecode for runtime primitives moved to lispm-kernel so
 # incremental upgrades do not shadow lispm-kernel/lisp.
 compile: deps
-	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc
+	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc lisp/lispm-acp.elc lisp/lispm-agents-acp.elc lisp/lispm-characters.elc lisp/lispm-character-comfyui.elc lisp/lispm-character-rag.elc
 	$(EMACS) -Q --batch $(DEPS) -L lisp --eval "(setq byte-compile-error-on-warn t)" \
 	  -f batch-byte-compile $(ELS)
 

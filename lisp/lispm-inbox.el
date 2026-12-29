@@ -563,6 +563,20 @@ under `lispm-directory'."
 
 ;;;; On-demand read-only Org export & view
 
+(defun lispm-inbox-export-org-directory (inbox-dir &optional title root)
+  "Render partitioned INBOX-DIR as a read-only Org string without migrating.
+When ROOT is non-nil, filter entries to ROOT; otherwise combine all worktrees.
+Returns nil when INBOX-DIR does not exist."
+  (when (file-directory-p inbox-dir)
+    (let ((entries (lispm-inbox--read-directory inbox-dir root)))
+      (concat (format "#+title: Inbox of %s\n#+todo: QUEUED RUNNING | DONE\n"
+                      (or title (abbreviate-file-name inbox-dir)))
+              (mapconcat (lambda (entry)
+                           (lispm-inbox--render (plist-get entry :agent)
+                                                entry
+                                                (plist-get entry :state)))
+                         entries "")))))
+
 (defun lispm-inbox-export-org (root)
   "Render project ROOT's current partitioned inbox as an Org string, or nil.
 This is a pure read-only projection and never modifies `inbox.org'."

@@ -170,14 +170,12 @@ overhead until opted in from the Control Panel or Customize."
       (insert-file-contents file))
     (buffer-substring-no-properties (point-min) (point-max))))
 
-(defun lispm-prolog--inbox-spec (root base-dir all-p)
-  "Return an in-memory Prolog file spec for ROOT's partitioned inbox, or nil."
-  (when-let* ((root)
-              (text (lispm-inbox-export-org root)))
-    (let* ((legacy-path (expand-file-name (lispm-inbox-file root)))
-           (rel (file-relative-name legacy-path base-dir))
-           (ns (when all-p (lispm-prolog--file-namespace rel))))
-      (list :path rel
+(defun lispm-prolog--inbox-dir-spec (inbox-dir rel-path title root all-p)
+  "Return a non-migrating in-memory Prolog file spec for partitioned INBOX-DIR.
+When ROOT is non-nil, filter entries to ROOT; otherwise include all worktrees."
+  (when-let* ((text (lispm-inbox-export-org-directory inbox-dir title root)))
+    (let ((ns (when all-p (lispm-prolog--file-namespace rel-path))))
+      (list :path rel-path
             :text (if ns (lispm-prolog--namespace-org-ids text ns) text)))))
 
 (defun lispm-prolog--file-spec (file base-dir all-p)
@@ -212,10 +210,10 @@ Return plist `(:workspace ID :root DIR :files SPECS)'."
                       (unless (gethash rel seen)
                         (puthash rel t seen)
                         (push (lispm-prolog--file-spec abs base-dir all-p) specs)))))
-                (add-inbox (r)
-                  (when-let* ((spec (lispm-prolog--inbox-spec r base-dir all-p))
-                              (rel (plist-get spec :path)))
-                    (unless (gethash rel seen)
+                (add-inbox-dir (inbox-dir rel title filter-root)
+                  (when (and (file-directory-p inbox-dir) (not (gethash rel seen)))
+                    (when-let* ((spec (lispm-prolog--inbox-dir-spec
+                                       inbox-dir rel title filter-root all-p)))
                       (puthash rel t seen)
                       (push spec specs)))))
       (when (lispm-principal-p agent)
@@ -226,12 +224,18 @@ Return plist `(:workspace ID :root DIR :files SPECS)'."
                          (lispm-blackboard-file agent 'project)))
           (add-file f))
         (when root
-          (or (add-inbox root)
-              (add-file (lispm-inbox-file root)))))
+          (let* ((inbox-dir (lispm-inbox-directory root))
+                 (legacy-path (expand-file-name (lispm-inbox-file root)))
+                 (rel (file-relative-name legacy-path base-dir)))
+            (or (add-inbox-dir inbox-dir rel (abbreviate-file-name root) root)
+                (add-file legacy-path)))))
       (when all-p
-        (dolist (sess (lispm-inbox-sessions))
-          (when-let* ((sroot (plist-get sess :root)))
-            (add-inbox sroot)))
+        (dolist (inbox-dir (file-expand-wildcards
+                            (expand-file-name "projects/*/inbox" lispm-directory)))
+          (when (file-directory-p inbox-dir)
+            (let* ((proj-dir (file-name-directory (directory-file-name inbox-dir)))
+                   (rel (file-relative-name (expand-file-name "inbox.org" proj-dir) base-dir)))
+              (add-inbox-dir inbox-dir rel (abbreviate-file-name proj-dir) nil))))
         (dolist (pat '("projects/*/tasks.org" "projects/*/memory.org"
                        "projects/*/blackboard.org" "projects/*/inbox.org"
                        "system/tasks.org" "system/memory.org" "system/blackboard.org"
