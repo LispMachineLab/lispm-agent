@@ -840,4 +840,7 @@
   ("%s login cancelled: no authorization code provided." . "%s 登入已取消：未提供授權碼。")
   ("Starting %s subscription sign-in…" . "正在啟動 %s 訂閱登入…")
   ("Not signed in to %s; run M-x lispm-oauth-login" . "尚未登入 %s；請執行 M-x lispm-oauth-login")
-  ("Open %s and confirm code %s (waiting for authorization…)" . "請開啟 %s 並確認驗證碼 %s（等待授權中…）")))
+  ("Open %s and confirm code %s (waiting for authorization…)" . "請開啟 %s 並確認驗證碼 %s（等待授權中…）")
+  ("Yes, and allow writes under %s this session" . "是，本工作階段允許寫入 %s 下的所有檔案")
+  (("answer" . "directory") . "目錄")
+  ("Run it, and allow writes under %s this session" . "執行它，且本工作階段允許寫入 %s 下的所有檔案")))

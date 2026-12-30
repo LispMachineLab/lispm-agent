@@ -840,4 +840,7 @@
   ("%s login cancelled: no authorization code provided." . "%s-Anmeldung abgebrochen: kein Autorisierungscode angegeben.")
   ("Starting %s subscription sign-in…" . "Anmeldung beim %s-Abonnement wird gestartet…")
   ("Not signed in to %s; run M-x lispm-oauth-login" . "Nicht bei %s angemeldet; führen Sie M-x lispm-oauth-login aus")
-  ("Open %s and confirm code %s (waiting for authorization…)" . "Öffnen Sie %s und bestätigen Sie den Code %s (warte auf Autorisierung…)")))
+  ("Open %s and confirm code %s (waiting for authorization…)" . "Öffnen Sie %s und bestätigen Sie den Code %s (warte auf Autorisierung…)")
+  ("Yes, and allow writes under %s this session" . "Ja, und Schreibzugriffe unter %s in dieser Sitzung erlauben")
+  (("answer" . "directory") . "Verzeichnis")
+  ("Run it, and allow writes under %s this session" . "Ausführen und Schreibzugriffe unter %s in dieser Sitzung erlauben")))

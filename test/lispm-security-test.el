@@ -148,6 +148,87 @@
       (should (eq (lispm-tool-action agent shell-tool '((command . "make")))
                   'deny)))))
 
+(ert-deftest lispm-security-test-directory-scoped-write-allowance ()
+  "Directory-scoped write allowances cover writes inside DIR, reject escapes,
+broad roots, and shell/deny bypasses, and auto-approve sibling waiting calls."
+  (lispm-test-env
+    (let* ((agent (lispm-make-agent 'assistant project))
+           (write-tool (lispm-get-tool "write_file"))
+           (edit-tool (lispm-get-tool "edit_file"))
+           (shell-tool (lispm-get-tool "run_shell"))
+           (ext-dir (file-name-as-directory (expand-file-name "ext-sub/" tmp)))
+           (other-dir (file-name-as-directory (expand-file-name "other-sub/" tmp)))
+           (f1 (expand-file-name "a.el" ext-dir))
+           (f2 (expand-file-name "b.el" ext-dir))
+           (nested (expand-file-name "sub/c.el" ext-dir))
+           (outside (expand-file-name "x.el" other-dir)))
+      (make-directory ext-dir t)
+      (make-directory other-dir t)
+      (lispm-test--write f1 "old\n")
+      (lispm-test--write f2 "old\n")
+      ;; Broad root guard: ~/ and / never get directory-wide grants.
+      (should-not (lispm-tools-directory-allowance
+                   agent write-tool `((path . ,(expand-file-name "top.txt" "~")))))
+      (should-not (lispm-tools-directory-allowance
+                   agent write-tool '((path . "/top.txt"))))
+      ;; Outside-root file under a normal subdirectory gets a directory allowance.
+      (let ((allow (lispm-tools-directory-allowance
+                    agent write-tool `((path . ,f1) (content . "1")))))
+        (should (equal (car allow) 'dir))
+        (should (equal (cadr allow) 'write))
+        (push allow (lispm-agent-allowed agent)))
+      (should (eq (lispm-tool-action agent write-tool `((path . ,f1) (content . "2"))) 'auto))
+      (should (eq (lispm-tool-action agent edit-tool `((path . ,f2) (old_text . "old") (new_text . "new"))) 'auto))
+      (should (eq (lispm-tool-action agent write-tool `((path . ,nested) (content . "3"))) 'auto))
+      ;; Another directory still asks, and mutating shell commands still ask.
+      (should (eq (lispm-tool-action agent write-tool `((path . ,outside) (content . "4"))) 'ask))
+      (should (eq (lispm-tool-action agent shell-tool '((command . "rm foo"))) 'ask))
+      ;; Symlink escaping ext-dir into other-dir is NOT covered.
+      (let ((escape (expand-file-name "escape.el" ext-dir)))
+        (make-symbolic-link outside escape)
+        (should (eq (lispm-tool-action agent write-tool `((path . ,escape) (content . "5"))) 'ask)))
+      ;; Policy deny still wins over directory allowance.
+      (setf (lispm-agent-policy agent) '((write . deny)))
+      (should (eq (lispm-tool-action agent write-tool `((path . ,f1) (content . "6"))) 'deny)))))
+
+(ert-deftest lispm-security-test-allow-directory-and-chat-options ()
+  "Approving option 3 (`lispm-allow-directory') auto-approves sibling calls
+under the same directory, and chat offers 4 options for outside writes."
+  (lispm-test-env
+    (let* ((ext-dir (file-name-as-directory (expand-file-name "ext-chat/" tmp)))
+           (other-dir (file-name-as-directory (expand-file-name "other-chat/" tmp)))
+           (f1 (expand-file-name "one.txt" ext-dir))
+           (f2 (expand-file-name "two.txt" ext-dir))
+           (f3 (expand-file-name "three.txt" other-dir)))
+      (make-directory ext-dir t)
+      (make-directory other-dir t)
+      (lispm-defrole dir-tester "Dir allowance tester." :policy '((write . auto)))
+      (let ((ag (lispm-start 'dir-tester project)))
+        (setq lispm-test--scripts
+              `((,(lispm-agent-name ag)
+                 ,(lispm-test--msg "tool_use"
+                                   (lispm-test--tool "d1" "write_file"
+                                                     `((why . "1") (path . ,f1) (content . "one")))
+                                   (lispm-test--tool "d2" "write_file"
+                                                     `((why . "2") (path . ,f2) (content . "two")))
+                                   (lispm-test--tool "d3" "write_file"
+                                                     `((why . "3") (path . ,f3) (content . "three"))))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Done.")))))
+        (lispm-tell ag "write outside files")
+        (should (lispm-test--wait (lambda () (eq (lispm-agent-state ag) 'waiting)) 10))
+        ;; 4 options offered for d1 (yes, exact, directory, no).
+        (should (equal (lispm-chat--approval-commands ag "d1")
+                       '(lispm-chat-yes lispm-chat-yes-always lispm-chat-yes-directory lispm-chat-no)))
+        ;; Granting directory allowance on d1 runs both d1 and d2, while d3 still waits.
+        (lispm-allow-directory ag "d1")
+        (should (lispm-test--wait
+                 (lambda () (and (file-exists-p f1) (file-exists-p f2)))
+                 10))
+        (should-not (file-exists-p f3))
+        (should (member "d3" (lispm-waiting-calls ag)))
+        (lispm-deny-for ag "no" "d3")
+        (should (lispm-test--wait (lispm-test--idle-p ag) 10))))))
+
 (ert-deftest lispm-security-test-shell-read-only-hardening ()
   "Write/exec flags on sort, man, rg, git diff/grep and gh api are not read-only."
   (dolist (cmd '("sort file.txt"

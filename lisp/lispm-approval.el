@@ -246,6 +246,26 @@ if ID is not running."
     (lispm--ask-approval agent id)
     t))
 
+(defun lispm-allow-directory (agent id)
+  "Approve AGENT's call ID and allow writes under its directory this session.
+Also approves AGENT's other waiting calls now allowed by this grant."
+  (when-let* ((call (gethash id (lispm-agent-pending agent)))
+              (asked (lispm-asked call))
+              (tool (plist-get asked :tool))
+              (allowance (lispm-tools-directory-allowance agent tool (plist-get asked :input))))
+    (unless (plist-get asked :always)
+      (push allowance (lispm-agent-allowed agent)))
+    (lispm-resolve agent id 'allow)
+    (dolist (other (lispm-waiting-calls agent))
+      (let ((other-asked (lispm-asked (gethash other (lispm-agent-pending agent)))))
+        (when (and (plist-get other-asked :tool)
+                   (lispm-tools-invocation-allowed-p
+                    agent (plist-get other-asked :tool) (plist-get other-asked :input))
+                   (eq (lispm-tool-action
+                        agent (plist-get other-asked :tool) (plist-get other-asked :input))
+                       'auto))
+          (lispm-resolve agent other 'approve nil 'allowance))))))
+
 (defun lispm-allow (agent id)
   "Approve AGENT's call ID, and calls like it for the rest of the Emacs session.
 Like it are later calls of its tool, or for a tool that reaches Emacs,
@@ -592,6 +612,15 @@ waits at, choose a restart."
           (id (lispm-review-call agent id))
           (t (user-error "%s" (lispm-tr "No call awaits approval"))))))
 
+(defun lispm-call-directory-allowance (agent id)
+  "Return the canonical directory offered for broad approval of AGENT's call ID."
+  (when-let* ((call (gethash id (lispm-agent-pending agent)))
+              (asked (lispm-asked call))
+              ((not (plist-get asked :always)))
+              (tool (plist-get asked :tool))
+              (allowance (lispm-tools-directory-allowance agent tool (plist-get asked :input))))
+    (cddr allowance)))
+
 (defun lispm-call-allowance (agent id)
   "What approving AGENT's call ID for good allows from then on.
 \(always . TEXT) when the call says, in TEXT; `exact' when it allows
@@ -607,7 +636,8 @@ every later call of its tool."
 (defun lispm-review-call (agent id)
   "Review AGENT's call ID awaiting approval, and decide."
   (let* ((call (gethash id (lispm-agent-pending agent)))
-         (asked (lispm-asked call)))
+         (asked (lispm-asked call))
+         (dir (lispm-call-directory-allowance agent id)))
     (when (plist-get call :marker)
       (goto-char (plist-get call :marker)))
     (ignore-errors (org-fold-show-subtree))
@@ -621,10 +651,15 @@ every later call of its tool."
                           (`(always . ,text) (lispm-tr text))
                           ('exact (lispm-tr "Run it, and this exact call again, this Emacs session"))
                           (_ (lispm-tr "Run it, and every later call of this tool, this Emacs session"))))
+                   ,@(when dir
+                       `((?d ,(lispm-tr-in "answer" "directory")
+                             ,(lispm-tr "Run it, and allow writes under %s this session"
+                                        (abbreviate-file-name dir)))))
                    (?q ,(lispm-tr-in "answer" "later") ,(lispm-tr "Decide later")))))
       (?y (lispm-resolve agent id 'approve))
       (?n (lispm-resolve agent id 'deny (read-string (lispm-tr "Reason (optional): "))))
-      (?a (lispm-allow agent id)))))
+      (?a (lispm-allow agent id))
+      (?d (lispm-allow-directory agent id)))))
 
 (defun lispm-approve-for (agent &optional id)
   "Approve AGENT's call ID, by default its first awaiting an answer.
