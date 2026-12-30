@@ -731,6 +731,8 @@ tools of MCP servers appear only once the servers have started."
            (lispm--call-conflicts-active-p agent call))
       (plist-put call :status 'run)
       (plist-put call :queued t)
+      (lispm-in-session agent
+        (lispm-transcript-set-state (plist-get call :marker) "APPROVED"))
       (lispm-turns-update-state agent))
      (t
       (plist-put call :status 'run)
