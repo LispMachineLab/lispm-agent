@@ -34,7 +34,6 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'text-property-search)
 (require 'lispm-i18n)
 (require 'lispm-kit-commands)
 (require 'lispm-ui-base)
@@ -52,6 +51,7 @@
 (require 'lispm-office-scope)
 (require 'lispm-office-actions)
 (require 'lispm-office-inspect)
+(require 'lispm-office-selection)
 
 ;;;; Forward declarations resolved in this file
 
@@ -72,6 +72,9 @@
 
 (defvar-local lispm-office--selected nil
   "Currently selected `(KIND SESSION-ID)' key in this Office buffer.")
+
+(defvar-local lispm-office--populated nil
+  "Non-nil after the first nonempty roster in this Office buffer.")
 
 (defvar-local lispm-office--scale 1.0
   "Requested zoom factor for the current Office viewport.")
@@ -385,13 +388,10 @@
                     loaded t))
             (lispm-office--render snapshot))
            ((and lispm-office--plan
-                 (or (not (equal lispm-office--drawn-size (lispm-office--scene-size)))
-                     ;; Equal-sized panes can have different highlighted rows.
-                     (and lispm-office--text-view
-                          (eq buffer (window-buffer))
-                          (not (equal lispm-office--selected
-                                      (lispm-office--current-member))))))
-            (lispm-office--redraw-view))))))))
+                 (not (equal lispm-office--drawn-size (lispm-office--scene-size))))
+            (lispm-office--redraw-view))
+           ((eq buffer (window-buffer))
+            (lispm-office--sync-selection))))))))
 
 (defun lispm-office--tick ()
   "Advance animation phase only in visible Office buffers with active work."
@@ -436,6 +436,7 @@
 
 (defun lispm-office--detach ()
   "Unregister current buffer and stop shared observers and timer when idle."
+  (remove-hook 'post-command-hook #'lispm-office--sync-selection t)
   (setq lispm-office--buffers (delq (current-buffer) lispm-office--buffers))
   (unless lispm-office--buffers
     (when (timerp lispm-office--timer)
@@ -498,47 +499,29 @@
   "Return the stable key at point in text view or the selected desk."
   (if lispm-office--text-view
       (get-text-property (point) 'lispm-office-key)
-    lispm-office--selected))
+    (lispm-office-selection-graphic-key lispm-office--selected)))
+
+(defun lispm-office--sync-selection ()
+  "Follow native point motion or a change of the active Office pane."
+  (when (eq (current-buffer) (window-buffer))
+    (let ((member (lispm-office--current-member)))
+      (unless (equal member lispm-office--selected)
+        (if lispm-office--text-view
+            (progn
+              (lispm-office-selection-highlight lispm-office--selected member)
+              (setq lispm-office--selected member))
+          (lispm-office--redraw-view))))))
+
+(defun lispm-office--choose (key)
+  "Select KEY explicitly in the active Office pane."
+  (unless lispm-office--text-view
+    (lispm-office-selection-choose key lispm-office--selected))
+  (setq lispm-office--selected key))
 
 (defun lispm-office--redraw-view ()
   "Redraw the same plan with the member currently under point selected."
   (setq lispm-office--selected (lispm-office--current-member))
   (lispm-office--draw-current))
-
-(defun lispm-office--row-anchor (pos)
-  "Return the member key and intra-row offset at POS, or nil on a heading."
-  (when-let* ((key (get-text-property pos 'lispm-office-key)))
-    (save-excursion
-      (goto-char pos)
-      (cons key (- pos (line-beginning-position))))))
-
-(defun lispm-office--row-position (anchor)
-  "Resolve ANCHOR in the new rows, falling back to the inert title."
-  (save-excursion
-    (goto-char (point-min))
-    (if-let* ((key (car anchor))
-              (match (text-property-search-forward 'lispm-office-key key t)))
-        (progn
-          (goto-char (prop-match-beginning match))
-          (min (+ (point) (cdr anchor)) (line-end-position)))
-      (point-min))))
-
-(defun lispm-office--window-state (window)
-  "Remember WINDOW's own point and viewport before erasing the text."
-  (if lispm-office--text-view
-      (list window (lispm-office--row-anchor (window-point window))
-            (lispm-office--row-anchor (window-start window)))
-    ;; First display, including hosts that leave another pane selected.
-    (list window (cons lispm-office--selected 0) nil)))
-
-(defun lispm-office--restore-windows (windows column)
-  "Restore WINDOWS after drawing, using COLUMN for the active member."
-  (goto-char (lispm-office--row-position (cons lispm-office--selected column)))
-  (pcase-dolist (`(,window ,cursor ,start) windows)
-    (unless (eq window (selected-window))
-      (set-window-point window (lispm-office--row-position cursor)))
-    (when start
-      (set-window-start window (lispm-office--row-position start) t))))
 
 (defun lispm-office--draw-current ()
   "Draw the already-reconciled `lispm-office--plan' into this buffer."
@@ -570,10 +553,9 @@
          (rows (and (plist-get plan :nodes)
                     (or (not (lispm-office--graphic-p))
                         (and lispm-office--room-id
-                             (eq (lispm-ui-scene-frame-level frame) 'map)))))
-         (windows (when rows
-                    (mapcar #'lispm-office--window-state
-                            (get-buffer-window-list (current-buffer) nil t)))))
+                             (eq (lispm-ui-scene-frame-level frame) 'map))))))
+    (when lispm-office--text-view
+      (lispm-office-selection-capture))
     (erase-buffer)
     (let ((count (length (plist-get plan :nodes)))
           (scope-label (lispm-office-scope-label lispm-office-scope)))
@@ -602,7 +584,7 @@
          'lispm-office-key 'lispm-office-room)
         (put-text-property start (point) 'keymap lispm-office--scene-map))))
     (if rows
-        (lispm-office--restore-windows windows column)
+        (lispm-office-selection-restore lispm-office--selected column)
       (goto-char (point-min)))
     (setq lispm-office--text-view rows
           lispm-office--frame frame
@@ -623,18 +605,23 @@
     (setq lispm-office--selected
           (cond
            ((and records (lispm-office-scope-find-record member records)) member)
-           ((null (plist-get lispm-office--plan :nodes))
+           ((not lispm-office--populated)
             (plist-get (car (plist-get plan :nodes)) :key)))
+          lispm-office--populated (or lispm-office--populated (and records t))
           lispm-office--layout state
           lispm-office--plan plan)
     (when (and (null lispm-office--room-id)
                (= (length (plist-get plan :rooms)) 1))
       (setq lispm-office--room-id (plist-get (car (plist-get plan :rooms)) :id)))
     (lispm-office--write-layout state)
-    (lispm-office--draw-current)))
+    (lispm-office--draw-current)
+    (unless lispm-office--text-view
+      (lispm-office-selection-prune (plist-get plan :nodes)))))
 
 (defun lispm-office--key-at-point ()
   "Return scene key under point in text mode or currently selected key."
+  ;; A direct invocation can precede the next command or redisplay hook.
+  (lispm-office--sync-selection)
   (or (lispm-office--current-member)
       (user-error "%s" (lispm-tr "No agent selected"))))
 
@@ -657,7 +644,7 @@
          (next (or (lispm-ui-scene-nearest-node nodes current dx dy)
                    (car nodes))))
     (when next
-      (setq lispm-office--selected (plist-get next :key))
+      (lispm-office--choose (plist-get next :key))
       (lispm-office--draw-current)
       (lispm-office-inspect-sync lispm-office--selected))))
 
@@ -701,14 +688,15 @@
       (when-let* ((hit (lispm-office--hit posn)))
         (cond
          ((plist-get hit :action)
-          (setq lispm-office--selected (plist-get hit :key))
+          (lispm-office--choose (plist-get hit :key))
           (lispm-office-action-dispatch (plist-get hit :action) (plist-get hit :key))
           (lispm-office-refresh))
          ((plist-get hit :key)
           (let ((key (plist-get hit :key)))
-            (if (equal key lispm-office--selected)
+            (if (and (equal key lispm-office--selected)
+                     (equal key (lispm-office--current-member)))
                 (lispm-office-inspect-open key)
-              (setq lispm-office--selected key)
+              (lispm-office--choose key)
               (lispm-office--draw-current)
               (lispm-office-inspect-sync key))))
          ((plist-get hit :room)
@@ -725,7 +713,9 @@
     (with-selected-window win
       (when-let* ((hit (lispm-office--hit posn))
                   (key (plist-get hit :key)))
-        (setq lispm-office--selected key)
+        (unless (equal key lispm-office--selected)
+          (lispm-office--choose key)
+          (lispm-office--draw-current))
         (lispm-office-action-open-chat key)))))
 
 (defun lispm-office-mouse-inspect (event)
@@ -737,7 +727,7 @@
     (with-selected-window win
       (when-let* ((hit (lispm-office--hit posn))
                   (key (plist-get hit :key)))
-        (setq lispm-office--selected key)
+        (lispm-office--choose key)
         (lispm-office--draw-current)
         (lispm-office-inspect-open key)))))
 
@@ -745,7 +735,7 @@
   "Inspect the selected agent (or room under point in text mode)."
   (interactive)
   (let ((key (lispm-office--key-at-point)))
-    (setq lispm-office--selected key)
+    (lispm-office--choose key)
     (lispm-office--draw-current)
     (lispm-office-inspect-open key)))
 
@@ -880,6 +870,7 @@
     (setq-local header-line-format '(:eval (lispm-office--header-line))))
   (add-hook 'kill-buffer-hook #'lispm-office--detach nil t)
   (add-hook 'change-major-mode-hook #'lispm-office--detach nil t)
+  (add-hook 'post-command-hook #'lispm-office--sync-selection nil t)
   (lispm-office--attach))
 
 (lispm-kit-define-commands lispm-office-mode

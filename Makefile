@@ -31,7 +31,7 @@ ELS = $(addprefix lisp/, \
       lispm-stage.el lispm-edits.el lispm-spotlight.el lispm-stage-runner.el \
       lispm-shell-stage.el lispm-eval-stage.el \
       lispm-chat-items.el lispm-chat-view.el lispm-chat-commands.el lispm-chat.el \
-      lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office.el \
+      lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office-selection.el lispm-office.el \
       lispm-hyperbole.el lispm-bar-core.el lispm-bar.el \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
 # Kit and scene libraries live under src/* in UI 0.17 source checkouts.
