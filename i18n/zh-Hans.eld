@@ -840,4 +840,7 @@
   ("%s login cancelled: no authorization code provided." . "%s 登录已取消：未提供授权码。")
   ("Starting %s subscription sign-in…" . "正在启动 %s 订阅登录…")
   ("Not signed in to %s; run M-x lispm-oauth-login" . "尚未登录 %s；请运行 M-x lispm-oauth-login")
-  ("Open %s and confirm code %s (waiting for authorization…)" . "请打开 %s 并确认验证码 %s（等待授权中…）")))
+  ("Open %s and confirm code %s (waiting for authorization…)" . "请打开 %s 并确认验证码 %s（等待授权中…）")
+  ("Yes, and allow writes under %s this session" . "是，本会话允许写入 %s 下的所有文件")
+  (("answer" . "directory") . "目录")
+  ("Run it, and allow writes under %s this session" . "运行它，且本会话允许写入 %s 下的所有文件")))

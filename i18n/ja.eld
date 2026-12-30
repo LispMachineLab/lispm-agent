@@ -840,4 +840,7 @@
   ("%s login cancelled: no authorization code provided." . "%s ログインをキャンセルしました：認証コードが入力されていません。")
   ("Starting %s subscription sign-in…" . "%s サブスクリプションのサインインを開始しています…")
   ("Not signed in to %s; run M-x lispm-oauth-login" . "%s にサインインしていません。M-x lispm-oauth-login を実行してください")
-  ("Open %s and confirm code %s (waiting for authorization…)" . "%s を開いてコード %s を確認してください（承認待機中…）")))
+  ("Open %s and confirm code %s (waiting for authorization…)" . "%s を開いてコード %s を確認してください（承認待機中…）")
+  ("Yes, and allow writes under %s this session" . "はい、このセッションでは %s 配下への書き込みを許可する")
+  (("answer" . "directory") . "ディレクトリ")
+  ("Run it, and allow writes under %s this session" . "実行し、このセッションでは %s 配下への書き込みを許可する")))
