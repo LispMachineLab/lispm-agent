@@ -66,19 +66,7 @@ They are kept in a repository of LispM's own (see lispm-journal.el)."
   :type 'integer
   :group 'lispm)
 
-(defcustom lispm-journal-max-file-size (* 1024 1024)
-  "Size in bytes past which a file not tracked by git is left out of snapshots."
-  :type 'integer
-  :group 'lispm)
-
-(defun lispm-journal--top (root)
-  "Return the snapshot work tree top for ROOT, or nil.
-Supports git checkouts/worktrees as well as non-git CoW workspaces.
-Returns nil for a remote ROOT so TRAMP keeps the in-memory journal only."
-  (when-let* (((not (file-remote-p root))))
-    (or (when-let* ((top (locate-dominating-file root ".git")))
-          (file-name-as-directory (expand-file-name top)))
-        (lispm-workspace-root-for-path root))))
+(require 'lispm-journal-policy)
 
 (defun lispm-journal--directory-path (root &optional workspace)
   "Return the journal repository directory path for ROOT and WORKSPACE."
@@ -170,80 +158,11 @@ rest (see `lispm-journal--snapshot').  It prints the snapshot's tree
 and commit, or only the tree when that is LISPM_SAME, the tree a turn
 began with: a turn that changed nothing leaves no ref.")
 
-(defun lispm-journal--list-non-git-files (top)
-  "Return relative file paths under non-git directory TOP, excluding `.git'."
-  (let ((dir (file-name-as-directory (expand-file-name top))))
-    (mapcar (lambda (file) (file-relative-name file dir))
-            (directory-files-recursively
-             dir "" nil
-             (lambda (sub)
-               (not (equal (file-name-nondirectory (directory-file-name sub))
-                           ".git")))))))
-
-(defun lispm-journal--eligible-files (top files)
-  "Filter FILES under TOP to regular non-symlink files within the size limit."
-  (let ((limit (1+ lispm-journal-max-file-size))
-        kept)
-    (dolist (file files)
-      (let* ((abs (expand-file-name file top))
-             (attrs (file-attributes abs 'integer))
-             (ftype (and attrs (file-attribute-type attrs)))
-             (size (and attrs (file-attribute-size attrs))))
-        (when (and attrs (null ftype) size (< size limit))
-          (push file kept))))
-    (nreverse kept)))
-
-(defun lispm-journal--git-output (&rest args)
-  "Run `git' with ARGS and return trimmed stdout on exit 0, else nil."
-  (with-temp-buffer
-    (when (zerop (apply #'call-process "git" nil '(t nil) nil args))
-      (let ((out (string-trim (buffer-string))))
-        (and (not (string-empty-p out)) out)))))
-
 (defun lispm-journal--commit-direct (top dir index files ref message author parent same callback)
-  "Commit FILES of TOP to journal DIR using direct `git' invocations.
-INDEX, REF, MESSAGE, AUTHOR, PARENT, SAME, and CALLBACK are as for
-`lispm-journal--snapshot'."
-  (run-at-time
-   0 nil
-   (lambda ()
-     (let (tree commit)
-       (condition-case err
-           (let* ((process-environment (cons (concat "GIT_INDEX_FILE=" index)
-                                             (lispm-journal--environment dir top)))
-                  (default-directory top)
-                  (eligible (lispm-journal--eligible-files top files)))
-             (call-process "git" nil nil nil "add" "-u")
-             (when (or (null eligible)
-                       (zerop (with-temp-buffer
-                                (dolist (file eligible) (insert "./" file "\0"))
-                                (call-process-region
-                                 (point-min) (point-max) "git" nil nil nil
-                                 "add" "-f" "-A" "--pathspec-from-file=-" "--pathspec-file-nul"))))
-               (when-let* ((written (lispm-journal--git-output "write-tree")))
-                 (if (and (stringp same) (not (string-empty-p same)) (equal written same))
-                     (progn (call-process "git" nil nil nil "update-ref" "-d" ref)
-                            (setq tree written commit nil))
-                   (when-let* ((created
-                                (apply #'lispm-journal--git-output
-                                       (append (list "-c" "commit.gpgSign=false"
-                                                     "-c" (concat "user.name=" author)
-                                                     "-c" (concat "user.email=" author "@lispm.invalid")
-                                                     "commit-tree" "--no-gpg-sign" written)
-                                               (when parent (list "-p" parent))
-                                               (list "-m" message))))
-                               ((zerop (call-process "git" nil nil nil "update-ref" ref created))))
-                     (when-let* ((out (lispm-journal--git-output
-                                       "for-each-ref" "--sort=-refname" "--format=%(refname)"
-                                       (file-name-directory ref))))
-                       (dolist (old (nthcdr lispm-journal-turns (split-string out "\r?\n" t)))
-                         (call-process "git" nil nil nil "update-ref" "-d" old)))
-                     (setq tree written commit created))))))
-         (error
-          (setq tree nil commit nil)
-          (message "LispM: taking a snapshot: %S" err)))
-       (with-demoted-errors "LispM: taking a snapshot: %S"
-         (funcall callback tree commit))))))
+  "Commit FILES of TOP to journal DIR using direct `git' invocations."
+  (lispm-journal-commit-direct
+   top (lispm-journal--environment dir top) index files ref message author parent same
+   lispm-journal-turns callback))
 
 (cl-defun lispm-journal--snapshot (top dir &key index ref message author parent same callback)
   "Take a snapshot of the work tree TOP in the journal DIR, asynchronously.
@@ -267,11 +186,17 @@ error in a process sentinel, which ends a batch Emacs."
              (if (not (file-directory-p top))
                  (funcall callback nil nil)
                (let ((files (condition-case nil
-                                (lispm-journal--list-non-git-files top)
+                                (lispm-journal-list-non-git-files top)
                               (error nil))))
-                 (condition-case nil
-                     (lispm-journal--commit top dir index files ref message author parent same callback)
-                   (error (funcall callback nil nil))))))))
+                 (if (and (integerp lispm-journal-max-files)
+                          (> (length files) lispm-journal-max-files))
+                     (progn
+                       (message "LispM: skipping project snapshot for %s (%d files > %d)"
+                                top (length files) lispm-journal-max-files)
+                       (funcall callback nil nil))
+                   (condition-case nil
+                       (lispm-journal--commit top dir index files ref message author parent same callback)
+                     (error (funcall callback nil nil)))))))))
       (make-process
        :name "lispm-journal-files" :buffer (generate-new-buffer " *lispm-journal*") :noquery t
        :connection-type 'pipe
@@ -287,11 +212,18 @@ error in a process sentinel, which ends a batch Emacs."
                (when live (kill-buffer buffer))
                ;; A snapshot that fails, its project gone say, is no journal
                ;; entry: never an error in a sentinel.
-               (if (not ok)
-                   (funcall callback nil nil)
+               (cond
+                ((not ok)
+                 (funcall callback nil nil))
+                ((and (integerp lispm-journal-max-files)
+                      (> (length files) lispm-journal-max-files))
+                 (message "LispM: skipping project snapshot for %s (%d files > %d)"
+                          top (length files) lispm-journal-max-files)
+                 (funcall callback nil nil))
+                (t
                  (condition-case nil
                      (lispm-journal--commit top dir index files ref message author parent same callback)
-                   (error (funcall callback nil nil))))))))))))
+                   (error (funcall callback nil nil)))))))))))))
 
 (defun lispm-journal--commit (top dir index files ref message author parent same callback)
   "Add FILES of TOP to the journal DIR, and commit them.
@@ -600,12 +532,82 @@ Calls optional CALLBACK with exit status when done."
                (plist-put snapshot :before commit)
                (lispm-journal--taken agent snapshot))))
 
+(defun lispm-journal--start-snapshot (agent snapshot &optional resumed)
+  "Take SNAPSHOT for AGENT asynchronously, honoring RESUMED when non-nil."
+  (let ((top (plist-get snapshot :top))
+        (session (lispm-agent-id agent)))
+    (plist-put snapshot :deferred nil)
+    (lispm-journal--take
+     agent snapshot
+     (lambda ()
+       (lispm-journal--ensure-directory-async
+        (lispm-agent-root agent)
+        (lambda (ready-dir)
+          (cond
+           ((not ready-dir)
+            (lispm-journal--taken agent snapshot))
+           (resumed
+            (lispm-journal--records-async
+             ready-dir session
+             (lambda (records)
+               (let* ((first (car records))
+                      (begun (and first (not (plist-get first :finished)) first)))
+                 (if begun
+                     (progn
+                       (plist-put snapshot :ref (plist-get begun :ref))
+                       (plist-put snapshot :before (plist-get begun :commit))
+                       (plist-put snapshot :unscoped t)
+                       (lispm-journal--taken agent snapshot))
+                   (lispm-journal--begin-snapshot agent top ready-dir snapshot))))))
+           (t
+            (lispm-journal--begin-snapshot agent top ready-dir snapshot))))
+        (lispm-agent-workspace agent))))))
+
+(defun lispm-journal-prepare (agent)
+  "Prepare AGENT's turn snapshot, deferring when `lispm-journal-lazy' is non-nil."
+  (if (not lispm-journal-lazy)
+      (lispm-journal-begin agent)
+    (when-let* (((and lispm-journal-git (executable-find "git")))
+                (top (lispm-journal-top (lispm-agent-root agent))))
+      (let* ((session (lispm-agent-id agent))
+             (dir (lispm-journal--directory-path (lispm-agent-root agent)
+                                                 (lispm-agent-workspace agent)))
+             (snapshot (list :top top :dir dir
+                             :ref (format "refs/turns/%s/%s" session (lispm-journal--stamp))
+                             :deferred t)))
+        (setf (alist-get (lispm-agent-turn agent) (lispm-agent-snapshots agent)) snapshot)
+        (setf (lispm-agent-snapshots agent)
+              (seq-take (lispm-agent-snapshots agent) lispm-journal-turns))
+        snapshot))))
+
+(defun lispm-journal-needs-begin-p (agent tool input)
+  "Return non-nil if AGENT must complete its turn snapshot before TOOL with INPUT."
+  (when (and (lispm-agent-p agent) (lispm-journal-tool-needs-snapshot-p tool input))
+    (or (let ((snap (lispm-journal--current agent)))
+          (and snap (plist-get snap :deferred)))
+        (lispm-journal-busy-p agent))))
+
+(defun lispm-journal-ensure-begun (agent callback)
+  "Ensure AGENT's deferred turn snapshot has been taken, then call CALLBACK."
+  (let ((snap (lispm-journal--current agent)))
+    (when (and snap (plist-get snap :deferred))
+      (lispm-journal--start-snapshot agent snap))
+    (if (lispm-journal-busy-p agent)
+        (lispm-journal-on-ready agent callback)
+      (funcall callback))))
+
+(defun lispm-journal-run-with-snapshot (agent tool input on-wait on-ready)
+  "Run ON-READY immediately, or after AGENT's lazy turn snapshot finishes."
+  (if (lispm-journal-needs-begin-p agent tool input)
+      (progn (funcall on-wait) (lispm-journal-ensure-begun agent on-ready))
+    (funcall on-ready)))
+
 (defun lispm-journal-begin (agent &optional resumed)
   "Take a snapshot of AGENT's project as its turn begins, if it is in git.
 RESUMED non-nil if the turn is one Emacs stopped in the middle of:
 then it goes on from the snapshot taken as it first began, if any."
   (when-let* (((and lispm-journal-git (executable-find "git")))
-              (top (lispm-journal--top (lispm-agent-root agent))))
+              (top (lispm-journal-top (lispm-agent-root agent))))
     (let* ((session (lispm-agent-id agent))
            (dir (lispm-journal--directory-path (lispm-agent-root agent)
                                                (lispm-agent-workspace agent)))
@@ -613,31 +615,7 @@ then it goes on from the snapshot taken as it first began, if any."
                            :ref (format "refs/turns/%s/%s" session (lispm-journal--stamp)))))
       (setf (alist-get (lispm-agent-turn agent) (lispm-agent-snapshots agent)) snapshot)
       (setf (lispm-agent-snapshots agent) (seq-take (lispm-agent-snapshots agent) lispm-journal-turns))
-      (lispm-journal--take
-       agent snapshot
-       (lambda ()
-         (lispm-journal--ensure-directory-async
-          (lispm-agent-root agent)
-          (lambda (ready-dir)
-            (cond
-             ((not ready-dir)
-              (lispm-journal--taken agent snapshot))
-             (resumed
-              (lispm-journal--records-async
-               ready-dir session
-               (lambda (records)
-                 (let* ((first (car records))
-                        (begun (and first (not (plist-get first :finished)) first)))
-                   (if begun
-                       (progn
-                         (plist-put snapshot :ref (plist-get begun :ref))
-                         (plist-put snapshot :before (plist-get begun :commit))
-                         (plist-put snapshot :unscoped t)
-                         (lispm-journal--taken agent snapshot))
-                     (lispm-journal--begin-snapshot agent top ready-dir snapshot))))))
-             (t
-              (lispm-journal--begin-snapshot agent top ready-dir snapshot))))
-          (lispm-agent-workspace agent)))))))
+      (lispm-journal--start-snapshot agent snapshot resumed))))
 
 (defun lispm-journal-busy-p (agent)
   "Non-nil while a snapshot of AGENT's is being taken.
@@ -771,7 +749,7 @@ Newest first; each record is a plist as `lispm-journal--records'
 gives it, with :dir and :top, and :turn, the turn's number, for a
 turn of this Emacs session.  Only finished turns are listed."
   (when-let* (((and lispm-journal-git (executable-find "git")))
-              (top (lispm-journal--top (lispm-agent-root agent)))
+              (top (lispm-journal-top (lispm-agent-root agent)))
               (dir (let ((dir (lispm-journal--directory-path
                                (lispm-agent-root agent)
                                (lispm-agent-workspace agent))))

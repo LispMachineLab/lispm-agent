@@ -289,21 +289,16 @@ is given up: the session goes on."
   (if (or (lispm-journal-workspace-busy-p agent)
           (lispm-journal-workspace-needed-p agent))
       (lispm-journal-ensure-workspace
-       agent
-       (lambda ()
-         (unless (lispm-journal-workspace-error-p agent)
-           (with-demoted-errors "LispM: taking a snapshot: %S"
-             (lispm-journal-begin agent)))))
-    (with-demoted-errors "LispM: taking a snapshot: %S"
-      (lispm-journal-begin agent)))
+       agent (lambda ()
+               (unless (lispm-journal-workspace-error-p agent)
+                 (with-demoted-errors "LispM: taking a snapshot: %S" (lispm-journal-prepare agent)))))
+    (with-demoted-errors "LispM: taking a snapshot: %S" (lispm-journal-prepare agent)))
   (lispm-turns-request agent))
 
 (defun lispm-turns-wake-waiting (agent &optional turn steps)
   "Resume AGENT's waiting model request for TURN and STEPS, if still current."
-  (when (and (lispm-agent-p agent)
-             (buffer-live-p (lispm-agent-buffer agent))
-             (eq (lispm-agent-state agent) 'requesting)
-             (eq (lispm-agent-activity agent) 'waiting)
+  (when (and (lispm-agent-p agent) (buffer-live-p (lispm-agent-buffer agent))
+             (eq (lispm-agent-state agent) 'requesting) (eq (lispm-agent-activity agent) 'waiting)
              (or (null turn) (eql turn (lispm-agent-turn agent)))
              (or (null steps) (eql steps (lispm-agent-steps agent))))
     (lispm-turns-request agent)))
@@ -731,20 +726,29 @@ tools of MCP servers appear only once the servers have started."
            (lispm--call-conflicts-active-p agent call))
       (plist-put call :status 'run)
       (plist-put call :queued t)
+      (lispm-in-session agent
+        (lispm-transcript-set-state (plist-get call :marker) "APPROVED"))
       (lispm-turns-update-state agent))
      (t
       (plist-put call :status 'run)
       (plist-put call :started t)
       (lispm-in-session agent
         (lispm-transcript-set-state (plist-get call :marker) "RUNNING"))
-      (lispm-turns-update-state agent)
-      (let ((lispm-current-agent agent)
-            (lispm-current-call id)
-            (lispm-kernel-exec-owner (lispm-agent-id agent))
-            (default-directory (lispm-agent-root agent)))
-        (lispm-tool-invoke tool (plist-get call :input)
-                           (lambda (text errorp &optional images)
-                             (lispm-call-finished agent id text errorp images))))))))
+      (let ((input (plist-get call :input)) (turn (lispm-agent-turn agent)))
+        (lispm-journal-run-with-snapshot
+         agent tool input
+         (lambda () (lispm-set-state agent 'acting "taking a snapshot of the project" 'waiting))
+         (lambda ()
+           (when (and (memq (lispm-agent-state agent) '(acting waiting))
+                      (eql (lispm-agent-turn agent) turn)
+                      (gethash id (lispm-agent-pending agent)))
+             (lispm-turns-update-state agent)
+             (let ((lispm-current-agent agent) (lispm-current-call id)
+                   (lispm-kernel-exec-owner (lispm-agent-id agent))
+                   (default-directory (lispm-agent-root agent)))
+               (lispm-tool-invoke tool input
+                                  (lambda (text errorp &optional images)
+                                    (lispm-call-finished agent id text errorp images))))))))))))
 
 (defcustom lispm-debug-tool-errors nil
   "Whether a tool's failure stops its call, for the user to choose how to go on.

@@ -369,5 +369,134 @@
           (should (file-directory-p dirty-path))
           (should (equal (lispm-test--file dirty-path "draft.txt") "unmerged\n")))))))
 
+(ert-deftest lispm-hpma-journal-test-lazy-snapshot-skips-readonly-and-captures-write ()
+  "Lazy snapshots skip read-only / peer-reply turns and capture before first write."
+  (skip-unless (executable-find "git"))
+  (lispm-test-env
+    (let* ((repo (lispm-test--git-repo (file-truename project)))
+           (lispm-journal-lazy t)
+           (snapshot-calls 0))
+      (lispm-test--write (expand-file-name "note.txt" repo) "v1\n")
+      (lispm-test--git repo "add" "note.txt")
+      (lispm-test--git repo "commit" "-q" "-m" "Init note")
+      (lispm-defrole lazy-tester
+        "Lazy snapshot tester."
+        :policy '((write . auto)))
+      (let* ((ag (lispm-start 'lazy-tester repo))
+             (orig-snap (symbol-function 'lispm-journal--snapshot)))
+        (cl-letf (((symbol-function 'lispm-journal--snapshot)
+                   (lambda (&rest args)
+                     (cl-incf snapshot-calls)
+                     (apply orig-snap args))))
+          ;; Turn 1: read-only / peer-reply turn takes ZERO snapshots.
+          (setq lispm-test--scripts
+                `((,(lispm-agent-name ag)
+                   ,(lispm-test--msg "end_turn" (lispm-test--text "Acknowledged.")))))
+          (lispm-tell ag "peer reply")
+          (should (lispm-test--wait (lispm-test--idle-p ag) 10))
+          (should (= snapshot-calls 0))
+          (should-not (lispm-journal-records ag))
+          ;; Turn 2: mutating write_file lazily triggers snapshot BEFORE writing,
+          ;; producing a valid journal diff/undo record on turn end.
+          (setq lispm-test--scripts
+                `((,(lispm-agent-name ag)
+                   ,(lispm-test--msg "tool_use"
+                                     (lispm-test--tool "w1" "write_file"
+                                                       '((why . "edit") (path . "note.txt")
+                                                         (content . "v2\n"))))
+                   ,(lispm-test--msg "end_turn" (lispm-test--text "Updated.")))))
+          (lispm-tell ag "update note")
+          (should (lispm-test--wait
+                   (lambda () (and (funcall (lispm-test--idle-p ag))
+                                   (not (lispm-journal-busy-p ag))))
+                   15))
+          (should (>= snapshot-calls 2))
+          (should (= (length (lispm-journal-records ag)) 1))
+          (should (equal (mapcar (lambda (c) (file-name-nondirectory (cdr c)))
+                                 (lispm-journal-changes (car (lispm-journal-records ag))))
+                         '("note.txt"))))))))
+
+(ert-deftest lispm-hpma-journal-test-multi-repo-container-and-max-files ()
+  "Multi-repo container directories and trees exceeding `lispm-journal-max-files' skip git snapshots."
+  (skip-unless (executable-find "git"))
+  (lispm-test-env
+    ;; 1. Uncommitted container directory holding >=2 nested git repos returns nil from `--top'.
+    (let ((container (file-name-as-directory (expand-file-name "umbrella/" tmp))))
+      (make-directory container t)
+      (lispm-test--git container "init" "-q")
+      (let ((sub1 (expand-file-name "repo-a/" container))
+            (sub2 (expand-file-name "repo-b/" container)))
+        (make-directory sub1 t)
+        (make-directory sub2 t)
+        (lispm-test--git sub1 "init" "-q")
+        (lispm-test--git sub2 "init" "-q")
+        (should (lispm-journal-multi-repo-container-p container))
+        (should-not (lispm-journal-top container))
+        ;; A real single repo inside it still snapshots normally.
+        (lispm-test--write (expand-file-name "a.txt" sub1) "hi\n")
+        (lispm-test--git sub1 "add" "a.txt")
+        (lispm-test--git sub1 "commit" "-q" "-m" "Init a")
+        (should-not (lispm-journal-multi-repo-container-p sub1))
+        (should (equal (lispm-journal-top sub1)
+                       (file-name-as-directory (expand-file-name sub1))))
+        ;; Non-git listing excludes nested git repos and .worktrees.
+        (make-directory (expand-file-name ".worktrees/wt1" container) t)
+        (lispm-test--write (expand-file-name ".worktrees/wt1/x.txt" container) "wt\n")
+        (lispm-test--write (expand-file-name "top.txt" container) "top\n")
+        (let ((listed (lispm-journal-list-non-git-files container)))
+          (should (member "top.txt" listed))
+          (should-not (member "repo-a/a.txt" listed))
+          (should-not (member ".worktrees/wt1/x.txt" listed)))))
+    ;; 2. Trees exceeding `lispm-journal-max-files' skip snapshot cleanly without error.
+    (let* ((repo (lispm-test--git-repo (file-truename project)))
+           (dir (lispm-journal--directory repo))
+           (lispm-journal-max-files 1)
+           (done nil)
+           (got-commit 'unset))
+      (lispm-test--write (expand-file-name "f1.txt" repo) "1\n")
+      (lispm-test--write (expand-file-name "f2.txt" repo) "2\n")
+      (lispm-journal--snapshot
+       repo dir :index (expand-file-name "index-max" dir)
+       :ref "refs/turns/max/1" :message "m" :author "a"
+       :callback (lambda (_tree commit)
+                   (setq got-commit commit done t)))
+      (should (lispm-test--wait (lambda () done) 10))
+      (should (null got-commit)))))
+
+(ert-deftest lispm-hpma-journal-test-lazy-snapshot-approving-one-of-two-waiting-calls ()
+  "Approving the first of two conflicting mutating calls while state is `waiting'
+executes both calls in sequence instead of stranding the first call."
+  (skip-unless (executable-find "git"))
+  (lispm-test-env
+    (let* ((repo (lispm-test--git-repo (file-truename project)))
+           (lispm-journal-lazy t))
+      (lispm-test--write (expand-file-name "seq.txt" repo) "aaa\nbbb\n")
+      (lispm-test--git repo "add" "seq.txt")
+      (lispm-test--git repo "commit" "-q" "-m" "Init seq")
+      (lispm-defrole ask-writer
+        "Writer requiring approval."
+        :policy '((write . ask)))
+      (let ((ag (lispm-start 'ask-writer repo)))
+        (setq lispm-test--scripts
+              `((,(lispm-agent-name ag)
+                 ,(lispm-test--msg "tool_use"
+                                   (lispm-test--tool "e1" "edit_file"
+                                                     '((why . "first") (path . "seq.txt")
+                                                       (old_text . "aaa") (new_text . "AAA")))
+                                   (lispm-test--tool "e2" "edit_file"
+                                                     '((why . "second") (path . "seq.txt")
+                                                       (old_text . "bbb") (new_text . "BBB"))))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Both edited.")))))
+        (lispm-tell ag "edit both lines")
+        (should (lispm-test--wait (lambda () (eq (lispm-agent-state ag) 'waiting)) 10))
+        ;; Approve e1 while e2 is still `ask' (agent remains in `waiting' state).
+        (lispm-approve-for ag "e1")
+        (lispm-approve-for ag "e2")
+        (should (lispm-test--wait
+                 (lambda () (and (funcall (lispm-test--idle-p ag))
+                                 (not (lispm-journal-busy-p ag))))
+                 15))
+        (should (equal (lispm-test--file repo "seq.txt") "AAA\nBBB\n"))))))
+
 (provide 'lispm-hpma-journal-test)
 ;;; lispm-hpma-journal-test.el ends here
