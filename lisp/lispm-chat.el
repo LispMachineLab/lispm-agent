@@ -714,7 +714,8 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (add-hook 'kill-buffer-hook #'lispm-chat--killed nil t)
   (add-hook 'window-size-change-functions #'lispm-chat--resized nil t)
   (add-hook 'display-line-numbers-mode-hook #'lispm-chat--resized nil t)
-  (let ((inhibit-read-only t))
+  (let ((inhibit-read-only t)
+        (buffer-undo-list t))
     (erase-buffer)
     (insert (propertize lispm-chat-prompt 'face 'lispm-chat-accent 'read-only t
                         'field 'lispm-chat-prompt

@@ -535,33 +535,65 @@ ITEMS are the session's items, where the call's preview is."
   "Non-nil when new output arrived while the chat window was scrolled up.")
 
 
-(defun lispm-chat--shift-undo (undo-list delta threshold)
-  "Shift UNDO-LIST positions at or after THRESHOLD by DELTA.
-Returns an undo list preserving user input edits after `lispm-chat-redraw-now'."
-  (cond
-   ((not (listp undo-list)) undo-list)
-   ((zerop delta) undo-list)
-   (t
-    (let ((shift-pos (lambda (p) (if (< p 0) (- (+ (- p) delta)) (+ p delta))))
-          out)
-      (dolist (item undo-list)
-        (let ((shifted
-               (cond
-                ((null item) nil)
-                ((integerp item)
-                 (when (>= (abs item) threshold)
-                   (funcall shift-pos item)))
-                ((and (consp item) (integerp (car item)) (integerp (cdr item)))
-                 (when (>= (car item) threshold)
-                   (cons (+ (car item) delta) (+ (cdr item) delta))))
-                ((and (consp item) (stringp (car item)) (integerp (cdr item)))
-                 (when (>= (abs (cdr item)) threshold)
-                   (cons (car item) (funcall shift-pos (cdr item)))))
-                ((and (consp item) (eq (car item) t)) item)
-                ((and (consp item) (markerp (car item)) (integerp (cdr item))) item))))
-          (when (or shifted (and (null item) out (car out)))
-            (push shifted out))))
-      (nreverse out)))))
+(defun lispm-chat--shift-entry (entry delta threshold)
+  "Move draft undo ENTRY at or past THRESHOLD by DELTA characters."
+  (pcase entry
+    ((pred integerp)
+     (and (>= entry threshold) (+ entry delta)))
+    (`(,(and beg (pred integerp)) . ,(and end (pred integerp)))
+     (and (>= beg threshold) (cons (+ beg delta) (+ end delta))))
+    (`(,(and text (pred stringp)) . ,(and pos (pred integerp)))
+     (and (>= (abs pos) threshold)
+          (cons text (if (< pos 0) (- pos delta) (+ pos delta)))))
+    (`(nil ,property ,value ,beg . ,end)
+     (and (>= beg threshold)
+          (cl-list* nil property value (+ beg delta) (+ end delta))))
+    (`(apply ,(and n (pred integerp)) ,beg ,end . ,rest)
+     (and (>= beg threshold)
+          (append (list 'apply n (+ beg delta) (+ end delta)) rest)))
+    (_ entry)))
+
+(defun lispm-chat--shift-undo (undo-list delta threshold &optional in-place)
+  "Move draft edits in UNDO-LIST at or past THRESHOLD by DELTA.
+With IN-PLACE, update the buffer's own list cells.  Emacs keys redo
+records by cell identity and keeps pending undos as tails of that list.
+Keep leading undo boundaries, including one just before a new edit."
+  (if (or (not (consp undo-list)) (zerop delta))
+      undo-list
+    (let ((result (if in-place undo-list (copy-sequence undo-list)))
+          previous)
+      (cl-loop for cell on result
+               for entry = (car cell)
+               for shifted = (lispm-chat--shift-entry entry delta threshold)
+               do (cond
+                   ((or shifted (null entry))
+                    (setcar cell shifted)
+                    (setq previous cell))
+                   (previous (setcdr previous (cdr cell)))
+                   (t (setq result (cdr cell)))))
+      result)))
+
+(defun lispm-chat--replace-output (pos new)
+  "Replace the drawn suffix from POS with NEW, leaving draft history intact."
+  (let ((old-input (marker-position lispm-chat-input-start))
+        (old-mark (mark t))
+        (old-prompt (marker-position lispm-chat-prompt-start)))
+    (let ((buffer-undo-list t)
+          (deactivate-mark nil)
+          (inhibit-read-only t)
+          (inhibit-modification-hooks t))
+      (save-excursion
+        (delete-region pos lispm-chat-prompt-start)
+        (goto-char pos)
+        (apply #'insert new)))
+    ;; A mark in the draft tracks the insertion automatically.  A mark in
+    ;; the changing reply collapsed to POS when its old text was deleted.
+    (when (and old-mark (<= pos old-mark) (< old-mark old-prompt))
+      (set-marker (mark-marker) (min old-mark lispm-chat-prompt-start)))
+    (setq buffer-undo-list
+          (lispm-chat--shift-undo buffer-undo-list
+                                  (- lispm-chat-input-start old-input)
+                                  old-input t))))
 
 (defun lispm-chat-redraw-now ()
   "Bring the current chat up to date, from the first string that changed."
@@ -573,12 +605,7 @@ Returns an undo list preserving user input edits after `lispm-chat-redraw-now'."
     (while (and old new (equal-including-properties (car old) (car new)))
       (setq pos (+ pos (length (car old))) old (cdr old) new (cdr new)))
     (when (or old new)
-      (let* ((inhibit-read-only t)
-             (inhibit-modification-hooks t)
-             (old-prompt (marker-position lispm-chat-prompt-start))
-             (saved-undo buffer-undo-list)
-             (buffer-undo-list t)
-             (windows (mapcar (lambda (w)
+      (let* ((windows (mapcar (lambda (w)
                                 (let* ((p (window-point w))
                                        (in-in (>= p lispm-chat-input-start))
                                        (at-bot (and (not (and (eq w (selected-window))
@@ -593,10 +620,7 @@ Returns an undo list preserving user input edits after `lispm-chat-redraw-now'."
              (in-input (>= (point) lispm-chat-input-start))
              (from-end (- (point-max) (point)))
              (here (point)))
-        (save-excursion
-          (delete-region pos lispm-chat-prompt-start)
-          (goto-char pos)
-          (apply #'insert new))
+        (lispm-chat--replace-output pos new)
         (goto-char (if in-input (- (point-max) from-end) (min here lispm-chat-prompt-start)))
         (pcase-dolist (`(,w ,w-in ,w-bot ,end) windows)
           (cond
@@ -611,11 +635,7 @@ Returns an undo list preserving user input edits after `lispm-chat-redraw-now'."
             (lispm-chat-follow w))
            (t
             (setq lispm-chat-unseen-output t)
-            (set-window-point w (min (window-point w) lispm-chat-prompt-start)))))
-        (setq buffer-undo-list
-              (lispm-chat--shift-undo saved-undo
-                                      (- (marker-position lispm-chat-prompt-start) old-prompt)
-                                      old-prompt))))
+            (set-window-point w (min (window-point w) lispm-chat-prompt-start)))))))
     (setq lispm-chat-drawn strings)
     (when lispm-chat-update-footer-function
       (funcall lispm-chat-update-footer-function))

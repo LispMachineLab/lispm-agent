@@ -198,6 +198,80 @@ name; long results are cut to a few lines and say how many more there are."
       (lispm-turns-live-delete agent)
       (should-not (string-match-p "Partial" (lispm-test--chat-text chat))))))
 
+(ert-deftest lispm-test-chat-shift-undo-keeps-boundaries-and-input ()
+  "Move draft properties and deletions without editing a borrowed undo list."
+  (let ((entries '(nil 10 ("a" . -11) (nil face italic 10 . 14)
+                       (apply 1 10 11 ignore) nil)))
+    (should (equal (lispm-chat--shift-undo entries -3 10)
+                   '(nil 7 ("a" . -8) (nil face italic 7 . 11)
+                         (apply 1 7 8 ignore) nil)))
+    (should (= (cadr entries) 10))
+    (should (eq (lispm-chat--shift-undo t 3 10) t))))
+
+(ert-deftest lispm-test-chat-streaming-draft-undo-redo ()
+  "Preserve draft edits and redo records while output grows and shrinks."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (lispm--live-begin agent)
+        (lispm--live-insert agent 'text "Start")
+        (lispm-chat-redraw chat)
+        (goto-char (point-max))
+        (insert "text")
+        (undo-boundary)
+        (insert "x")
+        (undo-boundary)
+        (lispm--live-insert agent 'text "y")
+        (lispm-chat-redraw chat)
+        (undo-only 1)
+        (should (equal (lispm-chat--input) "text"))
+        (undo-boundary)
+        (lispm--live-insert agent 'text (make-string 150 ?a))
+        (lispm-chat-redraw chat)
+        (let ((visible (buffer-substring (point-min) lispm-chat-input-start)))
+          (undo-redo 1)
+          (should (equal (lispm-chat--input) "textx"))
+          (should (equal-including-properties
+                   visible (buffer-substring (point-min) lispm-chat-input-start))))
+        (undo-boundary)
+        (lispm-turns-live-delete agent)
+        (lispm-chat-redraw chat)
+        (undo-only 1)
+        (should (equal (lispm-chat--input) "text"))
+        (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-streaming-keeps-draft-and-output-selections ()
+  "Preserve point and mark in a draft and in the unchanged live prefix."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (transient-mark-mode t))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (lispm--live-begin agent)
+        (lispm--live-insert agent 'text "A sentence. More text follows.")
+        (lispm-chat-redraw chat)
+        (lispm-chat-set-input "draft message")
+        (goto-char (+ lispm-chat-input-start 2))
+        (push-mark (+ lispm-chat-input-start 6) t t)
+        (lispm--live-insert agent 'text " That is all.")
+        (lispm-chat-redraw chat)
+        (should (= (point) (+ lispm-chat-input-start 2)))
+        (should (= (mark) (+ lispm-chat-input-start 6)))
+        (goto-char (point-min))
+        (search-forward "sentence")
+        (push-mark (- (point) 8) t t)
+        (let ((deactivate-mark nil))
+          (lispm--live-insert agent 'text " One more thought.")
+          (lispm-chat-redraw chat)
+          (should-not deactivate-mark))
+        (should (region-active-p))
+        (should (equal (buffer-substring-no-properties
+                        (region-beginning) (region-end)) "sentence"))
+        (lispm-chat-set-input "")))))
+
 (ert-deftest lispm-test-live-segments ()
   "What streams into a response is read back as it came, each piece of its
 kind; a call being written also says so as the agent's activity."
