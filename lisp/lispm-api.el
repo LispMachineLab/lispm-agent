@@ -151,7 +151,10 @@ or `/messages' paths (preserving `/v1' for `openai'), and strips trailing
           ((and (consp key) (eq (car key) 'secret))
            (or (lispm-secret-get (cdr key))
                (user-error "No API key: LispM's secret store has none for %s" (cdr key))))
-          ((functionp key) (funcall key))
+          ((functionp key)
+           (condition-case nil
+               (funcall key backend)
+             (wrong-number-of-arguments (funcall key))))
           (t (user-error "Bad :key in backend: %S" key)))))
 
 (defun lispm-api-request (backend model effort system tools messages)
@@ -240,13 +243,37 @@ It is fed on stdin, so keys stay off the command line."
               (colon (string-search ":" header)))
     (downcase (string-trim (substring header 0 colon)))))
 
+(defun lispm-api--header-value (header)
+  "Return the trimmed value portion of HTTP HEADER string, or empty string."
+  (if-let* (((stringp header))
+            (colon (string-search ":" header)))
+      (string-trim (substring header (1+ colon)))
+    ""))
+
 (defun lispm-api--merge-headers (defaults overrides)
-  "Merge DEFAULTS and OVERRIDES HTTP header lists; OVERRIDES win by name."
-  (let ((override-names (delq nil (mapcar #'lispm-api--header-name overrides))))
+  "Merge DEFAULTS and OVERRIDES HTTP header lists; OVERRIDES win by name.
+Comma-separated `anthropic-beta' headers are combined instead of clobbered."
+  (let* ((override-names (delq nil (mapcar #'lispm-api--header-name overrides)))
+         (default-betas
+          (delq nil (mapcar (lambda (h)
+                              (when (equal (lispm-api--header-name h) "anthropic-beta")
+                                (lispm-api--header-value h)))
+                            defaults)))
+         (merged-overrides
+          (mapcar (lambda (h)
+                    (if (and default-betas
+                             (equal (lispm-api--header-name h) "anthropic-beta"))
+                        (let* ((parts (append
+                                       (mapcan (lambda (s) (split-string s "," t "[ \t]+"))
+                                               default-betas)
+                                       (split-string (lispm-api--header-value h) "," t "[ \t]+"))))
+                          (concat "anthropic-beta: " (string-join (delete-dups parts) ",")))
+                      h))
+                  overrides)))
     (append (seq-remove (lambda (h)
                           (member (lispm-api--header-name h) override-names))
                         defaults)
-            overrides)))
+            merged-overrides)))
 
 (defun lispm-api--backend-headers (backend)
   "Return extra HTTP header strings configured on BACKEND."

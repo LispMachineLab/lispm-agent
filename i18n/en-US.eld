@@ -7,4 +7,5 @@
 
 (:name "English (US)"
  :messages
- (("Cancelled" . "Canceled")))
+ (("Cancelled" . "Canceled")
+  ("%s login cancelled: no authorization code provided." . "%s login canceled: no authorization code provided.")))

@@ -50,7 +50,7 @@
           "lispm-agents-bridge"
           "lispm-mcp-server" "lispm-ground" "lispm-presentations"
           "lispm-inspect" "lispm-agents-roster" "lispm-settings"
-          "lispm-grok-oauth" "lispm-backend-form" "lispm-config-forms" "lispm-runtime-tools" "lispm-session-tools"
+          "lispm-oauth" "lispm-oauth-flows" "lispm-oauth-providers" "lispm-backend-form" "lispm-config-forms" "lispm-runtime-tools" "lispm-session-tools"
           "lispm-process-tools"))
     (4 . ("lispm-stage" "lispm-edits" "lispm-spotlight" "lispm-stage-runner"
           "lispm-shell-stage" "lispm-eval-stage" "lispm-chat-items"
