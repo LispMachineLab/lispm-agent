@@ -89,6 +89,9 @@
 (defvar-local lispm-chat--draft-revision 0
   "Revision of the input, unaffected by changes to the transcript.")
 
+(defvar-local lispm-chat--before-change-tick nil
+  "Character tick immediately before the current change.")
+
 (defvar lispm-chat--*pending-drafts* nil
   "Pairs of chat buffer and draft revision being submitted on this call stack.")
 
@@ -178,9 +181,15 @@ then no menu shows."
               (window (get-buffer-window (current-buffer))))
     (lispm-chat-follow window (+ 3 (min (length menu) lispm-chat-menu-lines)))))
 
+(defun lispm-chat--before-input-change (_beg _end)
+  "Save the character tick to distinguish typing from text property changes."
+  ;; A transcript redraw can advance the tick between edits with hooks inhibited.
+  (setq lispm-chat--before-change-tick (buffer-chars-modified-tick)))
+
 (defun lispm-chat--input-changed (beg _end _old-length)
   "Record an input edit at BEG and reset the command menu."
-  (when (and lispm-chat-input-start (>= beg lispm-chat-input-start))
+  (when (and lispm-chat-input-start (>= beg lispm-chat-input-start)
+             (not (eql lispm-chat--before-change-tick (buffer-chars-modified-tick))))
     (cl-incf lispm-chat--draft-revision)
     (setq lispm-chat--menu-choice 0))
   (lispm-chat--update-footer))
@@ -732,6 +741,7 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (setq-local dnd-protocol-alist (cons '("\\`file:" . lispm-chat--drop) dnd-protocol-alist))
   (add-hook 'context-menu-functions #'lispm-chat-context-menu nil t)
   (add-hook 'completion-at-point-functions #'lispm-chat-complete nil t)
+  (add-hook 'before-change-functions #'lispm-chat--before-input-change nil t)
   (add-hook 'after-change-functions #'lispm-chat--input-changed nil t)
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)
   (add-hook 'post-command-hook #'lispm-chat--schedule-jump-bars nil t)

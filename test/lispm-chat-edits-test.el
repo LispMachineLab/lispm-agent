@@ -456,6 +456,31 @@ name; long results are cut to a few lines and say how many more there are."
           (should (equal lispm-chat--history '("Once")))
           (should (= (length (lispm-agent-inbox agent)) 1)))))))
 
+(ert-deftest lispm-test-chat-style-change-during-enqueue-is-not-a-new-draft ()
+  "Restyling the input during notification must not leave it ready to resend."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (setq lispm-chat--history '("Earlier"))
+        (execute-kbd-macro "Hello")
+        (execute-kbd-macro (kbd "M-p"))
+        (should (equal (lispm-chat--input) "Earlier"))
+        (execute-kbd-macro (kbd "M-n"))
+        (should (equal (lispm-chat--input) "Hello"))
+        (let ((lispm-change-functions
+               (list (lambda (_agent _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (lispm-chat-redraw chat)
+                         (with-current-buffer chat
+                           (put-text-property lispm-chat-input-start (point-max) 'face 'bold)))))))
+          (call-interactively (key-binding (kbd "RET"))))
+        (should (equal (lispm-chat--input) ""))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (= (length (lispm-agent-inbox agent)) 1))
+        (should (equal lispm-chat--history '("Hello" "Earlier")))))))
+
 (ert-deftest lispm-test-chat-nested-sends-distinguish-draft-revisions ()
   "Other chats and freshly written drafts can send during notification."
   (lispm-test-env
