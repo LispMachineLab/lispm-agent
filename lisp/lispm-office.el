@@ -217,6 +217,8 @@
                             (and (buffer-live-p v) v))))
          (origin (or chat (current-buffer)))
          (scope (lispm-office-scope-buffer-directory origin))
+         ;; A peer tab must not use the host's workspace/file display policy.
+         (lispm-office-display-function #'lispm-switch-to-buffer-in-place)
          (office (lispm-office scope)))
     (when (buffer-live-p office)
       (with-current-buffer office
@@ -235,7 +237,7 @@
             (rename-buffer (file-name-nondirectory buffer-file-name) t))
           (when (fboundp 'lispm-session-refresh-display)
             (lispm-session-refresh-display)))
-        (switch-to-buffer buf)
+        (lispm-switch-to-buffer-in-place buf)
         buf))))
 
 (defun lispm-office--switch-to-conversation ()
@@ -243,7 +245,7 @@
   (interactive)
   (if (and (bound-and-true-p lispm-session-mode)
            (bound-and-true-p lispm-session-agent))
-      (switch-to-buffer (lispm-chat lispm-session-agent))
+      (lispm-switch-to-buffer-in-place (lispm-chat lispm-session-agent))
     (let* ((records (lispm-office-scope-records lispm-office-scope))
            (selected-buf (and lispm-office--selected
                               (lispm-office-scope-conversation-buffer
@@ -257,7 +259,7 @@
                                      (and (buffer-live-p buf) buf)))
                                  records))))
       (if (buffer-live-p target)
-          (lispm-agents-show target)
+          (lispm-switch-to-buffer-in-place target)
         (message "%s" (lispm-tr "No active conversation in this Office scope"))))))
 
 (defun lispm-office-switch ()

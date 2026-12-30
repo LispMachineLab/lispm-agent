@@ -533,6 +533,85 @@
                                  (string-match-p "113970c5" (overlay-get ov 'after-string))))
                           (overlays-in (point-min) (point-max))))))))
 
+(ert-deftest lispm-merkle-test-new-session-tabs-in-dedicated-window ()
+  "New sessions and Transcript round trips stay in their dedicated app window."
+  (lispm-test-env
+    (save-window-excursion
+      (let* ((default-directory project)
+             (lispm-interface 'chat)
+             (lispm-office-enabled t)
+             (lispm-office-show-tabs t)
+             (agent (lispm-start))
+             (chat (lispm-chat agent))
+             (window (selected-window)))
+        (switch-to-buffer chat)
+        (set-window-dedicated-p window t)
+        (unwind-protect
+            (dolist (standing '(nil t))
+              (setf (lispm-agent-standing agent) standing)
+              (let ((old-id (lispm-agent-id agent))
+                    (count (length (window-list))))
+                (lispm-new-session)
+                (setq agent lispm-chat-agent
+                      chat (lispm-agent-view agent))
+                (should-not (equal old-id (lispm-agent-id agent)))
+                (should (= count (length (window-list))))
+                ;; A second session exists, but must never become the tab target.
+                (lispm-start)
+                (dolist (via-command '(nil t))
+                  (if via-command
+                      (lispm-chat-transcript agent)
+                    (let* ((row (lispm-office--header-line))
+                           (idx (text-property-any 0 (length row)
+                                                   'lispm-office-tab 'transcript row)))
+                      (lispm-office--click-header-tab
+                       (list 'mouse-1 (list window 'header-line '(0 . 0) 0
+                                            (cons row idx))))))
+                  (should (= count (length (window-list))))
+                  (should (eq (window-buffer window) (lispm-agent-buffer agent)))
+                  (should (eq (buffer-local-value 'lispm-session-agent
+                                                   (window-buffer window)) agent))
+                  (should (eq (window-dedicated-p window) t))
+                  ;; Mouse dispatch restores the caller's current buffer.
+                  (set-buffer (window-buffer window))
+                  (lispm-office--switch-to-conversation)
+                  (should (eq (window-buffer window) chat))
+                  (should (eq lispm-chat-agent agent))
+                  (should (= count (length (window-list))))
+                  (should (eq (window-dedicated-p window) t)))))
+          (set-window-dedicated-p window nil))))))
+
+(ert-deftest lispm-merkle-test-office-tabs-bypass-host-display-policy ()
+  "Transcript/Office/Conversation tabs never invoke workspace display actions."
+  (lispm-test-env
+    (save-window-excursion
+      (let* ((default-directory project)
+             (agent (lispm-start))
+             (chat (lispm-chat agent))
+             (window (selected-window))
+             (count (length (window-list)))
+             (lispm-agents-work-display-function
+              (lambda (&rest _) (ert-fail "Tab invoked host workspace display")))
+             (lispm-agents-show-function
+              (lambda (&rest _) (ert-fail "Tab invoked session display"))))
+        (switch-to-buffer chat)
+        (set-window-dedicated-p window t)
+        (unwind-protect
+            (dotimes (_ 2)
+              (lispm-office--switch-to-transcript)
+              (lispm-office--switch-to-office)
+              (should (derived-mode-p 'lispm-office-mode))
+              (should (= count (length (window-list))))
+              (should (eq (window-dedicated-p window) t))
+              (lispm-office--switch-to-transcript)
+              (should (eq (current-buffer) (lispm-agent-buffer agent)))
+              (lispm-office--switch-to-office)
+              (lispm-office--switch-to-conversation)
+              (should (eq (current-buffer) chat))
+              (should (= count (length (window-list))))
+              (should (eq (window-dedicated-p window) t)))
+          (set-window-dedicated-p window nil))))))
+
 (ert-deftest lispm-merkle-test-dag-parallel-nested-and-crisscross ()
   "Commit DAG handles parallel branches, nested forks, criss-cross syncs, and Org * Merge."
   (lispm-test-env
