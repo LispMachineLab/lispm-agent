@@ -82,6 +82,9 @@
 (defvar-local lispm-office--view-mode 'auto
   "Render mode preference: `auto', `svg', or `text'.")
 
+(defvar-local lispm-office--text-view nil
+  "Non-nil when the current rendering uses rows, including the SVG fallback.")
+
 (defvar-local lispm-office--phase 0
   "Current animation tick counter for worker sprites.")
 
@@ -382,8 +385,12 @@
                     loaded t))
             (lispm-office--render snapshot))
            ((and lispm-office--plan
-                 (not (equal lispm-office--drawn-size (lispm-office--scene-size))))
-            ;; Geometry changes need neither a roster query nor a layout write.
+                 (or (not (equal lispm-office--drawn-size (lispm-office--scene-size)))
+                     ;; Equal-sized panes can have different highlighted rows.
+                     (and lispm-office--text-view
+                          (eq buffer (window-buffer))
+                          (not (equal lispm-office--selected
+                                      (lispm-office--current-member))))))
             (lispm-office--redraw-view))))))))
 
 (defun lispm-office--tick ()
@@ -489,20 +496,49 @@
 
 (defun lispm-office--current-member ()
   "Return the stable key at point in text view or the selected desk."
-  (or (get-text-property (point) 'lispm-office-key) lispm-office--selected))
+  (if lispm-office--text-view
+      (get-text-property (point) 'lispm-office-key)
+    lispm-office--selected))
 
 (defun lispm-office--redraw-view ()
   "Redraw the same plan with the member currently under point selected."
   (setq lispm-office--selected (lispm-office--current-member))
   (lispm-office--draw-current))
 
-(defun lispm-office--restore-member (column)
-  "Locate the selected text row by key and restore COLUMN within it."
-  (goto-char (point-min))
-  (when-let* ((key lispm-office--selected)
+(defun lispm-office--row-anchor (pos)
+  "Return the member key and intra-row offset at POS, or nil on a heading."
+  (when-let* ((key (get-text-property pos 'lispm-office-key)))
+    (save-excursion
+      (goto-char pos)
+      (cons key (- pos (line-beginning-position))))))
+
+(defun lispm-office--row-position (anchor)
+  "Resolve ANCHOR in the new rows, falling back to the inert title."
+  (save-excursion
+    (goto-char (point-min))
+    (if-let* ((key (car anchor))
               (match (text-property-search-forward 'lispm-office-key key t)))
-    (goto-char (prop-match-beginning match))
-    (goto-char (min (+ (point) column) (line-end-position)))))
+        (progn
+          (goto-char (prop-match-beginning match))
+          (min (+ (point) (cdr anchor)) (line-end-position)))
+      (point-min))))
+
+(defun lispm-office--window-state (window)
+  "Remember WINDOW's own point and viewport before erasing the text."
+  (if lispm-office--text-view
+      (list window (lispm-office--row-anchor (window-point window))
+            (lispm-office--row-anchor (window-start window)))
+    ;; First display, including hosts that leave another pane selected.
+    (list window (cons lispm-office--selected 0) nil)))
+
+(defun lispm-office--restore-windows (windows column)
+  "Restore WINDOWS after drawing, using COLUMN for the active member."
+  (goto-char (lispm-office--row-position (cons lispm-office--selected column)))
+  (pcase-dolist (`(,window ,cursor ,start) windows)
+    (unless (eq window (selected-window))
+      (set-window-point window (lispm-office--row-position cursor)))
+    (when start
+      (set-window-start window (lispm-office--row-position start) t))))
 
 (defun lispm-office--draw-current ()
   "Draw the already-reconciled `lispm-office--plan' into this buffer."
@@ -528,7 +564,16 @@
                  display-plan :selected lispm-office--selected
                  :scale scale :phase lispm-office--phase
                  :room-id lispm-office--room-id :events events
-                 :visits visits :now now)))
+                 :visits visits :now now))
+         ;; A focused map only points back to itself.  Use clickable
+         ;; text rows until individual desks fit again.
+         (rows (and (plist-get plan :nodes)
+                    (or (not (lispm-office--graphic-p))
+                        (and lispm-office--room-id
+                             (eq (lispm-ui-scene-frame-level frame) 'map)))))
+         (windows (when rows
+                    (mapcar #'lispm-office--window-state
+                            (get-buffer-window-list (current-buffer) nil t)))))
     (erase-buffer)
     (let ((count (length (plist-get plan :nodes)))
           (scope-label (lispm-office-scope-label lispm-office-scope)))
@@ -544,10 +589,7 @@
                (concat (lispm-tr "No live agents in this scope yet. Press `a' for All Projects, `?' for legend, or start an agent.")
                        "\n")
                'face 'shadow)))
-     ((and (lispm-office--graphic-p)
-           ;; A focused map only points back to itself.  Use clickable
-           ;; text rows until individual desks fit again.
-           (not (and lispm-office--room-id (eq (lispm-ui-scene-frame-level frame) 'map))))
+     ((not rows)
       (insert (propertize " "
                           'display (lispm-ui-svg-image (lispm-ui-scene-frame-svg frame))
                           'keymap lispm-office--scene-map
@@ -559,8 +601,11 @@
          display-plan lispm-office--selected lispm-office--room-id
          'lispm-office-key 'lispm-office-room)
         (put-text-property start (point) 'keymap lispm-office--scene-map))))
-    (lispm-office--restore-member column)
-    (setq lispm-office--frame frame
+    (if rows
+        (lispm-office--restore-windows windows column)
+      (goto-char (point-min)))
+    (setq lispm-office--text-view rows
+          lispm-office--frame frame
           lispm-office--drawn-size size
           lispm-office--dirty nil
           mode-line-process (format " [%s]" (lispm-office-scope-label lispm-office-scope)))))

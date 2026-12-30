@@ -331,6 +331,85 @@
                 (lispm-office-refresh)
                 (should-error (lispm-office--key-at-point) :type 'user-error)))))))))
 
+(ert-deftest lispm-office-test-split-panes-keep-action-targets ()
+  "Refitting one pane must not redirect actions in the other pane."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (save-window-excursion
+        (let ((members (lispm-office-test--members project 4))
+              (lispm-office-display-function #'switch-to-buffer)
+              approved aborted)
+          (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members))
+                    ((symbol-function 'lispm-office-action-approve)
+                     (lambda (key) (setq approved key)))
+                    ((symbol-function 'lispm-office-action-abort)
+                     (lambda (key) (setq aborted key))))
+            (lispm-office-open-project project)
+            (setq lispm-office--view-mode 'text)
+            (let* ((left (selected-window))
+                   (right (split-window-right)))
+              (lispm-office--redraw-view)
+              (goto-char (point-min))
+              (search-forward "Task 2")
+              (set-window-start left (line-beginning-position))
+              (let ((column (current-column)))
+                (select-window right)
+                (goto-char (point-min))
+                (search-forward "Task 3")
+                (window-resize right -4 t)
+                (run-hooks 'window-state-change-hook)
+                (select-window left)
+                (run-hooks 'window-state-change-hook)
+                (call-interactively (key-binding (kbd "y")))
+                (should (equal approved '(demo "task-2")))
+                (should (= column (current-column)))
+                (should (= (window-start left) (line-beginning-position)))
+                (select-window right)
+                (call-interactively (key-binding (kbd "x")))
+                (should (equal aborted '(demo "task-3")))
+                ;; Losing the left target must not expose the right one.
+                (setq members (cddr members))
+                (lispm-office-refresh)
+                (select-window left)
+                (should-error (lispm-office-abort) :type 'user-error)
+                (should-error (lispm-office-approve) :type 'user-error)))))))))
+
+(ert-deftest lispm-office-test-background-pane-has-its-own-point ()
+  "An unfocused pane starts on a desk and keeps its target through refresh."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (save-window-excursion
+        (let* ((members (lispm-office-test--members project 3))
+               (pane (split-window-right))
+               (lispm-office-display-function
+                (lambda (buffer) (set-window-buffer pane buffer))))
+          (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members))
+                    ((symbol-function 'lispm-office--graphic-p) #'ignore))
+            (with-current-buffer (lispm-office-open-project project)
+              (should (equal (get-text-property (window-point pane) 'lispm-office-key)
+                             '(demo "task-1")))
+              (with-selected-window pane
+                (search-forward "Task 2"))
+              (setq members (cdr members))
+              (lispm-office-refresh)
+              (with-selected-window pane
+                (should (equal (lispm-office--key-at-point) '(demo "task-2")))))))))))
+
+(ert-deftest lispm-office-test-text-heading-is-inert ()
+  "A text heading cannot approve or abort the last selected desk."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (let ((members (lispm-office-test--members project 2)))
+        (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members)))
+          (with-current-buffer (lispm-office-open-project project)
+            (setq lispm-office--view-mode 'text)
+            (lispm-office--draw-current)
+            (should (lispm-office--key-at-point))
+            (goto-char (point-min))
+            (should-error (lispm-office--key-at-point) :type 'user-error)
+            (lispm-office-refresh)
+            (should-error (lispm-office--key-at-point) :type 'user-error)))))))
+
 (ert-deftest lispm-office-test-default-on-tabs-and-zero-idle-overhead ()
   "Office is enabled by default, attaches chat tabs passively, and toggles off."
   (lispm-test-env
