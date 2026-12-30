@@ -34,6 +34,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'text-property-search)
 (require 'lispm-i18n)
 (require 'lispm-kit-commands)
 (require 'lispm-ui-base)
@@ -101,6 +102,9 @@
 
 (defvar-local lispm-office--frame nil
   "Latest immutable `lispm-ui-scene-frame' coupling SVG and hit regions.")
+
+(defvar-local lispm-office--drawn-size nil
+  "Available scene size in pixels at the last successful draw.")
 
 (defvar-local lispm-office--dirty t
   "Non-nil when this Office buffer needs redraw when visible.")
@@ -366,18 +370,21 @@
                     lispm-office--events)))
 
 (defun lispm-office--visible ()
-  "Redraw dirty visible Office buffers from one shared roster snapshot."
-  (let ((snapshot nil)
-        (loaded nil))
+  "Refresh changed rosters and refit static Office scenes on window changes."
+  (let (snapshot loaded)
     (dolist (buffer lispm-office--buffers)
-      (when (and (buffer-live-p buffer)
-                 (get-buffer-window buffer 'visible)
-                 (buffer-local-value 'lispm-office--dirty buffer))
-        (unless loaded
-          (setq snapshot (lispm-agents-roster)
-                loaded t))
+      (when (and (buffer-live-p buffer) (get-buffer-window buffer 'visible))
         (with-current-buffer buffer
-          (lispm-office--render snapshot))))))
+          (cond
+           (lispm-office--dirty
+            (unless loaded
+              (setq snapshot (lispm-agents-roster)
+                    loaded t))
+            (lispm-office--render snapshot))
+           ((and lispm-office--plan
+                 (not (equal lispm-office--drawn-size (lispm-office--scene-size))))
+            ;; Geometry changes need neither a roster query nor a layout write.
+            (lispm-office--redraw-view))))))))
 
 (defun lispm-office--tick ()
   "Advance animation phase only in visible Office buffers with active work."
@@ -387,7 +394,7 @@
       (with-current-buffer buffer
         (when (lispm-office--animated-p)
           (cl-incf lispm-office--phase)
-          (lispm-office--draw-current))))))
+          (lispm-office--redraw-view))))))
 
 (defun lispm-office--roster-changed (_keys _fields &optional event)
   "Mark Office buffers dirty and enqueue transient scene EVENT envelopes."
@@ -439,27 +446,53 @@
   "<mouse-3>" #'lispm-office-mouse-inspect)
 
 (defun lispm-office--target-size ()
-  "Return pixel `(WIDTH . HEIGHT)' of the window displaying this Office."
+  "Return the actual body size of this Office window in pixels."
   (if-let* ((window (get-buffer-window (current-buffer) 'visible)))
-      (cons (max 240 (window-body-width window t))
-            (max 200 (window-body-height window t)))
+      (cons (max 1 (window-body-width window t))
+            (max 1 (window-body-height window t)))
+    ;; An embedding host can defer display.  Its first window change refits
+    ;; the prepared frame even when all members are idle.
     '(880 . 560)))
 
-(defun lispm-office--compose-inputs (plan)
-  "Compute `(DISPLAY-PLAN . SCALE)' for PLAN matching window and zoom state."
-  (let* ((size (lispm-office--target-size))
+(defun lispm-office--scene-size ()
+  "Reserve the single title row above the scene in the Office window."
+  (let ((size (lispm-office--target-size))
+        (window (get-buffer-window (current-buffer) 'visible)))
+    (if (and window (display-graphic-p (window-frame window)))
+        (cons (car size) (max 1 (- (cdr size) (frame-char-height (window-frame window)))))
+      size)))
+
+(defun lispm-office--compose-inputs (plan &optional size)
+  "Fit PLAN to available SIZE and zoom, returning (DISPLAY-PLAN . SCALE)."
+  (let* ((size (or size (lispm-office--scene-size)))
          (fitted (and lispm-office--room-id
                       (lispm-ui-scene-fit-plan
-                       plan lispm-office--room-id (car size) (cdr size)))))
-    (if fitted
-        (cons (plist-get fitted :plan)
-              (min lispm-office--scale (plist-get fitted :scale)))
-      (let* ((pw (max 1.0 (or (plist-get plan :width) 450)))
-             (ph (max 1.0 (or (plist-get plan :height) 454)))
-             (auto-scale (min (max 0.22 (min (/ (float (car size)) pw)
-                                             (/ (float (cdr size)) ph)))
-                              lispm-office--scale)))
-        (cons plan auto-scale)))))
+                       plan lispm-office--room-id (car size) (cdr size))))
+         (display (or (plist-get fitted :plan) plan))
+         ;; Packing has a minimum desk scale.  Fit the resulting world again
+         ;; so a crowded room or a very small pane cannot clip its image.
+         (world (lispm-ui-scene-projection display 1.0 lispm-office--room-id))
+         (scale (min lispm-office--scale
+                     (/ (float (car size)) (plist-get world :width))
+                     (/ (float (cdr size)) (plist-get world :height)))))
+    (cons display scale)))
+
+(defun lispm-office--current-member ()
+  "Return the stable key at point in text view or the selected desk."
+  (or (get-text-property (point) 'lispm-office-key) lispm-office--selected))
+
+(defun lispm-office--redraw-view ()
+  "Redraw the same plan with the member currently under point selected."
+  (setq lispm-office--selected (lispm-office--current-member))
+  (lispm-office--draw-current))
+
+(defun lispm-office--restore-member (column)
+  "Locate the selected text row by key and restore COLUMN within it."
+  (goto-char (point-min))
+  (when-let* ((key lispm-office--selected)
+              (match (text-property-search-forward 'lispm-office-key key t)))
+    (goto-char (prop-match-beginning match))
+    (goto-char (min (+ (point) column) (line-end-position)))))
 
 (defun lispm-office--draw-current ()
   "Draw the already-reconciled `lispm-office--plan' into this buffer."
@@ -468,7 +501,11 @@
          (plan lispm-office--plan)
          (visits (or lispm-office--visits
                      (setq lispm-office--visits (make-hash-table :test #'equal))))
-         (inputs (lispm-office--compose-inputs plan))
+         (size (lispm-office--scene-size))
+         (column (if (equal (get-text-property (point) 'lispm-office-key)
+                            lispm-office--selected)
+                     (- (point) (line-beginning-position)) 0))
+         (inputs (lispm-office--compose-inputs plan size))
          (display-plan (car inputs))
          (scale (cdr inputs))
          (events (progn (lispm-office--prune-events now)
@@ -482,9 +519,6 @@
                  :scale scale :phase lispm-office--phase
                  :room-id lispm-office--room-id :events events
                  :visits visits :now now)))
-    (setq lispm-office--frame frame
-          lispm-office--dirty nil
-          mode-line-process (format " [%s]" (lispm-office-scope-label lispm-office-scope)))
     (erase-buffer)
     (let ((count (length (plist-get plan :nodes)))
           (scope-label (lispm-office-scope-label lispm-office-scope)))
@@ -510,7 +544,11 @@
       (lispm-ui-scene-render-text
        display-plan lispm-office--selected lispm-office--room-id
        'lispm-office-key 'lispm-office-room)))
-    (goto-char (point-min))))
+    (lispm-office--restore-member column)
+    (setq lispm-office--frame frame
+          lispm-office--drawn-size size
+          lispm-office--dirty nil
+          mode-line-process (format " [%s]" (lispm-office-scope-label lispm-office-scope)))))
 
 (defun lispm-office--render (&optional snapshot)
   "Reconcile live agents from optional SNAPSHOT and redraw this Office view."
@@ -518,14 +556,17 @@
          (base (or lispm-office--layout
                    (setq lispm-office--layout (lispm-office--read-layout))))
          (state (lispm-ui-scene-reconcile base records))
-         (plan (lispm-ui-scene-plan state records)))
-    (setq lispm-office--layout state
+         (plan (lispm-ui-scene-plan state records))
+         (member (lispm-office--current-member)))
+    ;; A departed member must not redirect the next action to a different
+    ;; session.  Only choose a default desk when first populating the view.
+    (setq lispm-office--selected
+          (cond
+           ((and records (lispm-office-scope-find-record member records)) member)
+           ((null (plist-get lispm-office--plan :nodes))
+            (plist-get (car (plist-get plan :nodes)) :key)))
+          lispm-office--layout state
           lispm-office--plan plan)
-    (when (and lispm-office--selected
-               (not (lispm-office-scope-find-record lispm-office--selected records)))
-      (setq lispm-office--selected nil))
-    (unless lispm-office--selected
-      (setq lispm-office--selected (plist-get (car (plist-get plan :nodes)) :key)))
     (when (and (null lispm-office--room-id)
                (= (length (plist-get plan :rooms)) 1))
       (setq lispm-office--room-id (plist-get (car (plist-get plan :rooms)) :id)))
@@ -534,8 +575,7 @@
 
 (defun lispm-office--key-at-point ()
   "Return scene key under point in text mode or currently selected key."
-  (or (get-text-property (point) 'lispm-office-key)
-      lispm-office--selected
+  (or (lispm-office--current-member)
       (user-error "%s" (lispm-tr "No agent selected"))))
 
 ;;;; Interactive commands
@@ -551,7 +591,8 @@
                                  (lispm-ui-scene-frame-plan lispm-office--frame))
                                lispm-office--plan)
                            :nodes))
-         (current (seq-find (lambda (n) (equal lispm-office--selected (plist-get n :key)))
+         (key (lispm-office--current-member))
+         (current (seq-find (lambda (n) (equal key (plist-get n :key)))
                             nodes))
          (next (or (lispm-ui-scene-nearest-node nodes current dx dy)
                    (car nodes))))
@@ -686,7 +727,7 @@
   "Zoom closer into the Office floor plan."
   (interactive)
   (setq lispm-office--scale (min 1.5 (* lispm-office--scale 1.25)))
-  (lispm-office--draw-current))
+  (lispm-office--redraw-view))
 
 (defun lispm-office-zoom-out ()
   "Zoom out toward the building overview."
@@ -694,14 +735,14 @@
   (setq lispm-office--scale (max 0.25 (* lispm-office--scale 0.8)))
   (when (< lispm-office--scale 0.45)
     (setq lispm-office--room-id nil))
-  (lispm-office--draw-current))
+  (lispm-office--redraw-view))
 
 (defun lispm-office-zoom-reset ()
   "Reset zoom to Overview across all visible rooms."
   (interactive)
   (setq lispm-office--room-id nil
         lispm-office--scale 1.0)
-  (lispm-office--draw-current))
+  (lispm-office--redraw-view))
 
 (defun lispm-office-toggle-scope ()
   "Toggle between current project scope and All Projects."
@@ -717,7 +758,7 @@
   "Toggle between SVG graphics (when available) and accessible text."
   (interactive)
   (setq lispm-office--view-mode (if (lispm-office--graphic-p) 'text 'svg))
-  (lispm-office--draw-current))
+  (lispm-office--redraw-view))
 
 (defun lispm-office-compact ()
   "Compact empty reserved desks in the current Office seating plan."
@@ -812,12 +853,15 @@
       (when scope
         (setq lispm-office--project-directory scope))
       (when (and scope (file-directory-p scope))
-        (setq default-directory (file-name-as-directory scope)))
-      (lispm-office--render))
+        (setq default-directory (file-name-as-directory scope))))
+    ;; The host picks the actual pane, including its margins and header.
     (funcall (or lispm-office-display-function
                  lispm-agents-work-display-function
                  #'pop-to-buffer-same-window)
              buffer)
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (lispm-office--render)))
     buffer))
 
 ;;;###autoload

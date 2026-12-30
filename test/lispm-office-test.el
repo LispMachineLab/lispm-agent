@@ -207,6 +207,95 @@
                                 lispm-agents-roster-change-functions))))
         (delete-directory dir t)))))
 
+(defun lispm-office-test--members (root count)
+  "Make COUNT isolated idle members in ROOT."
+  (cl-loop for i from 1 to count
+           collect (list :key (list 'demo (format "task-%d" i))
+                         :name (format "Task %d" i)
+                         :kind 'demo :root root :alive t :status '(:state idle))))
+
+(defun lispm-office-test--fits-p (size)
+  "Return non-nil if the scene's hit-test projection fits SIZE."
+  (let ((projection (lispm-ui-scene-frame-projection lispm-office--frame)))
+    (and (<= (plist-get projection :pixel-width) (+ (car size) 0.001))
+         (<= (plist-get projection :pixel-height) (+ (cdr size) 0.001)))))
+
+(ert-deftest lispm-office-test-fits-displayed-pane-and-refits-static-scene ()
+  "Use the displayed window on open and respond to resizing without a tick."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (save-window-excursion
+        (let* ((members (lispm-office-test--members project 3))
+               (pane (split-window (selected-window) nil 'right))
+               (lispm-office-display-function
+                (lambda (buffer) (set-window-buffer pane buffer))))
+          (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members)))
+            (with-current-buffer (lispm-office-open-project project)
+              (should (eq (get-buffer-window) pane))
+              (should-not (lispm-office--animated-p))
+              (let ((size (lispm-office--scene-size))
+                    (plan lispm-office--plan)
+                    (frame lispm-office--frame))
+                (should (equal size lispm-office--drawn-size))
+                (should (lispm-office-test--fits-p size))
+                (window-resize pane -5 t)
+                (should-not (equal size (lispm-office--scene-size)))
+                (cl-letf (((symbol-function 'lispm-agents-roster)
+                           (lambda () (ert-fail "Roster read on resize")))
+                          ((symbol-function 'lispm-office--write-layout)
+                           (lambda (_) (ert-fail "Layout write on resize"))))
+                  (run-hooks 'window-state-change-hook)
+                  (should (eq plan lispm-office--plan))
+                  (should-not (eq frame lispm-office--frame))
+                  (should (lispm-office-test--fits-p (lispm-office--scene-size)))
+                  (let ((refitted lispm-office--frame))
+                    (run-hooks 'window-state-change-hook)
+                    (should (eq refitted lispm-office--frame))))))))))))
+
+(ert-deftest lispm-office-test-crowded-room-fits-narrow-pane ()
+  "Keep the projected frame inside a narrow pane despite minimum desk size."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (let ((members (lispm-office-test--members project 8))
+            (size '(252 . 331)))
+        (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members))
+                  ((symbol-function 'lispm-office--scene-size) (lambda () size)))
+          (with-current-buffer (lispm-office-open-project project)
+            (should (lispm-office-test--fits-p size))
+            (setq size '(112 . 96))
+            (lispm-office--draw-current)
+            (should (lispm-office-test--fits-p size))))))))
+
+(ert-deftest lispm-office-test-keeps-text-member-on-refresh-and-animation ()
+  "Anchor the selected text row across roster changes and animation ticks."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (save-window-excursion
+        (let* ((members (lispm-office-test--members project 3))
+               (lispm-office-display-function #'switch-to-buffer)
+               (key '(demo "task-2")))
+          (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members)))
+            (with-current-buffer (lispm-office-open-project project)
+              (setq lispm-office--view-mode 'text)
+              (lispm-office--draw-current)
+              (goto-char (point-min))
+              (search-forward "Task 2")
+              (let ((column (current-column)))
+                (setq members (cdr members))
+                (lispm-office-refresh)
+                (should (equal (get-text-property (point) 'lispm-office-key) key))
+                (should (equal lispm-office--selected key))
+                (should (= column (current-column)))
+                (setq lispm-office--events (list (list :at (float-time))))
+                (let ((phase lispm-office--phase))
+                  (lispm-office--tick)
+                  (should (= lispm-office--phase (1+ phase))))
+                (should (equal (get-text-property (point) 'lispm-office-key) key))
+                (should (= column (current-column)))
+                (setq members (cdr members))
+                (lispm-office-refresh)
+                (should-error (lispm-office--key-at-point) :type 'user-error)))))))))
+
 (ert-deftest lispm-office-test-default-on-tabs-and-zero-idle-overhead ()
   "Office is enabled by default, attaches chat tabs passively, and toggles off."
   (lispm-test-env
