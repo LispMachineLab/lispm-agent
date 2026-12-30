@@ -18,13 +18,17 @@
 (defvar-local lispm-session--merkle-overlays nil
   "Inline Merkle `:TREE:' badge overlays on `* Assistant' headings.")
 
+(defvar-local lispm-session--display-tick nil
+  "Text modification tick of the last Transcript view badge refresh.")
+
 (defvar-local lispm-session--folded-once nil
   "Non-nil after initial clean folding has run in this Org transcript.")
 
 (defun lispm-session-clear-merkle-badges ()
   "Remove all inline Merkle `:TREE:' badge overlays in the current buffer."
   (mapc #'delete-overlay lispm-session--merkle-overlays)
-  (setq lispm-session--merkle-overlays nil))
+  (setq lispm-session--merkle-overlays nil
+        lispm-session--display-tick nil))
 
 (defun lispm-session-refresh-merkle-badges ()
   "Render inline `◈ <oid>' badges on `* Assistant' headings with `:TREE:'."
@@ -82,7 +86,9 @@
 (defun lispm-session-refresh-display ()
   "Refresh inline Merkle badges and apply clean initial folding on Transcript view."
   (when (and (bound-and-true-p lispm-session-mode) (derived-mode-p 'org-mode))
-    (lispm-session-refresh-merkle-badges)
+    (unless (eql lispm-session--display-tick (buffer-chars-modified-tick))
+      (lispm-session-refresh-merkle-badges)
+      (setq lispm-session--display-tick (buffer-chars-modified-tick)))
     (when (and (not noninteractive) (not lispm-session--folded-once))
       (setq lispm-session--folded-once t)
       (save-excursion
