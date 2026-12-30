@@ -741,23 +741,20 @@ tools of MCP servers appear only once the servers have started."
              (turn (lispm-agent-turn agent))
              (invoke
               (lambda ()
-                (when (and (eq (lispm-agent-state agent) 'acting)
-                           (eql (lispm-agent-turn agent) turn)
-                           (gethash id (lispm-agent-pending agent)))
-                  (let ((lispm-current-agent agent)
-                        (lispm-current-call id)
-                        (lispm-kernel-exec-owner (lispm-agent-id agent))
-                        (default-directory (lispm-agent-root agent)))
-                    (lispm-tool-invoke tool input
-                                       (lambda (text errorp &optional images)
-                                         (lispm-call-finished agent id text errorp images))))))))
+                (let ((lispm-current-agent agent)
+                      (lispm-current-call id)
+                      (lispm-kernel-exec-owner (lispm-agent-id agent))
+                      (default-directory (lispm-agent-root agent)))
+                  (lispm-tool-invoke tool input
+                                     (lambda (text errorp &optional images)
+                                       (lispm-call-finished agent id text errorp images)))))))
         (if (lispm-journal-needs-begin-p agent tool input)
             (progn
               (lispm-set-state agent 'acting "taking a snapshot of the project" 'waiting)
               (lispm-journal-ensure-begun
                agent
                (lambda ()
-                 (when (and (eq (lispm-agent-state agent) 'acting)
+                 (when (and (memq (lispm-agent-state agent) '(acting waiting))
                             (eql (lispm-agent-turn agent) turn)
                             (gethash id (lispm-agent-pending agent)))
                    (lispm-turns-update-state agent)

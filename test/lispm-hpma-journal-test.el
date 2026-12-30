@@ -463,5 +463,40 @@
       (should (lispm-test--wait (lambda () done) 10))
       (should (null got-commit)))))
 
+(ert-deftest lispm-hpma-journal-test-lazy-snapshot-approving-one-of-two-waiting-calls ()
+  "Approving the first of two conflicting mutating calls while state is `waiting'
+executes both calls in sequence instead of stranding the first call."
+  (skip-unless (executable-find "git"))
+  (lispm-test-env
+    (let* ((repo (lispm-test--git-repo (file-truename project)))
+           (lispm-journal-lazy t))
+      (lispm-test--write (expand-file-name "seq.txt" repo) "aaa\nbbb\n")
+      (lispm-test--git repo "add" "seq.txt")
+      (lispm-test--git repo "commit" "-q" "-m" "Init seq")
+      (lispm-defrole ask-writer
+        "Writer requiring approval."
+        :policy '((write . ask)))
+      (let ((ag (lispm-start 'ask-writer repo)))
+        (setq lispm-test--scripts
+              `((,(lispm-agent-name ag)
+                 ,(lispm-test--msg "tool_use"
+                                   (lispm-test--tool "e1" "edit_file"
+                                                     '((why . "first") (path . "seq.txt")
+                                                       (old_text . "aaa") (new_text . "AAA")))
+                                   (lispm-test--tool "e2" "edit_file"
+                                                     '((why . "second") (path . "seq.txt")
+                                                       (old_text . "bbb") (new_text . "BBB"))))
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Both edited.")))))
+        (lispm-tell ag "edit both lines")
+        (should (lispm-test--wait (lambda () (eq (lispm-agent-state ag) 'waiting)) 10))
+        ;; Approve e1 while e2 is still `ask' (agent remains in `waiting' state).
+        (lispm-approve-for ag "e1")
+        (lispm-approve-for ag "e2")
+        (should (lispm-test--wait
+                 (lambda () (and (funcall (lispm-test--idle-p ag))
+                                 (not (lispm-journal-busy-p ag))))
+                 15))
+        (should (equal (lispm-test--file repo "seq.txt") "AAA\nBBB\n"))))))
+
 (provide 'lispm-hpma-journal-test)
 ;;; lispm-hpma-journal-test.el ends here
