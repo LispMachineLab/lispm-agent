@@ -162,14 +162,18 @@ MODEL, already the backend's own, is left out.  A list, or nil."
              (seq-filter (lambda (name) (not (string-empty-p name)))
                          (mapcar #'string-trim items))))))
 
-(defun lispm-backend-form--with-key (backend name source key variable)
+(defun lispm-backend-form--with-key (backend name source key variable &optional preset-props)
   "BACKEND with its key, as NAME's form has it from SOURCE, KEY and VARIABLE.
-Signal an error when the source needs something that is missing."
+Optional PRESET-PROPS carries the selected preset's plist when adding a
+backend.  Signal an error when the source needs something that is missing."
   (let ((backend (copy-tree backend))
         (old-key (plist-get backend :key))
         (old-variable (plist-get backend :key-env)))
     (cl-remf backend :key)
     (cl-remf backend :key-env)
+    (when (and (not (eq source 'oauth))
+               (lispm-oauth-headers-fn-p (plist-get backend :headers)))
+      (cl-remf backend :headers))
     (pcase source
       ('secret
        (let ((id (lispm-backend-secret-id name)))
@@ -196,8 +200,12 @@ Signal an error when the source needs something that is missing."
       ('auth-source
        (plist-put backend :key 'auth-source))
       ('oauth
-       (let* ((provider (lispm-oauth-provider-for-backend name backend))
+       (let* ((preset-key (and preset-props (plist-get preset-props :key)))
+              (provider (or (lispm-oauth-provider-for-backend name backend)
+                            (and (functionp preset-key)
+                                 (lispm-oauth-provider-for-backend name preset-props))))
               (key-fn (or (and (functionp old-key) old-key)
+                          (and (functionp preset-key) preset-key)
                           (and provider (lispm-oauth-provider-key-fn provider)))))
          (unless key-fn
            (user-error "%s" (lispm-tr "Choose an OAuth subscription preset first")))
@@ -245,7 +253,10 @@ Signal an error when the source needs something that is missing."
          (name (or name (intern (string-trim (alist-get 'name values)))))
          (old (and (not new) (lispm-backend-get name)))
          (preset-props (and new (cdr (assq (alist-get 'preset values) lispm-backend-presets))))
-         (backend (if new (list :features '(streaming)) (copy-tree old)))
+         (backend (if new
+                      (list :features (copy-sequence (or (plist-get preset-props :features)
+                                                         '(streaming))))
+                    (copy-tree old)))
          (api (alist-get 'api values))
          (url (lispm-backend-clean-endpoint-url api (alist-get 'url values)))
          (model (string-trim (alist-get 'model values)))
@@ -273,7 +284,7 @@ Signal an error when the source needs something that is missing."
     (when-let* ((hdrs (or (plist-get old :headers)
                           (plist-get preset-props :headers))))
       (setq backend (plist-put backend :headers hdrs)))
-    (setq backend (lispm-backend-form--with-key backend name source key variable))
+    (setq backend (lispm-backend-form--with-key backend name source key variable preset-props))
     (if new
         (lispm-backend-add name backend t)
       (lispm-backend-change name backend t))
@@ -335,12 +346,14 @@ Signal an error when the source needs something that is missing."
 (defun lispm-backend-form--current-oauth-provider (&optional existing-name)
   "Resolve the `lispm-oauth-provider' for the current form buffer, or nil."
   (let* ((values (lispm-ui-form-values))
+         (preset (or (alist-get 'provider values)
+                     (alist-get 'preset values)))
          (prov (or existing-name
-                   (alist-get 'provider values)
-                   (alist-get 'preset values)
+                   (and preset (not (eq preset 'custom)) preset)
                    (let ((raw (string-trim (or (alist-get 'name values) ""))))
                      (and (not (string-empty-p raw)) (intern raw)))))
-         (backend (and prov (lispm-backend-get prov))))
+         (backend (or (and prov (lispm-backend-get prov))
+                      (and preset (cdr (assq preset lispm-backend-presets))))))
     (lispm-oauth-provider-for-backend prov backend)))
 
 (defun lispm-backend-form--probe-spec (&optional existing-name)
@@ -370,8 +383,15 @@ Signal an error when the source needs something that is missing."
                      ((eq (alist-get 'key-source values) 'auth-source) 'auth-source)
                      ((eq (alist-get 'key-source values) 'none) nil)
                      (t (plist-get props :key)))
-          :headers (or (plist-get props :headers)
-                       (and oauth (lispm-oauth-provider-headers-fn oauth)))
+          :headers (let ((hdrs (or (plist-get props :headers)
+                                   (and oauth (lispm-oauth-provider-headers-fn oauth)))))
+                     (if (and (not (eq (alist-get 'key-source values) 'oauth))
+                              (or (not (string-empty-p typed-key))
+                                  (not (string-empty-p key-env))
+                                  (assq 'key-source values))
+                              (lispm-oauth-headers-fn-p hdrs))
+                         nil
+                       hdrs))
           :key-env (if (not (string-empty-p key-env)) key-env (plist-get props :key-env)))))
 
 (defun lispm-backend-form-oauth-login (&optional existing-name)
@@ -630,7 +650,10 @@ says, once it is valid."
                    (intern (string-trim (or (alist-get 'name values) "")))
                  provider))
          (old (lispm-backend-get name))
-         (backend (if old (copy-tree old) (list :features '(streaming))))
+         (backend (if old
+                      (copy-tree old)
+                    (list :features (copy-sequence (or (plist-get props :features)
+                                                       '(streaming))))))
          (api (or (alist-get 'api values) (plist-get props :api) 'openai))
          (url (lispm-backend-clean-endpoint-url
                api (or (alist-get 'url values) (plist-get props :url) "")))
@@ -669,7 +692,7 @@ says, once it is valid."
                       (and props (functionp (plist-get props :key)) (plist-get props :key)))))
       (setq backend (if (and (string-empty-p key) fn-key)
                         (plist-put backend :key fn-key)
-                      (lispm-backend-form--with-key backend name source key variable))))
+                      (lispm-backend-form--with-key backend name source key variable props))))
     (if old (lispm-backend-change name backend t) (lispm-backend-add name backend t))
     (lispm-set-model name model t)
     (setq lispm-model-setup-form--submitted t

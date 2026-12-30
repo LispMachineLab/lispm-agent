@@ -111,16 +111,15 @@
        (not (getenv "SSH_CONNECTION"))
        (not (getenv "SSH_TTY"))))
 
-(defun lispm-oauth-flows--finish (state tokens)
-  "Persist TOKENS for login STATE, run optional exchange, and register backend."
+(defun lispm-oauth-flows--complete (state final)
+  "Persist FINAL tokens for login STATE and notify callbacks."
   (let* ((provider (plist-get state :provider))
          (id (lispm-oauth-provider-id provider))
          (short (lispm-oauth-provider-short-name provider))
          (on-status (plist-get state :on-status))
-         (on-complete (plist-get state :on-complete))
-         (exchange-fn (lispm-oauth-provider-exchange-fn provider)))
+         (on-complete (plist-get state :on-complete)))
     (condition-case err
-        (let ((final (if exchange-fn (funcall exchange-fn provider tokens) tokens)))
+        (progn
           (lispm-oauth-save-tokens id final)
           (when (plist-get state :register)
             (lispm-oauth-ensure-backend id (plist-get state :activate) t))
@@ -132,6 +131,24 @@
        (let ((msg (error-message-string err)))
          (lispm-oauth-flows--notify on-status msg)
          (when (functionp on-complete) (funcall on-complete nil msg)))))))
+
+(defun lispm-oauth-flows--finish (state tokens)
+  "Run optional async exchange for TOKENS in login STATE, then persist."
+  (let* ((gen (plist-get state :generation))
+         (provider (plist-get state :provider))
+         (on-status (plist-get state :on-status))
+         (on-complete (plist-get state :on-complete))
+         (exchange-fn (lispm-oauth-provider-exchange-fn provider)))
+    (if (not exchange-fn)
+        (lispm-oauth-flows--complete state tokens)
+      (funcall exchange-fn provider tokens
+               (lambda (final err)
+                 (unless (lispm-oauth-flows--stale-p gen)
+                   (if err
+                       (progn
+                         (lispm-oauth-flows--notify on-status err)
+                         (when (functionp on-complete) (funcall on-complete nil err)))
+                     (lispm-oauth-flows--complete state final))))))))
 
 ;;;; Flow 1: RFC 8628 Device Code (+ Optional PKCE)
 
@@ -346,6 +363,56 @@
                 (cons (url-unhex-string pair) ""))))
           (split-string (or query "") "&" t)))
 
+(defun lispm-oauth-flows--stop-loopback ()
+  "Close the active loopback server and cancel its timeout timer."
+  (when (timerp lispm-oauth-flows--poll-timer)
+    (cancel-timer lispm-oauth-flows--poll-timer)
+    (setq lispm-oauth-flows--poll-timer nil))
+  (when (and (processp lispm-oauth-flows--loopback-server)
+             (process-live-p lispm-oauth-flows--loopback-server))
+    (delete-process lispm-oauth-flows--loopback-server))
+  (setq lispm-oauth-flows--loopback-server nil))
+
+(defun lispm-oauth-flows--handle-loopback-chunk (client chunk state path oauth-state redirect-uri)
+  "Accumulate CHUNK from loopback CLIENT until a full HTTP request line arrives.
+Validates PATH and OAUTH-STATE, stops the listener and timeout, and exchanges
+the authorization code with REDIRECT-URI for login STATE."
+  (let ((gen (plist-get state :generation)))
+    (unless (lispm-oauth-flows--stale-p gen)
+      (let* ((buf (concat (or (process-get client 'lispm-oauth-buf) "") chunk))
+             (nl (string-search "\n" buf)))
+        (process-put client 'lispm-oauth-buf buf)
+        (when nl
+          (let ((line (string-trim-right (substring buf 0 nl) "\r")))
+            (when (string-match "\\`GET \\([^ \r\n]+\\) HTTP/" line)
+              (let* ((req-url (match-string 1 line))
+                     (qpos (string-search "?" req-url))
+                     (req-path (if qpos (substring req-url 0 qpos) req-url))
+                     (params (and qpos (lispm-oauth-flows--parse-query
+                                        (substring req-url (1+ qpos)))))
+                     (code (cdr (assoc "code" params)))
+                     (got-state (cdr (assoc "state" params)))
+                     (provider (plist-get state :provider))
+                     (on-status (plist-get state :on-status))
+                     (on-complete (plist-get state :on-complete)))
+                (when (equal req-path path)
+                  (let ((ok (and (lispm-oauth-nonempty code)
+                                 (equal got-state oauth-state))))
+                    (process-send-string
+                     client
+                     (concat "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
+                             (if ok
+                                 "<html><body><h3>Signed in. You may close this tab.</h3></body></html>"
+                               "<html><body><h3>Authorization failed.</h3></body></html>")))
+                    (delete-process client)
+                    (lispm-oauth-flows--stop-loopback)
+                    (if ok
+                        (lispm-oauth-flows--exchange-code state code redirect-uri)
+                      (let ((msg (lispm-tr "%s login failed: invalid callback state."
+                                           (lispm-oauth-provider-short-name provider))))
+                        (lispm-oauth-flows--notify on-status msg)
+                        (when (functionp on-complete) (funcall on-complete nil msg))))))))))))))
+
 (defun lispm-oauth-flows--start-pkce-loopback (state)
   "Start a loopback HTTP listener on 127.0.0.1 and open browser for STATE."
   (let* ((gen (plist-get state :generation))
@@ -371,34 +438,8 @@
                     :coding 'utf-8-unix
                     :filter
                     (lambda (client chunk)
-                      (when (and (not (lispm-oauth-flows--stale-p gen))
-                                 (string-match "\\`GET \\([^ \r\n]+\\) HTTP/" chunk))
-                        (let* ((req-url (match-string 1 chunk))
-                               (qpos (string-search "?" req-url))
-                               (req-path (if qpos (substring req-url 0 qpos) req-url))
-                               (params (and qpos (lispm-oauth-flows--parse-query
-                                                  (substring req-url (1+ qpos)))))
-                               (code (cdr (assoc "code" params)))
-                               (got-state (cdr (assoc "state" params))))
-                          (when (equal req-path path)
-                            (let ((ok (and (lispm-oauth-nonempty code)
-                                           (equal got-state oauth-state))))
-                              (process-send-string
-                               client
-                               (concat "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
-                                       (if ok
-                                           "<html><body><h3>Signed in. You may close this tab.</h3></body></html>"
-                                         "<html><body><h3>Authorization failed.</h3></body></html>")))
-                              (delete-process client)
-                              (when (process-live-p lispm-oauth-flows--loopback-server)
-                                (delete-process lispm-oauth-flows--loopback-server)
-                                (setq lispm-oauth-flows--loopback-server nil))
-                              (if ok
-                                  (lispm-oauth-flows--exchange-code state code redirect-uri)
-                                (let ((msg (lispm-tr "%s login failed: invalid callback state."
-                                                     (lispm-oauth-provider-short-name provider))))
-                                  (lispm-oauth-flows--notify on-status msg)
-                                  (when (functionp on-complete) (funcall on-complete nil msg))))))))))))
+                      (lispm-oauth-flows--handle-loopback-chunk
+                       client chunk state path oauth-state redirect-uri)))))
           (setq lispm-oauth-flows--loopback-server srv)
           (setq lispm-oauth-flows--poll-timer
                 (run-at-time 300 nil
@@ -440,13 +481,26 @@
      (lispm-tr "Open %s and paste the authorization code for %s." auth-url short))
     (let* ((raw (or (plist-get state :pasted-code)
                     (read-string (format "%s authorization code (code#state): " short))))
-           (parts (split-string (string-trim raw) "#" t))
-           (code (car parts)))
-      (if (not (lispm-oauth-nonempty code))
-          (let ((msg (lispm-tr "%s login cancelled: no authorization code provided." short)))
-            (lispm-oauth-flows--notify on-status msg)
-            (when (functionp on-complete) (funcall on-complete nil msg)))
-        (lispm-oauth-flows--exchange-code state code redirect-uri)))))
+           (trimmed (string-trim (or raw "")))
+           (hash-pos (string-search "#" trimmed))
+           (code (lispm-oauth-nonempty (if hash-pos (substring trimmed 0 hash-pos) trimmed)))
+           (got-state (and hash-pos (lispm-oauth-nonempty (substring trimmed (1+ hash-pos))))))
+      (cond
+       ((not code)
+        (let ((msg (lispm-tr "%s login cancelled: no authorization code provided." short)))
+          (lispm-oauth-flows--notify on-status msg)
+          (when (functionp on-complete) (funcall on-complete nil msg))))
+       ((not (equal got-state oauth-state))
+        (let ((msg (lispm-tr "%s login failed: invalid callback state." short)))
+          (lispm-oauth-flows--notify on-status msg)
+          (when (functionp on-complete) (funcall on-complete nil msg))))
+       (t
+        (lispm-oauth-flows--exchange-code state code redirect-uri))))))
+
+(defun lispm-oauth-flows--ensure-providers ()
+  "Ensure built-in OAuth providers are registered before interactive prompts."
+  (unless (lispm-oauth-list-providers)
+    (load "lispm-oauth-providers" t t)))
 
 ;;;; Interactive Entry Points
 
@@ -460,11 +514,14 @@ When ACTIVATE is non-nil, selects PROVIDER-ID as the active backend.
 NO-BROWSER suppresses opening a browser; PASTED-CODE supplies the code
 non-interactively for `pkce-code-paste' flows."
   (interactive
-   (list (intern (completing-read
-                  "OAuth provider: "
-                  (mapcar (lambda (p) (symbol-name (lispm-oauth-provider-id p)))
-                          (lispm-oauth-list-providers))
-                  nil t))))
+   (progn
+     (lispm-oauth-flows--ensure-providers)
+     (list (intern (completing-read
+                    "OAuth provider: "
+                    (mapcar (lambda (p) (symbol-name (lispm-oauth-provider-id p)))
+                            (lispm-oauth-list-providers))
+                    nil t)))))
+  (lispm-oauth-flows--ensure-providers)
   (let ((provider (or (lispm-oauth-get-provider provider-id)
                       (user-error "Unknown OAuth provider %s" provider-id))))
     (lispm-oauth-cancel-login)
@@ -491,11 +548,14 @@ non-interactively for `pkce-code-paste' flows."
 (defun lispm-oauth-logout (provider-id)
   "Sign out of OAuth subscription PROVIDER-ID and remove stored tokens."
   (interactive
-   (list (intern (completing-read
-                  "Sign out of OAuth provider: "
-                  (mapcar (lambda (p) (symbol-name (lispm-oauth-provider-id p)))
-                          (lispm-oauth-list-providers))
-                  nil t))))
+   (progn
+     (lispm-oauth-flows--ensure-providers)
+     (list (intern (completing-read
+                    "Sign out of OAuth provider: "
+                    (mapcar (lambda (p) (symbol-name (lispm-oauth-provider-id p)))
+                            (lispm-oauth-list-providers))
+                    nil t)))))
+  (lispm-oauth-flows--ensure-providers)
   (let ((provider (or (lispm-oauth-get-provider provider-id)
                       (user-error "Unknown OAuth provider %s" provider-id))))
     (lispm-oauth-cancel-login)

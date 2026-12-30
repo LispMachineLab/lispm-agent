@@ -181,7 +181,7 @@
   :label (lispm-tr-noop "OpenAI Codex (OAuth)")
   :short-name "Codex"
   :flow 'pkce-loopback
-  :api 'openai
+  :api 'openai-responses
   :base-url "https://chatgpt.com/backend-api/codex"
   :model "gpt-5.4"
   :models '("gpt-5.4-mini" "gpt-5.3-codex")
@@ -219,42 +219,63 @@
         "User-Agent: GitHubCopilotChat/0.26.7"
         "Openai-Intent: conversation-panel"))))
 
+(defun lispm-copilot-oauth--exchange-headers (gh-token)
+  "Return HTTP headers for exchanging GitHub OAuth GH-TOKEN."
+  (list (concat "Authorization: token " gh-token)
+        "Accept: application/json"
+        "User-Agent: GithubCopilot/1.155.0"
+        "Editor-Version: vscode/1.99.0"
+        "Editor-Plugin-Version: copilot-chat/0.26.7"))
+
+(defun lispm-copilot-oauth--parse-exchange (gh-token status body)
+  "Parse Copilot exchange response STATUS and BODY for GH-TOKEN into tokens."
+  (cond
+   ((memq status '(401 403))
+    (signal 'lispm-oauth-relogin-required
+            (list (format "GitHub Copilot token exchange failed (HTTP %d); check subscription or run M-x lispm-copilot-login"
+                          status))))
+   ((not (eql status 200))
+    (signal 'lispm-oauth-error
+            (list (format "GitHub Copilot token exchange failed (HTTP %s): %s" status body))))
+   (t
+    (let* ((json (lispm-json-decode body))
+           (session-token (and (consp json) (alist-get 'token json)))
+           (expires-at (and (consp json) (alist-get 'expires_at json))))
+      (unless (and (stringp session-token) (not (string-empty-p session-token)))
+        (signal 'lispm-oauth-error
+                (list "GitHub Copilot token exchange response missing token")))
+      (lispm-oauth-tokens-create
+       :access-token session-token
+       :refresh-token gh-token
+       :token-endpoint lispm-copilot-token-exchange-url
+       :expires-at (and (numberp expires-at) (float expires-at))
+       :last-refresh (format-time-string "%FT%TZ" nil t)
+       :token-type "Bearer")))))
+
 (defun lispm-copilot-oauth--exchange (_provider tokens)
-  "Exchange GitHub OAuth token in TOKENS for a short-lived Copilot session token."
+  "Synchronously exchange GitHub OAuth TOKENS for a Copilot session token."
   (let* ((gh-token (or (lispm-oauth-tokens-refresh-token tokens)
                        (lispm-oauth-tokens-access-token tokens)))
          (resp (funcall lispm-oauth-http-function
                         "GET" lispm-copilot-token-exchange-url
-                        (list (concat "Authorization: token " gh-token)
-                              "Accept: application/json"
-                              "User-Agent: GithubCopilot/1.155.0"
-                              "Editor-Version: vscode/1.99.0"
-                              "Editor-Plugin-Version: copilot-chat/0.26.7")
-                        nil lispm-oauth-timeout))
-         (status (car resp))
-         (body (cdr resp)))
-    (cond
-     ((memq status '(401 403))
-      (signal 'lispm-oauth-relogin-required
-              (list (format "GitHub Copilot token exchange failed (HTTP %d); check subscription or run M-x lispm-copilot-login"
-                            status))))
-     ((not (eql status 200))
-      (signal 'lispm-oauth-error
-              (list (format "GitHub Copilot token exchange failed (HTTP %s): %s" status body))))
-     (t
-      (let* ((json (lispm-json-decode body))
-             (session-token (and (consp json) (alist-get 'token json)))
-             (expires-at (and (consp json) (alist-get 'expires_at json))))
-        (unless (and (stringp session-token) (not (string-empty-p session-token)))
-          (signal 'lispm-oauth-error
-                  (list "GitHub Copilot token exchange response missing token")))
-        (lispm-oauth-tokens-create
-         :access-token session-token
-         :refresh-token gh-token
-         :token-endpoint lispm-copilot-token-exchange-url
-         :expires-at (and (numberp expires-at) (float expires-at))
-         :last-refresh (format-time-string "%FT%TZ" nil t)
-         :token-type "Bearer"))))))
+                        (lispm-copilot-oauth--exchange-headers gh-token)
+                        nil lispm-oauth-timeout)))
+    (lispm-copilot-oauth--parse-exchange gh-token (car resp) (cdr resp))))
+
+(defun lispm-copilot-oauth--exchange-async (_provider tokens callback)
+  "Asynchronously exchange GitHub OAuth TOKENS and call CALLBACK `(FINAL ERR)'."
+  (let ((gh-token (or (lispm-oauth-tokens-refresh-token tokens)
+                      (lispm-oauth-tokens-access-token tokens))))
+    (funcall lispm-oauth-http-async-function
+             "GET" lispm-copilot-token-exchange-url
+             (lispm-copilot-oauth--exchange-headers gh-token)
+             nil lispm-oauth-timeout
+             (lambda (status body)
+               (condition-case err
+                   (funcall callback
+                            (lispm-copilot-oauth--parse-exchange gh-token status body)
+                            nil)
+                 (error (funcall callback nil (error-message-string err))))))))
 
 (defun lispm-copilot-oauth-token (&optional backend)
   "Return a valid GitHub Copilot session token for BACKEND."
@@ -290,7 +311,7 @@
   :allowed-hosts '("github.com" "githubcopilot.com")
   :headers-fn #'lispm-copilot-oauth-headers
   :key-fn #'lispm-copilot-oauth-token
-  :exchange-fn #'lispm-copilot-oauth--exchange
+  :exchange-fn #'lispm-copilot-oauth--exchange-async
   :refresh-fn #'lispm-copilot-oauth--exchange
   :refresh-skew 120))
 

@@ -9,6 +9,7 @@
 (require 'cl-lib)
 (require 'lispm-core)
 (require 'lispm-anthropic)
+(require 'lispm-openai-responses)
 (require 'lispm-api)
 (require 'lispm-settings)
 (require 'lispm-oauth)
@@ -23,11 +24,14 @@
     (concat hdr "." pay ".sig")))
 
 (defmacro lispm-oauth-test--with-temp-store (&rest body)
-  "Run BODY with an isolated `lispm-directory' and no external secret store."
+  "Run BODY with isolated `lispm-directory' and `lispm-oauth-fallback-directory'."
   (declare (indent 0))
-  (let ((tmp (make-symbol "tmp")))
+  (let ((tmp (make-symbol "tmp"))
+        (oauth-dir (make-symbol "oauth-dir")))
     `(let* ((,tmp (make-temp-file "lispm-oauth-test-" t))
+            (,oauth-dir (make-temp-file "lispm-oauth-fallback-" t))
             (lispm-directory ,tmp)
+            (lispm-oauth-fallback-directory ,oauth-dir)
             (lispm-secret-available-functions nil)
             (lispm-secret-get-functions nil)
             (lispm-secret-set-functions nil)
@@ -36,7 +40,8 @@
        (unwind-protect
            (progn ,@body)
          (lispm-oauth-cancel-login)
-         (delete-directory ,tmp t)))))
+         (delete-directory ,tmp t)
+         (delete-directory ,oauth-dir t)))))
 
 (ert-deftest lispm-oauth-all-six-providers-registered ()
   "Grok, Qwen, Codex, Copilot, Claude, and Antigravity OAuth providers are registered."
@@ -148,7 +153,10 @@
         :refresh-token "ref-old"
         :token-endpoint "https://auth.x.ai/oauth/token"))
       (should (lispm-oauth-authenticated-p 'grok-subscription))
-      (should (eql (logand (file-modes (lispm-oauth-fallback-file 'grok-subscription)) #o777) #o600))
+      (let ((fallback (lispm-oauth-fallback-file 'grok-subscription)))
+        (should-not (file-in-directory-p fallback lispm-directory))
+        (should (file-in-directory-p fallback lispm-oauth-fallback-directory))
+        (should (eql (logand (file-modes fallback) #o777) #o600)))
       (let ((lispm-oauth-http-function
              (lambda (_method url _hdrs _body _timeout)
                (cond
@@ -250,17 +258,17 @@
           (lispm-oauth-flows--poll-step scheduled)
           (should (string-search "code_verifier=" (cdr (assoc "https://chat.qwen.ai/api/v1/oauth2/token" seen-qwen-bodies))))
           (should (equal (lispm-qwen-oauth-token) "qwen-at")))
-        ;; 2. Copilot device-code + session token exchange
+        ;; 2. Copilot device-code + async session token exchange
         (let ((lispm-oauth-http-async-function
                (lambda (_m url _h _b _t cb)
-                 (if (string-search "device/code" url)
-                     (funcall cb 200 "{\"device_code\":\"cd\",\"user_code\":\"C1\",\"verification_uri\":\"https://github.com/login/device\",\"expires_in\":300,\"interval\":1}")
-                   (funcall cb 200 "{\"access_token\":\"gho_test_token\"}"))))
-              (lispm-oauth-http-function
-               (lambda (_m url _h _b _t)
-                 (should (equal url lispm-copilot-token-exchange-url))
-                 (cons 200 (format "{\"token\":\"copilot-sess-1\",\"expires_at\":%d}"
-                                   (+ (truncate (float-time)) 1800))))))
+                 (cond
+                  ((string-search "device/code" url)
+                   (funcall cb 200 "{\"device_code\":\"cd\",\"user_code\":\"C1\",\"verification_uri\":\"https://github.com/login/device\",\"expires_in\":300,\"interval\":1}"))
+                  ((equal url lispm-copilot-token-exchange-url)
+                   (funcall cb 200 (format "{\"token\":\"copilot-sess-1\",\"expires_at\":%d}"
+                                           (+ (truncate (float-time)) 1800))))
+                  (t
+                   (funcall cb 200 "{\"access_token\":\"gho_test_token\"}"))))))
           (setq scheduled nil)
           (lispm-oauth-login 'copilot-subscription :no-browser t :register nil)
           (lispm-oauth-flows--poll-step scheduled)
@@ -268,17 +276,229 @@
           (should (equal (lispm-oauth-tokens-refresh-token
                           (lispm-oauth-load-tokens 'copilot-subscription))
                          "gho_test_token")))
-        ;; 3. Claude PKCE code-paste (JSON token exchange)
+        ;; 3. Claude PKCE code-paste: validates state and exchanges JSON code
         (let* ((seen-claude-body nil)
+               (rejected-err nil)
                (lispm-oauth-http-async-function
                 (lambda (_m url _h body _t cb)
                   (should (equal url "https://console.anthropic.com/v1/oauth/token"))
                   (setq seen-claude-body body)
                   (funcall cb 200 "{\"access_token\":\"sk-ant-oat01-ok\",\"refresh_token\":\"cl-rt\",\"expires_in\":3600}"))))
-          (lispm-oauth-login 'claude-subscription :no-browser t :register nil
-                             :pasted-code "authcode123#state456")
-          (should (string-search "\"code\":\"authcode123\"" seen-claude-body))
-          (should (equal (lispm-claude-oauth-token) "sk-ant-oat01-ok")))))))
+          (cl-letf (((symbol-function 'lispm-oauth-random-token)
+                     (lambda (&optional _n) "expected-state-456")))
+            ;; Missing or mismatched state is rejected before hitting the token endpoint.
+            (lispm-oauth-login 'claude-subscription :no-browser t :register nil
+                               :pasted-code "authcode123#wrong-state"
+                               :on-complete (lambda (_tok err) (setq rejected-err err)))
+            (should rejected-err)
+            (should-not seen-claude-body)
+            (setq rejected-err nil)
+            (lispm-oauth-login 'claude-subscription :no-browser t :register nil
+                               :pasted-code "authcode-without-state"
+                               :on-complete (lambda (_tok err) (setq rejected-err err)))
+            (should rejected-err)
+            (should-not seen-claude-body)
+            ;; Matching code#state succeeds.
+            (lispm-oauth-login 'claude-subscription :no-browser t :register nil
+                               :pasted-code "authcode123#expected-state-456")
+            (should (string-search "\"code\":\"authcode123\"" seen-claude-body))
+            (should (equal (lispm-claude-oauth-token) "sk-ant-oat01-ok"))))))))
+
+(ert-deftest lispm-openai-responses-request-stream-and-whole ()
+  "OpenAI Responses encoder, SSE stream decoder, whole decoder, and Codex endpoint work."
+  (let* ((codex-preset (cdr (assq 'codex-subscription lispm-backend-presets)))
+         (backend (append (list :key "tok-codex" :max-tokens 2048) codex-preset))
+         (tools '(((name . "read_file")
+                   (description . "Read a file")
+                   (input_schema . ((type . "object")
+                                    (properties . ((path . ((type . "string"))))))))))
+         (messages '(((role . "user") (content . "Check foo.el"))
+                     ((role . "assistant")
+                      (content . [((type . "text") (text . "Reading..."))
+                                  ((type . "tool_use")
+                                   (id . "call_1")
+                                   (name . "read_file")
+                                   (input . ((path . "foo.el"))))]))
+                     ((role . "user")
+                      (content . [((type . "tool_result")
+                                   (tool_use_id . "call_1")
+                                   (content . "contents"))]))))
+         (env (lispm-openai-responses-request
+               backend "gpt-5.4" "medium" "Be brief." tools messages))
+         (req (lispm-api-envelope-body env))
+         (prep (lispm-api-prepare-request backend env)))
+    (should (eq (plist-get codex-preset :api) 'openai-responses))
+    (should (equal (plist-get prep :url) "https://chatgpt.com/backend-api/codex/responses"))
+    (should (equal (alist-get 'model req) "gpt-5.4"))
+    (should (equal (alist-get 'instructions req) "Be brief."))
+    (should (eql (alist-get 'max_output_tokens req) 2048))
+    (should (equal (alist-get 'effort (alist-get 'reasoning req)) "medium"))
+    (should (vectorp (alist-get 'input req)))
+    (should (vectorp (alist-get 'tools req)))
+    (should (equal (alist-get 'type (aref (alist-get 'tools req) 0)) "function")))
+  ;; Streaming Responses SSE decoder.
+  (let* ((deltas nil)
+         (on-delta (lambda (kind text) (push (cons kind text) deltas)))
+         (state (lispm-openai-responses-stream-create))
+         (sse (concat
+               "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Thinking...\"}\n\n"
+               "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello \"}\n\n"
+               "data: {\"type\":\"response.output_text.delta\",\"delta\":\"world\"}\n\n"
+               "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n"
+               "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"path\\\":\\\"a.el\\\"}\"}\n\n")))
+    (lispm-openai-responses-feed state sse on-delta)
+    (should-not (lispm-openai-responses-complete-p state))
+    (lispm-openai-responses-feed
+     state
+     "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"input_tokens_details\":{\"cached_tokens\":3}}}}\n\n"
+     on-delta)
+    (should (lispm-openai-responses-complete-p state))
+    (let* ((res (lispm-openai-responses-result state))
+           (blocks (append (alist-get 'content res) nil))
+           (usage (alist-get 'usage res)))
+      (should (equal (alist-get 'stop_reason res) "tool_use"))
+      (should (equal (alist-get 'input_tokens usage) 7))
+      (should (equal (alist-get 'output_tokens usage) 5))
+      (should (equal (alist-get 'cache_read_input_tokens usage) 3))
+      (should (cl-some (lambda (b) (and (equal (alist-get 'type b) "text")
+                                        (equal (alist-get 'text b) "Hello world")))
+                       blocks))
+      (should (cl-some (lambda (b) (and (equal (alist-get 'type b) "tool_use")
+                                        (equal (alist-get 'id b) "fc_1")
+                                        (equal (alist-get 'name b) "read_file")
+                                        (equal (alist-get 'path (alist-get 'input b)) "a.el")))
+                       blocks))
+      (should (member '(thinking . "Thinking...") deltas))
+      (should (member '(text . "Hello ") deltas))))
+  ;; Whole Responses JSON decoder.
+  (let* ((res (lispm-openai-responses-whole
+               (lispm-json-decode
+                "{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Plan\"}]},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done\"}]}],\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}")))
+         (blocks (append (alist-get 'content res) nil)))
+    (should (equal (alist-get 'stop_reason res) "end_turn"))
+    (should (cl-some (lambda (b) (and (equal (alist-get 'type b) "text")
+                                      (equal (alist-get 'text b) "Done")))
+                     blocks))))
+
+(ert-deftest lispm-oauth-curl-headers-off-argv ()
+  "OAuth curl arguments pass headers via stdin `--config -' rather than argv."
+  (let* ((args (lispm-oauth--curl-args "POST" "https://auth.x.ai/oauth2/token" 15 "/tmp/body"))
+         (cfg (lispm-api-curl-config
+               '("Authorization: Bearer secret-tok" "Accept: application/json"))))
+    (should (member "--config" args))
+    (should (member "-" args))
+    (should-not (member "-H" args))
+    (should-not (cl-some (lambda (a) (string-search "secret-tok" a)) args))
+    (should (string-search "secret-tok" cfg))))
+
+(ert-deftest lispm-oauth-loopback-chunk-buffering-and-timer-cleanup ()
+  "Loopback callback buffers fragmented HTTP chunks and cleans up timer and server."
+  (let* ((server-deleted nil)
+         (client-bufs (make-hash-table :test 'equal))
+         (timer (run-at-time 300 nil #'ignore))
+         (exchanged nil)
+         (lispm-oauth-flows--generation 7)
+         (lispm-oauth-flows--loopback-server 'fake-listener)
+         (lispm-oauth-flows--poll-timer timer)
+         (state (list :generation 7
+                      :provider (lispm-oauth-get-provider 'codex-subscription)))
+         (client 'fake-client))
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-get)
+                   (lambda (p k) (gethash (cons p k) client-bufs)))
+                  ((symbol-function 'process-put)
+                   (lambda (p k v) (puthash (cons p k) v client-bufs)))
+                  ((symbol-function 'processp)
+                   (lambda (p) (eq p 'fake-listener)))
+                  ((symbol-function 'process-live-p)
+                   (lambda (p) (eq p 'fake-listener)))
+                  ((symbol-function 'delete-process)
+                   (lambda (p) (when (eq p 'fake-listener) (setq server-deleted t))))
+                  ((symbol-function 'process-send-string) #'ignore)
+                  ((symbol-function 'lispm-oauth-flows--exchange-code)
+                   (lambda (_st code redir) (setq exchanged (list code redir)))))
+          (lispm-oauth-flows--handle-loopback-chunk
+           client "GET /auth/call" state "/auth/callback" "xyz" "http://localhost:1455/auth/callback")
+          (should-not exchanged)
+          (should-not server-deleted)
+          (lispm-oauth-flows--handle-loopback-chunk
+           client "back?code=abc&state=xyz HTTP/1.1\r\nHost: localhost\r\n\r\n"
+           state "/auth/callback" "xyz" "http://localhost:1455/auth/callback")
+          (should (equal exchanged '("abc" "http://localhost:1455/auth/callback")))
+          (should server-deleted)
+          (should-not lispm-oauth-flows--loopback-server)
+          (should-not lispm-oauth-flows--poll-timer)
+          (should-not (memq timer timer-list)))
+      (when (timerp timer) (cancel-timer timer)))))
+
+(ert-deftest lispm-oauth-clear-tokens-signals-on-failure ()
+  "Logout signals `lispm-oauth-error' if fallback deletion fails."
+  (lispm-oauth-test--with-temp-store
+    (lispm-oauth-save-tokens
+     'grok-subscription
+     (lispm-oauth-tokens-create :access-token "at" :refresh-token "rt"))
+    (cl-letf (((symbol-function 'delete-file)
+               (lambda (&rest _) (signal 'file-error '("Permission denied")))))
+      (should-error (lispm-oauth-clear-tokens 'grok-subscription)
+                    :type 'lispm-oauth-error))))
+
+(ert-deftest lispm-api-key-preserves-zero-arg-callback ()
+  "`lispm-api-key' calls plain 0-arg callbacks with 0 args and OAuth callbacks with BACKEND."
+  (let ((zero-arg-fn (lambda () "plain-secret")))
+    (should (equal (lispm-api-key (list :url "https://example.com" :key zero-arg-fn))
+                   "plain-secret")))
+  (should (get #'lispm-grok-oauth-token 'lispm-api-key-accepts-backend)))
+
+(ert-deftest lispm-backend-form-oauth-custom-name-features-and-header-cleanup ()
+  "Custom-named OAuth presets keep key/features; switching to API key strips OAuth headers."
+  (let ((lispm-backends (copy-tree lispm-backends))
+        (lispm-backend nil)
+        (lispm-model nil))
+    (cl-letf (((symbol-function 'customize-save-variable)
+               (lambda (var val) (set var val))))
+      ;; 1. Add custom-named Codex OAuth backend from preset.
+      (lispm-backend-form--submit
+       nil
+       '((preset . codex-subscription)
+         (name . "my-codex")
+         (api . openai-responses)
+         (url . "https://chatgpt.com/backend-api/codex")
+         (model . "gpt-5.4")
+         (max-tokens . "")
+         (key-source . oauth)
+         (use . nil)))
+      (let ((saved (lispm-backend-get 'my-codex)))
+        (should saved)
+        (should (eq (plist-get saved :key) #'lispm-codex-oauth-token))
+        (should (memq 'reasoning-effort (plist-get saved :features)))
+        (should (memq 'max-completion-tokens (plist-get saved :features)))
+        (should (lispm-oauth-backend-p 'my-codex saved)))
+      ;; 2. Model setup preserves preset features for Claude subscription.
+      (lispm-model-setup-form--submit
+       '((provider . claude-subscription)
+         (api . anthropic)
+         (url . "https://api.anthropic.com")
+         (model . "claude-sonnet-4-6")
+         (key . "")))
+      (let ((claude (lispm-backend-get 'claude-subscription)))
+        (should claude)
+        (should (eq (plist-get claude :headers) #'lispm-claude-oauth-headers))
+        (should (memq 'adaptive-thinking (plist-get claude :features)))
+        (should (lispm-oauth-backend-p 'claude-subscription claude)))
+      ;; 3. Switching claude-subscription to a typed API key strips OAuth headers & OAuth status.
+      (lispm-backend-form--submit
+       'claude-subscription
+       '((api . anthropic)
+         (url . "https://api.anthropic.com")
+         (model . "claude-sonnet-4-6")
+         (max-tokens . "")
+         (key-source . typed)
+         (key . "sk-ant-api03-plain")
+         (use . nil)))
+      (let ((claude (lispm-backend-get 'claude-subscription)))
+        (should (equal (plist-get claude :key) "sk-ant-api03-plain"))
+        (should-not (plist-get claude :headers))
+        (should-not (lispm-oauth-backend-p 'claude-subscription claude))))))
 
 (provide 'lispm-oauth-test)
 ;;; lispm-oauth-test.el ends here

@@ -11,7 +11,7 @@ LISPM_ACP ?= ../lispm-acp
 ELS = $(addprefix lisp/, \
       lispm-i18n.el lispm-agents-context.el \
       lispm-util.el lispm-secrets.el lispm-core.el lispm-policy.el lispm-documents.el lispm-workspace.el lispm-workspace-merge.el lispm-job.el lispm-sandbox.el lispm-services.el \
-      lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-control-protocol.el lispm-api.el \
+      lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-openai-responses.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
       lispm-agents-claude.el lispm-agents-codex.el \

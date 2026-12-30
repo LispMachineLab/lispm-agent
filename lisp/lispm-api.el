@@ -38,6 +38,7 @@
 (require 'lispm-core)
 (require 'lispm-anthropic)
 (require 'lispm-openai)
+(require 'lispm-openai-responses)
 (require 'lispm-control-protocol)
 
 (defcustom lispm-api-kernel-sse-decode t
@@ -72,6 +73,16 @@ Tests replace it.")
             :complete lispm-openai-stream-complete-p
             :result lispm-openai-result
             :whole lispm-openai-whole)
+    (openai-responses :path "/responses"
+                      :request lispm-openai-responses-request
+                      :headers lispm-openai-responses-headers
+                      :stream lispm-openai-responses-stream-create
+                      :feed lispm-openai-responses-feed
+                      :started lispm-openai-responses-stream-started
+                      :error lispm-openai-responses-stream-error
+                      :complete lispm-openai-responses-complete-p
+                      :result lispm-openai-responses-result
+                      :whole lispm-openai-responses-whole)
     (anthropic :path "/v1/messages"
                :request lispm-anthropic-request
                :headers lispm-anthropic-headers
@@ -104,6 +115,8 @@ Tests replace it.")
                     (if (eq api 'openai) "/v1" "")))
            ((string-suffix-p "/chat/completions" clean)
             (string-remove-suffix "/chat/completions" clean))
+           ((string-suffix-p "/responses" clean)
+            (string-remove-suffix "/responses" clean))
            ((string-suffix-p "/v1/messages" clean)
             (concat (string-remove-suffix "/v1/messages" clean)
                     (if (eq api 'openai) "/v1" "")))
@@ -152,9 +165,9 @@ or `/messages' paths (preserving `/v1' for `openai'), and strips trailing
            (or (lispm-secret-get (cdr key))
                (user-error "No API key: LispM's secret store has none for %s" (cdr key))))
           ((functionp key)
-           (condition-case nil
+           (if (and (symbolp key) (get key 'lispm-api-key-accepts-backend))
                (funcall key backend)
-             (wrong-number-of-arguments (funcall key))))
+             (funcall key)))
           (t (user-error "Bad :key in backend: %S" key)))))
 
 (defun lispm-api-request (backend model effort system tools messages)
@@ -321,6 +334,7 @@ function."
          (url (plist-get prep :url))
          (client-error nil))
     (or (and lispm-api-kernel-sse-decode
+             (memq dialect '(openai anthropic))
              (fboundp 'lispm-kernel-llm-stream)
              (lispm-kernel-llm-stream
               dialect url headers payload

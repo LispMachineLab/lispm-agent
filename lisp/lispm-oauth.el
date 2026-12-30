@@ -39,6 +39,7 @@
 (require 'url-parse)
 (require 'url-util)
 (require 'lispm-i18n)
+(require 'lispm-util)
 (require 'lispm-secrets)
 (require 'lispm-core)
 (require 'lispm-api)
@@ -119,7 +120,10 @@
 (defun lispm-oauth-define-provider (spec)
   "Register `lispm-oauth-provider' SPEC in `lispm-oauth--providers'."
   (cl-check-type spec lispm-oauth-provider)
-  (let ((id (lispm-oauth-provider-id spec)))
+  (let ((id (lispm-oauth-provider-id spec))
+        (key-fn (lispm-oauth-provider-key-fn spec)))
+    (when (symbolp key-fn)
+      (put key-fn 'lispm-api-key-accepts-backend t))
     (setq lispm-oauth--providers
           (append (assq-delete-all id (copy-sequence lispm-oauth--providers))
                   (list (cons id spec))))
@@ -134,12 +138,22 @@
   (mapcar #'cdr lispm-oauth--providers))
 
 (defun lispm-oauth-provider-for-backend (name &optional backend)
-  "Return the `lispm-oauth-provider' matching backend NAME or BACKEND, or nil."
-  (or (and name (lispm-oauth-get-provider name))
-      (let ((key (and backend (plist-get backend :key))))
+  "Return the `lispm-oauth-provider' matching backend NAME or BACKEND, or nil.
+When BACKEND is non-nil, derives OAuth membership from its `:key' function
+rather than NAME alone so switching a backend to an API key stops treating
+it as OAuth."
+  (if backend
+      (let ((key (plist-get backend :key)))
         (and (symbolp key)
              (cl-find-if (lambda (p) (eq (lispm-oauth-provider-key-fn p) key))
-                         (lispm-oauth-list-providers))))))
+                         (lispm-oauth-list-providers))))
+    (and name (lispm-oauth-get-provider name))))
+
+(defun lispm-oauth-headers-fn-p (fn)
+  "Return non-nil when FN is a registered OAuth provider `:headers' function."
+  (and fn
+       (cl-some (lambda (p) (equal (lispm-oauth-provider-headers-fn p) fn))
+                (lispm-oauth-list-providers))))
 
 (defun lispm-oauth-backend-p (name &optional backend)
   "Return non-nil when backend NAME / BACKEND uses a registered OAuth provider."
@@ -316,13 +330,22 @@ When ALLOW-PROXY is non-nil, PROVIDER's `proxy-hosts' are also accepted."
 
 ;;;; Token Storage Boundary (Encrypted Secret Store + Atomic 0600 Fallback)
 
+(defcustom lispm-oauth-fallback-directory
+  (locate-user-emacs-file "lispm-oauth/")
+  "Directory outside `lispm-directory' holding 0600 fallback OAuth tokens.
+Kept outside `lispm-directory' so Git session archival never commits
+plaintext OAuth credentials."
+  :type 'directory
+  :group 'lispm)
+
 (defun lispm-oauth-secret-id (provider-id)
   "Return the LispM Auth secret identifier symbol for PROVIDER-ID."
   (intern (format "lispm-oauth-%s" provider-id)))
 
 (defun lispm-oauth-fallback-file (provider-id)
-  "Return the 0600 fallback file path for PROVIDER-ID under `lispm-directory'."
-  (expand-file-name (format "oauth-%s.json" provider-id) lispm-directory))
+  "Return the 0600 fallback file path for PROVIDER-ID."
+  (expand-file-name (format "oauth-%s.json" provider-id)
+                    lispm-oauth-fallback-directory))
 
 (defun lispm-oauth--read-fallback-file (provider-id)
   "Read raw JSON token string for PROVIDER-ID from fallback file, or nil."
@@ -339,10 +362,11 @@ When ALLOW-PROXY is non-nil, PROVIDER's `proxy-hosts' are also accepted."
   (let* ((file (lispm-oauth-fallback-file provider-id))
          (dir (file-name-directory file))
          (coding-system-for-write 'utf-8-unix))
-    (make-directory dir t)
+    (with-file-modes #o700
+      (make-directory dir t))
+    (set-file-modes dir #o700)
     (with-file-modes #o600
-      (with-temp-file file
-        (insert json)))
+      (lispm-write-file-atomic file json))
     (set-file-modes file #o600)))
 
 (defun lispm-oauth-load-tokens (provider-id &optional no-prompt)
@@ -368,13 +392,25 @@ NO-PROMPT non-nil avoids unlocking the encrypted secret store."
     tokens))
 
 (defun lispm-oauth-clear-tokens (provider-id)
-  "Remove stored OAuth tokens for PROVIDER-ID from secret store and fallback."
-  (condition-case nil
-      (lispm-secret-delete (lispm-oauth-secret-id provider-id))
-    (error nil))
-  (let ((fallback (lispm-oauth-fallback-file provider-id)))
+  "Remove stored OAuth tokens for PROVIDER-ID from secret store and fallback.
+Signal `lispm-oauth-error' if an existing credential cannot be deleted."
+  (let ((id (lispm-oauth-secret-id provider-id))
+        (fallback (lispm-oauth-fallback-file provider-id))
+        (errors nil))
+    (when (and (lispm-secret-available-p)
+               (condition-case nil (lispm-secret-exists-p id) (error t)))
+      (condition-case err
+          (unless (lispm-secret-delete id)
+            (push (format "secret store did not delete %s" id) errors))
+        (error (push (error-message-string err) errors))))
     (when (file-exists-p fallback)
-      (condition-case nil (delete-file fallback) (file-error nil)))))
+      (condition-case err
+          (delete-file fallback)
+        (file-error (push (error-message-string err) errors))))
+    (when errors
+      (signal 'lispm-oauth-error
+              (list (format "Failed to remove OAuth credentials for %s: %s"
+                            provider-id (string-join (nreverse errors) "; ")))))))
 
 (defun lispm-oauth-authenticated-p (provider-id)
   "Return non-nil when credentials exist for PROVIDER-ID without prompting."
@@ -399,54 +435,83 @@ NO-PROMPT non-nil avoids unlocking the encrypted secret store."
               (string-trim (substring output 0 at)))
       (cons 0 (string-trim output)))))
 
-(defun lispm-oauth--curl-args (method url headers timeout)
-  "Build curl command-line arguments for METHOD, URL, HEADERS, and TIMEOUT."
+(defun lispm-oauth--curl-args (method url timeout &optional body-file)
+  "Build curl arguments for METHOD, URL, TIMEOUT, and optional BODY-FILE.
+Headers are supplied via `--config -' on stdin so tokens stay off argv."
   (append (list lispm-curl-program "--silent" "--show-error"
                 "--request" method
                 "--connect-timeout" (number-to-string (min 15 timeout))
-                "--max-time" (number-to-string timeout))
-          (mapcan (lambda (h) (list "-H" h)) headers)
+                "--max-time" (number-to-string timeout)
+                "--config" "-")
+          (when body-file (list "--data-binary" (concat "@" body-file)))
           (list "--write-out" (concat lispm-oauth--status-marker "%{http_code}\n")
                 url)))
+
+(defun lispm-oauth--write-temp-body (body)
+  "Write BODY to a 0600 temporary file and return its path."
+  (with-file-modes #o600
+    (let ((file (make-temp-file "lispm-oauth-body-"))
+          (coding-system-for-write 'utf-8-unix))
+      (with-temp-file file
+        (insert body))
+      (set-file-modes file #o600)
+      file)))
 
 (defun lispm-oauth--curl-sync (method url headers body timeout)
   "Run synchronous HTTP METHOD request to URL with HEADERS, BODY, and TIMEOUT.
 Return `(STATUS . RESPONSE-BODY)'."
-  (let ((args (append (lispm-oauth--curl-args method url headers timeout)
-                      (when body (list "--data-binary" "@-")))))
-    (with-temp-buffer
-      (when body (insert body))
-      (let ((coding-system-for-read 'utf-8)
-            (coding-system-for-write 'utf-8-unix))
-        (apply #'call-process-region (point-min) (point-max)
-               (car args) t t nil (cdr args)))
-      (lispm-oauth--parse-curl-output (buffer-string)))))
+  (let* ((config (lispm-api-curl-config headers))
+         (body-file (and body (lispm-oauth--write-temp-body body)))
+         (args (lispm-oauth--curl-args method url timeout body-file)))
+    (unwind-protect
+        (with-temp-buffer
+          (insert config)
+          (let ((coding-system-for-read 'utf-8)
+                (coding-system-for-write 'utf-8-unix))
+            (apply #'call-process-region (point-min) (point-max)
+                   (car args) t t nil (cdr args)))
+          (lispm-oauth--parse-curl-output (buffer-string)))
+      (when (and body-file (file-exists-p body-file))
+        (condition-case nil (delete-file body-file) (file-error nil))))))
 
 (defun lispm-oauth--curl-async (method url headers body timeout callback)
   "Run async HTTP METHOD request to URL with HEADERS, BODY, and TIMEOUT.
 Call CALLBACK with `(STATUS RESPONSE-BODY)' when curl finishes."
-  (let* ((args (append (lispm-oauth--curl-args method url headers timeout)
-                       (when body (list "--data-binary" "@-"))))
+  (let* ((config (lispm-api-curl-config headers))
+         (body-file (and body (lispm-oauth--write-temp-body body)))
+         (args (lispm-oauth--curl-args method url timeout body-file))
          (chunks nil)
-         (proc (make-process
-                :name "lispm-oauth"
-                :buffer nil
-                :noquery t
-                :connection-type 'pipe
-                :coding '(utf-8 . utf-8-unix)
-                :command args
-                :filter (lambda (_p chunk) (push chunk chunks))
-                :sentinel
-                (lambda (p _ev)
-                  (unless (process-live-p p)
-                    (pcase-let ((`(,status . ,resp)
-                                 (lispm-oauth--parse-curl-output
-                                  (apply #'concat (nreverse chunks)))))
-                      (funcall callback status resp)))))))
-    (when body
-      (process-send-string proc body)
-      (process-send-eof proc))
-    proc))
+         (started nil)
+         proc)
+    (unwind-protect
+        (progn
+          (setq proc
+                (make-process
+                 :name "lispm-oauth"
+                 :buffer nil
+                 :noquery t
+                 :connection-type 'pipe
+                 :coding '(utf-8 . utf-8-unix)
+                 :command args
+                 :filter (lambda (_p chunk) (push chunk chunks))
+                 :sentinel
+                 (lambda (p _ev)
+                   (unless (process-live-p p)
+                     (when (and body-file (file-exists-p body-file))
+                       (condition-case nil (delete-file body-file) (file-error nil)))
+                     (pcase-let ((`(,status . ,resp)
+                                  (lispm-oauth--parse-curl-output
+                                   (apply #'concat (nreverse chunks)))))
+                       (funcall callback status resp))))))
+          (process-send-string proc config)
+          (process-send-eof proc)
+          (setq started t)
+          proc)
+      (unless started
+        (when (and (processp proc) (process-live-p proc))
+          (delete-process proc))
+        (when (and body-file (file-exists-p body-file))
+          (condition-case nil (delete-file body-file) (file-error nil)))))))
 
 (defvar lispm-oauth-http-function #'lispm-oauth--curl-sync
   "Function `(METHOD URL HEADERS BODY TIMEOUT)' returning `(STATUS . BODY)'.
