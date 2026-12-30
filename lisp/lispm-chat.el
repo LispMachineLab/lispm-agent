@@ -240,8 +240,10 @@ or show the item at point in full, or act as one of
 (defun lispm-chat-send ()
   "Send what is written to the agent, or run it as a / command."
   (interactive)
-  (let ((text (string-trim (lispm-chat--input)))
-        (agent lispm-chat-agent))
+  (let* ((chat (current-buffer))
+         (draft (lispm-chat--input))
+         (text (string-trim draft))
+         (agent lispm-chat-agent))
     (unless (string-empty-p text)
       (if-let* ((slash (lispm-chat-slash-token text)))
           (let ((entry (assoc (car slash) lispm-chat-commands)))
@@ -257,16 +259,20 @@ or show the item at point in full, or act as one of
         ;; Enqueue before clearing the draft.  Its inbox entry is the local
         ;; echo until the same message moves into the transcript.
         (lispm-tell agent text)
-        (push text lispm-chat--history)
-        (setq lispm-chat--history-index nil
-              lispm-chat--saved-draft nil)
-        (lispm-chat-set-input "")
-        (if (lispm-chat-visible-p (current-buffer))
-            (progn
-              (lispm-chat-redraw (current-buffer))
-              ;; The zero-delay inbox timer may occupy the next event loop.
-              (unless noninteractive (redisplay)))
-          (lispm-chat-schedule agent))))))
+        ;; Mailbox observers can switch chats or start another draft.
+        (when (and (buffer-live-p chat) (eq chat (lispm-agent-view agent)))
+          (with-current-buffer chat
+            (push text lispm-chat--history)
+            (setq lispm-chat--history-index nil
+                  lispm-chat--saved-draft nil)
+            (when (equal draft (lispm-chat--input))
+              (lispm-chat-set-input ""))
+            (if (lispm-chat-visible-p chat)
+                (progn
+                  (lispm-chat-redraw chat)
+                  ;; The zero-delay inbox timer may occupy the next event loop.
+                  (unless noninteractive (redisplay)))
+              (lispm-chat-schedule agent))))))))
 
 (defun lispm-chat--fork-at-section (agent section-pos isolate)
   "Fork AGENT at transcript SECTION-POS (isolated when ISOLATE) and show chat."
@@ -689,6 +695,9 @@ Write at the bottom and press RET; / starts a command (/help lists them).
 \\{lispm-chat-mode-map}"
   :group 'lispm-chat
   (lispm-disable-line-numbers)
+  ;; Streaming redraws must only adjust this chat's pending selective undo.
+  (setq-local undo-in-region nil
+              pending-undo-list nil)
   (setq-local word-wrap t
               truncate-lines nil
               completion-ignore-case t

@@ -591,10 +591,15 @@ Keep leading undo boundaries, including one just before a new edit."
     ;; the changing reply collapsed to POS when its old text was deleted.
     (when (and old-mark (<= pos old-mark) (< old-mark old-prompt))
       (set-marker (mark-marker) (min old-mark lispm-chat-prompt-start)))
-    (setq buffer-undo-list
-          (lispm-chat--shift-undo buffer-undo-list
-                                  (- lispm-chat-input-start old-input)
-                                  old-input t))))
+    (let ((delta (- lispm-chat-input-start old-input)))
+      ;; Ordinary pending undo shares the buffer list's tail.  Selective
+      ;; undo can use a separate list.  Shift a copy before changing the
+      ;; original in place so that even a shared tail moves only once.
+      (when (and undo-in-region (consp pending-undo-list))
+        (setq pending-undo-list
+              (lispm-chat--shift-undo pending-undo-list delta old-input)))
+      (setq buffer-undo-list
+            (lispm-chat--shift-undo buffer-undo-list delta old-input t)))))
 
 (defvar-local lispm-chat--drawn-items nil
   "Transcript items in the last render, excluding controls and status.")

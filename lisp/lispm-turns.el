@@ -160,7 +160,11 @@ Coalesced events retain the latest text and SOURCE together."
           (setf (lispm-agent-inbox agent)
                 (if same
                     (mapcar (lambda (e) (if (eq e entry) same e)) (lispm-agent-inbox agent))
-                  (remq entry (lispm-agent-inbox agent)))))))
+                  (remq entry (lispm-agent-inbox agent))))
+          ;; A nested enqueue can have persisted both entries already.
+          ;; Preserve the original error if saving the rollback fails too.
+          (with-demoted-errors "LispM: restoring an inbox: %S"
+            (lispm-inbox-save agent)))))
     (run-at-time 0 nil #'lispm-turns-drain-inbox agent)
     agent))
 

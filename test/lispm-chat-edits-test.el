@@ -242,6 +242,39 @@ name; long results are cut to a few lines and say how many more there are."
         (should (equal (lispm-chat--input) "text"))
         (lispm-chat-set-input "")))))
 
+(ert-deftest lispm-test-chat-streaming-consecutive-undo ()
+  "Keep both ordinary and selective undo on the draft between replies."
+  (dolist (selective '(nil t))
+    (lispm-test-env
+      (let* ((agent (lispm-defagent tester "Test agent." :root project))
+             (chat (lispm-chat agent))
+             (transient-mark-mode t)
+             (last-command nil)
+             (this-command nil))
+        (save-window-excursion
+          (switch-to-buffer chat)
+          (lispm--live-begin agent)
+          (lispm--live-insert agent 'text "Start")
+          (lispm-chat-redraw chat)
+          (dolist (piece '("keep" "RED" "GREEN"))
+            (insert piece)
+            (undo-boundary))
+          (when selective
+            (push-mark (+ lispm-chat-input-start 4) t t))
+          (undo-only 1)
+          (should (equal (lispm-chat--input) "keepRED"))
+          (undo-boundary)
+          (deactivate-mark)
+          (setq last-command this-command)
+          (lispm--live-insert agent 'text " More output.")
+          (lispm-chat-redraw chat)
+          (let ((visible (buffer-substring (point-min) lispm-chat-input-start)))
+            (undo-only 1)
+            (should (equal-including-properties
+                     visible (buffer-substring (point-min) lispm-chat-input-start)))
+            (should (equal (lispm-chat--input) "keep")))
+          (lispm-chat-set-input ""))))))
+
 (ert-deftest lispm-test-chat-streaming-keeps-draft-and-output-selections ()
   "Preserve point and mark in a draft and in the unchanged live prefix."
   (lispm-test-env
@@ -308,6 +341,29 @@ name; long results are cut to a few lines and say how many more there are."
         (should (= 1 (funcall echo-count)))
         (should (string-search "Reply." (buffer-string)))))))
 
+(ert-deftest lispm-test-chat-send-stays-in-originating-chat ()
+  "An observer switching chats during enqueue cannot overwrite another draft."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (other (lispm-chat (lispm-defagent worker "Other agent." :root project))))
+      (save-window-excursion
+        (with-current-buffer other (lispm-chat-set-input "Unsent"))
+        (switch-to-buffer chat)
+        (lispm-chat-set-input "Send this")
+        (let ((lispm-change-functions
+               (list (lambda (_subject _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (switch-to-buffer other))))))
+          (lispm-chat-send))
+        (with-current-buffer other
+          (should (equal (lispm-chat--input) "Unsent"))
+          (should-not lispm-chat--history)
+          (lispm-chat-set-input ""))
+        (with-current-buffer chat
+          (should (equal (lispm-chat--input) ""))
+          (should (equal lispm-chat--history '("Send this"))))))))
+
 (ert-deftest lispm-test-chat-failed-enqueue-preserves-draft ()
   "Keep the exact draft and avoid duplicate delivery after a failed enqueue."
   (lispm-test-env
@@ -325,6 +381,23 @@ name; long results are cut to a few lines and say how many more there are."
         (should-not (lispm-agent-inbox agent))
         (should-not lispm-chat--history)
         (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-failed-enqueue-restores-persisted-inbox ()
+  "A nested send may persist the outer entry before an observer rejects it."
+  (lispm-test-env
+    (let* ((lispm-save-sessions t)
+           (agent (lispm-defagent tester "Test agent." :root project)))
+      (lispm-session-buffer agent)
+      (let ((lispm-change-functions
+             (list (lambda (_subject _fields event)
+                     (when (eq (plist-get event :type) 'message-queued)
+                       (let ((lispm-change-functions nil))
+                         (lispm-tell agent "Nested"))
+                       (user-error "Queue unavailable"))))))
+        (should-error (lispm-tell agent "Rejected") :type 'user-error))
+      (dolist (entries (list (lispm-agent-inbox agent) (car (lispm-inbox-take agent))))
+        (should (equal (mapcar (lambda (e) (plist-get e :text)) entries)
+                       '("Nested")))))))
 
 (ert-deftest lispm-test-chat-unseen-output-excludes-status ()
   "Show unseen output for a new reply and ignore elapsed time alone."
