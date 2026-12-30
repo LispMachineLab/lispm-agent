@@ -634,6 +634,37 @@
             (lispm-office--switch-to-transcript)
             (should (eq lispm-session-agent agent))))))))
 
+(ert-deftest lispm-merkle-test-transcript-tab-skips-roster-for-origin ()
+  "Known Office origins avoid roster work even during header redisplay."
+  (lispm-test-env
+    (save-window-excursion
+      (let* ((default-directory project)
+             (agent (lispm-start))
+             (chat (lispm-chat agent)))
+        (switch-to-buffer chat)
+        (lispm-office--switch-to-office)
+        (cl-letf (((symbol-function 'lispm-office-scope-records)
+                   (lambda (&rest _) (ert-fail "Unnecessary roster scan"))))
+          (should (eq (lispm-office--transcript-agent) agent)))))))
+
+(ert-deftest lispm-merkle-test-transcript-tab-caches-unchanged-display ()
+  "Repeated view refreshes scan once, then invalidate on edits or clear."
+  (with-temp-buffer
+    (org-mode)
+    (setq-local lispm-session-mode t)
+    (let ((calls 0) (noninteractive t))
+      (cl-letf (((symbol-function 'lispm-session-refresh-merkle-badges)
+                 (lambda () (setq calls (1+ calls)))))
+        (lispm-session-refresh-display)
+        (lispm-session-refresh-display)
+        (should (= calls 1))
+        (insert "* User\nChange\n")
+        (lispm-session-refresh-display)
+        (should (= calls 2))
+        (lispm-session-clear-merkle-badges)
+        (lispm-session-refresh-display)
+        (should (= calls 3))))))
+
 (ert-deftest lispm-merkle-test-dag-parallel-nested-and-crisscross ()
   "Commit DAG handles parallel branches, nested forks, criss-cross syncs, and Org * Merge."
   (lispm-test-env

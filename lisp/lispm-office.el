@@ -202,12 +202,12 @@
   "Return the LispM agent whose Org transcript can be opened from this buffer."
   (or (lispm-office--buffer-agent (current-buffer))
       (when (derived-mode-p 'lispm-office-mode)
-        (let* ((records (lispm-office-scope-records lispm-office-scope))
-               (selected-buf (and lispm-office--selected
-                                  (lispm-office-scope-conversation-buffer
-                                   lispm-office--selected records))))
-          (or (lispm-office--buffer-agent lispm-office--origin-buffer)
-              (lispm-office--buffer-agent selected-buf))))))
+        (or (lispm-office--buffer-agent lispm-office--origin-buffer)
+            (when lispm-office--selected
+              (let* ((records (lispm-office-scope-records lispm-office-scope))
+                     (selected-buf (lispm-office-scope-conversation-buffer
+                                    lispm-office--selected records)))
+                (lispm-office--buffer-agent selected-buf)))))))
 
 (defun lispm-office--switch-to-office ()
   "Switch from the current conversation or transcript to its project Office view."
