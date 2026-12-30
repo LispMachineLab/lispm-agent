@@ -198,6 +198,440 @@ name; long results are cut to a few lines and say how many more there are."
       (lispm-turns-live-delete agent)
       (should-not (string-match-p "Partial" (lispm-test--chat-text chat))))))
 
+(ert-deftest lispm-test-chat-shift-undo-keeps-boundaries-and-input ()
+  "Move draft properties and deletions without editing a borrowed undo list."
+  (let ((entries '(nil 10 ("a" . -11) (nil face italic 10 . 14)
+                       (apply 1 10 11 ignore) nil)))
+    (should (equal (lispm-chat--shift-undo entries -3 10)
+                   '(nil 7 ("a" . -8) (nil face italic 7 . 11)
+                         (apply 1 7 8 ignore) nil)))
+    (should (= (cadr entries) 10))
+    (should (eq (lispm-chat--shift-undo t 3 10) t))))
+
+(ert-deftest lispm-test-chat-streaming-draft-undo-redo ()
+  "Preserve draft edits and redo records while output grows and shrinks."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (lispm--live-begin agent)
+        (lispm--live-insert agent 'text "Start")
+        (lispm-chat-redraw chat)
+        (goto-char (point-max))
+        (insert "text")
+        (undo-boundary)
+        (insert "x")
+        (undo-boundary)
+        (lispm--live-insert agent 'text "y")
+        (lispm-chat-redraw chat)
+        (undo-only 1)
+        (should (equal (lispm-chat--input) "text"))
+        (undo-boundary)
+        (lispm--live-insert agent 'text (make-string 150 ?a))
+        (lispm-chat-redraw chat)
+        (let ((visible (buffer-substring (point-min) lispm-chat-input-start)))
+          (undo-redo 1)
+          (should (equal (lispm-chat--input) "textx"))
+          (should (equal-including-properties
+                   visible (buffer-substring (point-min) lispm-chat-input-start))))
+        (undo-boundary)
+        (lispm-turns-live-delete agent)
+        (lispm-chat-redraw chat)
+        (undo-only 1)
+        (should (equal (lispm-chat--input) "text"))
+        (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-streaming-consecutive-undo ()
+  "Keep both ordinary and selective undo on the draft between replies."
+  (dolist (selective '(nil t))
+    (lispm-test-env
+      (let* ((agent (lispm-defagent tester "Test agent." :root project))
+             (chat (lispm-chat agent))
+             (transient-mark-mode t)
+             (last-command nil)
+             (this-command nil))
+        (save-window-excursion
+          (switch-to-buffer chat)
+          (lispm--live-begin agent)
+          (lispm--live-insert agent 'text "Start")
+          (lispm-chat-redraw chat)
+          (dolist (piece '("keep" "RED" "GREEN"))
+            (insert piece)
+            (undo-boundary))
+          (when selective
+            (push-mark (+ lispm-chat-input-start 4) t t))
+          (undo-only 1)
+          (should (equal (lispm-chat--input) "keepRED"))
+          (undo-boundary)
+          (deactivate-mark)
+          (setq last-command this-command)
+          (lispm--live-insert agent 'text " More output.")
+          (lispm-chat-redraw chat)
+          (let ((visible (buffer-substring (point-min) lispm-chat-input-start)))
+            (undo-only 1)
+            (should (equal-including-properties
+                     visible (buffer-substring (point-min) lispm-chat-input-start)))
+            (should (equal (lispm-chat--input) "keep")))
+          (lispm-chat-set-input ""))))))
+
+(ert-deftest lispm-test-chat-streaming-keeps-draft-and-output-selections ()
+  "Preserve point and mark in a draft and in the unchanged live prefix."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (transient-mark-mode t))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (lispm--live-begin agent)
+        (lispm--live-insert agent 'text "A sentence. More text follows.")
+        (lispm-chat-redraw chat)
+        (lispm-chat-set-input "draft message")
+        (goto-char (+ lispm-chat-input-start 2))
+        (push-mark (+ lispm-chat-input-start 6) t t)
+        (lispm--live-insert agent 'text " That is all.")
+        (lispm-chat-redraw chat)
+        (should (= (point) (+ lispm-chat-input-start 2)))
+        (should (= (mark) (+ lispm-chat-input-start 6)))
+        (goto-char (point-min))
+        (search-forward "sentence")
+        (push-mark (- (point) 8) t t)
+        (let ((deactivate-mark nil))
+          (lispm--live-insert agent 'text " One more thought.")
+          (lispm-chat-redraw chat)
+          (should-not deactivate-mark))
+        (should (region-active-p))
+        (should (equal (buffer-substring-no-properties
+                        (region-beginning) (region-end)) "sentence"))
+        (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-streaming-markdown-keeps-selected-words ()
+  "Closing inline Markdown keeps the selected occurrence and direction."
+  (dolist (delimiter '("**" "`" "_"))
+    (lispm-test-env
+      (let* ((agent (lispm-defagent tester "Test agent." :root project))
+             (chat (lispm-chat agent))
+             (transient-mark-mode t)
+             (backwards (equal delimiter "`")))
+        (save-window-excursion
+          (switch-to-buffer chat)
+          (lispm--live-begin agent)
+          (lispm--live-insert agent 'text (concat "word before " delimiter "word"))
+          (lispm-chat-redraw chat)
+          (goto-char (point-min))
+          (search-forward "word before ")
+          (let ((expected (point)))
+            (search-forward "word")
+            (push-mark (- (point) 4) t t)
+            (when backwards (exchange-point-and-mark))
+            (if (equal delimiter "_")
+                ;; The answer can finish before the last scheduled redraw.
+                (progn
+                  (lispm-turns-live-delete agent)
+                  (lispm-in-session agent
+                    (lispm-session-newline)
+                    (insert (lispm-transcript-heading 'assistant)
+                            (lispm-transcript-body "word before _word_ after word."))))
+              (lispm--live-insert agent 'text (concat delimiter " after word.")))
+            (lispm-chat-redraw chat)
+            (should (region-active-p))
+            (should (= (region-beginning) expected))
+            (should (eq (< (point) (mark)) backwards))
+            (should (equal (buffer-substring-no-properties
+                            (region-beginning) (region-end)) "word"))))))))
+
+(ert-deftest lispm-test-chat-markdown-selection-tracks-delimiter-edits ()
+  "Map each edge of a selection as Markdown delimiters appear or disappear."
+  (dolist (example '(("_hidden_" "folder." "hidden" 1 "hidden")
+                     ("*hidden*" "folder." "hidden" 1 "hidden")
+                     ("**aaaa" "**!" "aa" 0 "aa")
+                     ("take **apple" "** with milk" "take **apple" 0 "take apple")))
+    (pcase-let ((`(,before ,suffix ,selected ,offset ,expected) example))
+      (lispm-test-env
+        (let* ((agent (lispm-defagent tester "Test agent." :root project))
+               (chat (lispm-chat agent))
+               (transient-mark-mode t))
+          (save-window-excursion
+            (switch-to-buffer chat)
+            (lispm--live-begin agent)
+            (lispm--live-insert agent 'text (concat "Find hidden files. Next value is " before))
+            (lispm-chat-redraw chat)
+            (goto-char (point-min))
+            (search-forward "Next value is ")
+            (let ((target (+ (point) offset)))
+              (search-forward selected)
+              (push-mark (- (point) (length selected)) t t)
+              (exchange-point-and-mark)
+              (lispm--live-insert agent 'text suffix)
+              (lispm-chat-redraw chat)
+              (should (region-active-p))
+              (should (= (point) target))
+              (should (= (mark) (+ target (length expected))))
+              (should (equal (buffer-substring-no-properties (point) (mark)) expected)))))))))
+
+(ert-deftest lispm-test-chat-echo-precedes-request-and-appears-once ()
+  "Show a message before preparing the request, then show one transcript copy."
+  (lispm-test-env
+    (let* ((agent (lispm-start 'assistant project))
+           (chat (lispm-chat agent))
+           (lispm-turns-control-plane-function nil)
+           (text "Show the local echo")
+           (prepare (symbol-function 'lispm-request-body))
+           (echo-count (lambda ()
+                         (with-current-buffer chat
+                           (count-matches text (point-min) lispm-chat-prompt-start))))
+           prepared)
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (setq lispm-test--scripts
+              `((,(lispm-agent-name agent)
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Reply.")))))
+        (lispm-chat-schedule agent)
+        (let ((timer lispm-chat--render-timer))
+          (should (timerp timer))
+          (cl-letf (((symbol-function 'lispm-request-body)
+                     (lambda (subject)
+                       (setq prepared (funcall echo-count))
+                       (funcall prepare subject))))
+            (lispm-test--chat-type chat text)
+            (should-not (memq timer timer-list))
+            (should-not lispm-test--requests)
+            (should (= 1 (funcall echo-count)))
+            (should (equal (lispm-chat--input) ""))
+            (should (lispm-test--wait (lispm-test--idle-p agent)))))
+        (should (= prepared 1))
+        (should (= (length lispm-test--requests) 1))
+        (lispm-chat-redraw chat)
+        (should (= 1 (funcall echo-count)))
+        (should (string-search "Reply." (buffer-string)))))))
+
+(ert-deftest lispm-test-chat-send-stays-in-originating-chat ()
+  "An observer switching chats during enqueue cannot overwrite another draft."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (other (lispm-chat (lispm-defagent worker "Other agent." :root project))))
+      (save-window-excursion
+        (with-current-buffer other (lispm-chat-set-input "Unsent"))
+        (switch-to-buffer chat)
+        (lispm-chat-set-input "Send this")
+        (let ((lispm-change-functions
+               (list (lambda (_subject _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (switch-to-buffer other))))))
+          (lispm-chat-send))
+        (with-current-buffer other
+          (should (equal (lispm-chat--input) "Unsent"))
+          (should-not lispm-chat--history)
+          (lispm-chat-set-input ""))
+        (with-current-buffer chat
+          (should (equal (lispm-chat--input) ""))
+          (should (equal lispm-chat--history '("Send this"))))))))
+
+(ert-deftest lispm-test-chat-return-during-enqueue-keeps-one-draft ()
+  "A second Return during notification neither sends nor consumes the draft."
+  (dolist (reject '(nil t))
+    (lispm-test-env
+      (let* ((agent (lispm-defagent tester "Test agent." :root project))
+             (chat (lispm-chat agent)))
+        (save-window-excursion
+          (switch-to-buffer chat)
+          (lispm-chat-set-input "Once")
+          (let ((lispm-change-functions
+                 (list (lambda (_agent _fields event)
+                         (when (eq (plist-get event :type) 'message-queued)
+                           (let ((lispm-change-functions nil))
+                             (lispm-chat-redraw chat)
+                             (call-interactively (key-binding (kbd "RET"))))
+                           (when reject (user-error "Queue unavailable")))))))
+            (if reject
+                (should-error (lispm-chat-send) :type 'user-error)
+              (lispm-chat-send)))
+          (when reject
+            (should (equal (lispm-chat--input) "Once"))
+            (should-not (lispm-agent-inbox agent))
+            (should-not lispm-chat--history)
+            (lispm-chat-send))
+          (should (equal (lispm-chat--input) ""))
+          (should (equal lispm-chat--history '("Once")))
+          (should (= (length (lispm-agent-inbox agent)) 1)))))))
+
+(ert-deftest lispm-test-chat-style-change-during-enqueue-is-not-a-new-draft ()
+  "Restyling the input during notification must not leave it ready to resend."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (setq lispm-chat--history '("Earlier"))
+        (execute-kbd-macro "Hello")
+        (execute-kbd-macro (kbd "M-p"))
+        (should (equal (lispm-chat--input) "Earlier"))
+        (execute-kbd-macro (kbd "M-n"))
+        (should (equal (lispm-chat--input) "Hello"))
+        (let ((lispm-change-functions
+               (list (lambda (_agent _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (lispm-chat-redraw chat)
+                         (with-current-buffer chat
+                           (put-text-property lispm-chat-input-start (point-max) 'face 'bold)))))))
+          (call-interactively (key-binding (kbd "RET"))))
+        (should (equal (lispm-chat--input) ""))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (= (length (lispm-agent-inbox agent)) 1))
+        (should (equal lispm-chat--history '("Hello" "Earlier")))))))
+
+(ert-deftest lispm-test-chat-nested-sends-distinguish-draft-revisions ()
+  "Other chats and freshly written drafts can send during notification."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (worker (lispm-defagent worker "Other agent." :root project))
+           (other (lispm-chat worker)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (lispm-chat-set-input "Hello")
+        (let ((lispm-change-functions
+               (list (lambda (_agent _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (let ((lispm-change-functions nil))
+                           (with-current-buffer other
+                             (lispm-chat-set-input "Hello")
+                             (lispm-chat-send))
+                           (lispm-chat-set-input "Next")
+                           (lispm-chat-send)
+                           ;; A new draft can have the same text as the first.
+                           (lispm-chat-set-input "Hello")))))))
+          (lispm-chat-send))
+        (should (equal (lispm-chat--input) "Hello"))
+        (should (equal (mapcar (lambda (entry) (plist-get entry :text))
+                               (lispm-agent-inbox agent)) '("Hello" "Next")))
+        (should (= (length (lispm-agent-inbox worker)) 1))
+        (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-failed-enqueue-preserves-draft ()
+  "Keep the exact draft and avoid duplicate delivery after a failed enqueue."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (draft "  Keep this draft.  "))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (lispm-chat-set-input draft)
+        (let ((lispm-change-functions
+               (list (lambda (_subject _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (lispm-chat-redraw chat)
+                         (user-error "Queue unavailable"))))))
+          (should-error (lispm-chat-send) :type 'user-error))
+        (should (equal draft (lispm-chat--input)))
+        (should-not (lispm-agent-inbox agent))
+        (should-not lispm-chat--history)
+        (should (zerop (count-matches "Keep this draft" (point-min) lispm-chat-prompt-start)))
+        (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-failed-enqueue-restores-persisted-inbox ()
+  "A nested send may persist the outer entry before an observer rejects it."
+  (lispm-test-env
+    (let* ((lispm-save-sessions t)
+           (agent (lispm-defagent tester "Test agent." :root project)))
+      (lispm-session-buffer agent)
+      (let ((lispm-change-functions
+             (list (lambda (_subject _fields event)
+                     (when (eq (plist-get event :type) 'message-queued)
+                       (let ((lispm-change-functions nil))
+                         (lispm-tell agent "Nested"))
+                       (user-error "Queue unavailable"))))))
+        (should-error (lispm-tell agent "Rejected") :type 'user-error))
+      (dolist (entries (list (lispm-agent-inbox agent) (car (lispm-inbox-take agent))))
+        (should (equal (mapcar (lambda (e) (plist-get e :text)) entries)
+                       '("Nested")))))))
+
+(ert-deftest lispm-test-chat-reentrant-drain-cannot-send-a-rejected-draft ()
+  "A drain during notification must leave the provisional message unsent."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (lispm-turns-control-plane-function nil)
+           (reply (lispm-test--msg "end_turn" (lispm-test--text "OK."))))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (setq lispm-test--scripts `((tester ,reply ,reply)))
+        (lispm-chat-set-input "Send once")
+        (let ((lispm-change-functions
+               (list (lambda (_subject _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (let ((lispm-change-functions nil))
+                           (lispm-tell agent "Nested")
+                           ;; Simulate a timer firing while the observer waits.
+                           (lispm-turns-drain-inbox agent))
+                         (user-error "Queue unavailable"))))))
+          (should-error (lispm-chat-send) :type 'user-error))
+        (should (equal (lispm-chat--input) "Send once"))
+        (should (lispm-test--wait (lispm-test--idle-p agent)))
+        (should (= (length lispm-test--requests) 1))
+        (should-not (string-search "Send once" (lispm-test--transcript agent)))
+        (lispm-chat-send)
+        (should (lispm-test--wait (lispm-test--idle-p agent)))
+        (should (= (length lispm-test--requests) 2))
+        (with-current-buffer (lispm-agent-buffer agent)
+          (should (= (count-matches "Send once" (point-min) (point-max)) 1)))))))
+
+(ert-deftest lispm-test-chat-unseen-output-includes-new-questions ()
+  "A reader above the prompt sees a new condition once, even without a reply."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (lispm-condition-handlers nil)
+           (lispm-unattended-condition-handlers nil))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (with-current-buffer (lispm-agent-buffer agent)
+          (goto-char (point-max))
+          (insert (lispm-transcript-section
+                   "User" (apply #'concat (make-list 100 "Read this.\n")))))
+        (lispm-chat-redraw chat)
+        (goto-char (point-min))
+        (set-window-start nil (point-min))
+        (lispm-signal agent 'request-failed "Transport stopped")
+        (lispm-chat-redraw chat)
+        (should lispm-chat--jump-overlays)
+        (should lispm-chat-unseen-output)
+        (lispm-chat-scroll-to-bottom)
+        (goto-char (point-min))
+        (set-window-start nil (point-min))
+        (lispm-chat-choice-next)
+        (should-not lispm-chat-unseen-output)))))
+
+(ert-deftest lispm-test-chat-unseen-output-excludes-status ()
+  "Show unseen output for a new reply and ignore elapsed time alone."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (with-current-buffer (lispm-agent-buffer agent)
+          (goto-char (point-max))
+          (insert (lispm-transcript-section
+                   "User" (apply #'concat (make-list 100 "Read this.\n")))))
+        (setf (lispm-agent-state agent) 'requesting)
+        (setq lispm-chat-busy-since (float-time))
+        (lispm-chat-redraw chat)
+        (goto-char (point-min))
+        (set-window-start (selected-window) (point-min))
+        (setq lispm-chat-busy-since (- lispm-chat-busy-since 3))
+        (lispm-chat-redraw chat)
+        (should lispm-chat--jump-overlays)
+        (should-not lispm-chat-unseen-output)
+        (lispm--live-begin agent)
+        (lispm--live-insert agent 'text "An actual update.")
+        (lispm-chat-redraw chat)
+        (should lispm-chat-unseen-output)
+        (should (= (point) (point-min)))
+        (lispm-chat-scroll-to-bottom)
+        (should-not lispm-chat-unseen-output)
+        (setf (lispm-agent-state agent) 'idle)))))
+
 (ert-deftest lispm-test-live-segments ()
   "What streams into a response is read back as it came, each piece of its
 kind; a call being written also says so as the agent's activity."

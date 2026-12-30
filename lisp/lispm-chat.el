@@ -86,6 +86,15 @@
 (defvar-local lispm-chat--saved-draft nil
   "Unsent draft preserved while browsing `lispm-chat--history'.")
 
+(defvar-local lispm-chat--draft-revision 0
+  "Revision of the input, unaffected by changes to the transcript.")
+
+(defvar-local lispm-chat--before-change-tick nil
+  "Character tick immediately before the current change.")
+
+(defvar lispm-chat--*pending-drafts* nil
+  "Pairs of chat buffer and draft revision being submitted on this call stack.")
+
 (defcustom lispm-chat-menu-lines 10
   "Most / commands the menu under the input shows at once."
   :type 'natnum
@@ -172,14 +181,24 @@ then no menu shows."
               (window (get-buffer-window (current-buffer))))
     (lispm-chat-follow window (+ 3 (min (length menu) lispm-chat-menu-lines)))))
 
-(defun lispm-chat--update-footer (&rest change)
+(defun lispm-chat--before-input-change (_beg _end)
+  "Save the character tick to distinguish typing from text property changes."
+  ;; A transcript redraw can advance the tick between edits with hooks inhibited.
+  (setq lispm-chat--before-change-tick (buffer-chars-modified-tick)))
+
+(defun lispm-chat--input-changed (beg _end _old-length)
+  "Record an input edit at BEG and reset the command menu."
+  (when (and lispm-chat-input-start (>= beg lispm-chat-input-start)
+             (not (eql lispm-chat--before-change-tick (buffer-chars-modified-tick))))
+    (cl-incf lispm-chat--draft-revision)
+    (setq lispm-chat--menu-choice 0))
+  (lispm-chat--update-footer))
+
+(defun lispm-chat--update-footer ()
   "Draw the rule and hints below the input, and a placeholder while it is empty.
 While a / command's name is written, the commands it may be show in
-place of the hints.  Run on a CHANGE of the input, the first of them is
-chosen again."
+place of the hints."
   (save-match-data
-    (when change
-      (setq lispm-chat--menu-choice 0))
     (when (overlayp lispm-chat--footer)
       (let* ((menu (lispm-chat--menu))
              (empty-p (and lispm-chat-input-start (= lispm-chat-input-start (point-max))))
@@ -240,9 +259,13 @@ or show the item at point in full, or act as one of
 (defun lispm-chat-send ()
   "Send what is written to the agent, or run it as a / command."
   (interactive)
-  (let ((text (string-trim (lispm-chat--input)))
-        (agent lispm-chat-agent))
-    (unless (string-empty-p text)
+  (let* ((chat (current-buffer))
+         (revision lispm-chat--draft-revision)
+         (submission (cons chat revision))
+         (draft (lispm-chat--input))
+         (text (string-trim draft))
+         (agent lispm-chat-agent))
+    (unless (or (string-empty-p text) (member submission lispm-chat--*pending-drafts*))
       (if-let* ((slash (lispm-chat-slash-token text)))
           (let ((entry (assoc (car slash) lispm-chat-commands)))
             (unless entry
@@ -254,12 +277,33 @@ or show the item at point in full, or act as one of
             (funcall (nth 1 entry) agent (cdr slash)))
         (when (or (lispm-agent-condition agent) (lispm-asked-condition agent))
           (user-error "%s" (lispm-tr "Answer the condition above first (M-1, M-2, …), or C-c C-c to stop")))
-        (push text lispm-chat--history)
-        (setq lispm-chat--history-index nil
-              lispm-chat--saved-draft nil)
-        (lispm-chat-set-input "")
-        (lispm-tell agent text)
-        (lispm-chat-schedule agent)))))
+        ;; Enqueue before clearing the draft.  Its inbox entry is the local
+        ;; echo until the same message moves into the transcript.
+        (let ((lispm-chat--*pending-drafts* (cons submission lispm-chat--*pending-drafts*))
+              (drawn lispm-chat-drawn) accepted)
+          (unwind-protect
+              (setq accepted (lispm-tell agent text))
+            ;; A redraw during notification can expose an entry that was
+            ;; rolled back.  Clear that echo without masking the rejection.
+            (when (and (not accepted) (buffer-live-p chat)
+                       (not (eq drawn (buffer-local-value 'lispm-chat-drawn chat))))
+              (with-demoted-errors "LispM: redrawing a rejected message: %S"
+                (lispm-chat-redraw chat)))))
+        ;; Mailbox observers can switch chats or start another draft.
+        (when (and (buffer-live-p chat) (eq chat (lispm-agent-view agent)))
+          (with-current-buffer chat
+            (push text lispm-chat--history)
+            (setq lispm-chat--history-index nil
+                  lispm-chat--saved-draft nil)
+            (when (and (= revision lispm-chat--draft-revision)
+                       (equal draft (lispm-chat--input)))
+              (lispm-chat-set-input ""))
+            (if (lispm-chat-visible-p chat)
+                (progn
+                  (lispm-chat-redraw chat)
+                  ;; The zero-delay inbox timer may occupy the next event loop.
+                  (unless noninteractive (redisplay)))
+              (lispm-chat-schedule agent))))))))
 
 (defun lispm-chat--fork-at-section (agent section-pos isolate)
   "Fork AGENT at transcript SECTION-POS (isolated when ISOLATE) and show chat."
@@ -564,18 +608,6 @@ When invoked by mouse EVENT, select the clicked window first."
                         'keymap lispm-chat-jump-button-map)
             "\n")))
 
-(defun lispm-chat--window-scrolled-up-p (window)
-  "Return non-nil if chat WINDOW is scrolled above its bottom prompt."
-  (and (window-live-p window)
-       (markerp lispm-chat-prompt-start)
-       (let ((prompt (marker-position lispm-chat-prompt-start)))
-         (and (> prompt (point-min))
-              (< (window-point window) prompt)
-              (if noninteractive
-                  (> (count-lines (window-start window) prompt)
-                     (max 1 (- (window-body-height window) 2)))
-                (not (pos-visible-in-window-p prompt window)))))))
-
 (defun lispm-chat--jump-pill-anchor (window)
   "Return a visible line-start position near the bottom of chat WINDOW."
   (with-current-buffer (window-buffer window)
@@ -597,7 +629,7 @@ When invoked by mouse EVENT, select the clicked window first."
     (setq lispm-chat--jump-overlays nil)
     (let ((any-up nil))
       (dolist (win (get-buffer-window-list (current-buffer) nil t))
-        (when (lispm-chat--window-scrolled-up-p win)
+        (when (lispm-chat-window-scrolled-up-p win)
           (setq any-up t)
           (let* ((end-pos (lispm-chat--jump-pill-anchor win))
                  (ov (make-overlay end-pos end-pos (current-buffer) t nil)))
@@ -694,6 +726,9 @@ Write at the bottom and press RET; / starts a command (/help lists them).
 \\{lispm-chat-mode-map}"
   :group 'lispm-chat
   (lispm-disable-line-numbers)
+  ;; Streaming redraws must only adjust this chat's pending selective undo.
+  (setq-local undo-in-region nil
+              pending-undo-list nil)
   (setq-local word-wrap t
               truncate-lines nil
               completion-ignore-case t
@@ -706,7 +741,8 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (setq-local dnd-protocol-alist (cons '("\\`file:" . lispm-chat--drop) dnd-protocol-alist))
   (add-hook 'context-menu-functions #'lispm-chat-context-menu nil t)
   (add-hook 'completion-at-point-functions #'lispm-chat-complete nil t)
-  (add-hook 'after-change-functions #'lispm-chat--update-footer nil t)
+  (add-hook 'before-change-functions #'lispm-chat--before-input-change nil t)
+  (add-hook 'after-change-functions #'lispm-chat--input-changed nil t)
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)
   (add-hook 'post-command-hook #'lispm-chat--schedule-jump-bars nil t)
   (add-hook 'window-scroll-functions #'lispm-chat--schedule-jump-bars nil t)
@@ -714,7 +750,8 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (add-hook 'kill-buffer-hook #'lispm-chat--killed nil t)
   (add-hook 'window-size-change-functions #'lispm-chat--resized nil t)
   (add-hook 'display-line-numbers-mode-hook #'lispm-chat--resized nil t)
-  (let ((inhibit-read-only t))
+  (let ((inhibit-read-only t)
+        (buffer-undo-list t))
     (erase-buffer)
     (insert (propertize lispm-chat-prompt 'face 'lispm-chat-accent 'read-only t
                         'field 'lispm-chat-prompt

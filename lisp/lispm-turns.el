@@ -103,6 +103,9 @@ The source belongs to the input, including while queued or resumed from disk.
 Nil means the sender did not identify a source."
   (plist-get (lispm-agent-entry (lispm-get-agent agent)) :source))
 
+(defvar lispm-turns--enqueuing nil
+  "Agents with a provisional inbox change on the current call stack.")
+
 (cl-defun lispm-tell (agent text &key from event callback reply-to request-id id answer-to source)
   "Give AGENT the input TEXT; it starts working as soon as it is idle.
 FROM names the agent sending it; EVENT describes the hook or timer
@@ -143,14 +146,34 @@ Coalesced events retain the latest text and SOURCE together."
                         :queued (format-time-string "[%Y-%m-%d %a %H:%M]")))
       (setf (lispm-agent-inbox agent)
             (append (lispm-agent-inbox agent) (list entry))))
-    (lispm-emit-change
-     agent '(mailbox)
-     (unless same
-       (list :type 'message-queued :id (plist-get entry :id) :from from
-             :to (list 'lispm (lispm-agent-id agent)) :request-id (or request-id reply-to))))
-    (lispm-turns-roster-entry-relations agent entry)
-    (lispm-inbox-save agent)
-    (run-at-time 0 nil #'lispm-turns-drain-inbox agent)
+    ;; A failed enqueue leaves the original draft available for retry.
+    ;; Roll back only this entry, retaining any inputs added by observers.
+    (let* ((outermost (not (memq agent lispm-turns--enqueuing)))
+           (lispm-turns--enqueuing (cons agent lispm-turns--enqueuing))
+           accepted)
+      (unwind-protect
+          (progn
+            (lispm-emit-change
+             agent '(mailbox)
+             (unless same
+               (list :type 'message-queued :id (plist-get entry :id) :from from
+                     :to (list 'lispm (lispm-agent-id agent)) :request-id (or request-id reply-to))))
+            (lispm-turns-roster-entry-relations agent entry)
+            (lispm-inbox-save agent)
+            (setq accepted t))
+        (unless accepted
+          (setf (lispm-agent-inbox agent)
+                (if same
+                    (mapcar (lambda (e) (if (eq e entry) same e)) (lispm-agent-inbox agent))
+                  (remq entry (lispm-agent-inbox agent))))
+          ;; A nested enqueue can have persisted both entries already.
+          ;; Preserve the original error if saving the rollback fails too.
+          (with-demoted-errors "LispM: restoring an inbox: %S"
+            (lispm-inbox-save agent)))
+        ;; A previous timer may have fired while an observer yielded.
+        ;; Even a rollback can leave accepted nested messages to deliver.
+        (when (and outermost (lispm-agent-inbox agent))
+          (run-at-time 0 nil #'lispm-turns-drain-inbox agent))))
     agent))
 
 (defun lispm-await-reply (agent id &optional peer)
@@ -193,7 +216,8 @@ dependencies; unrelated user inputs and requests keep their own turns."
 (defun lispm-turns-drain-inbox (agent)
   "Start a turn on AGENT's next inbox item if it is idle.
 Not once AGENT has ended: input left for it then is dropped."
-  (when (and (memq agent (lispm-agents))
+  (when (and (not (memq agent lispm-turns--enqueuing))
+             (memq agent (lispm-agents))
              (not (lispm-agent-busy-p agent))
              (not (lispm-agent-compacting agent))
              (lispm-agent-inbox agent))
