@@ -258,7 +258,15 @@ or show the item at point in full, or act as one of
           (user-error "%s" (lispm-tr "Answer the condition above first (M-1, M-2, …), or C-c C-c to stop")))
         ;; Enqueue before clearing the draft.  Its inbox entry is the local
         ;; echo until the same message moves into the transcript.
-        (lispm-tell agent text)
+        (let ((drawn lispm-chat-drawn) accepted)
+          (unwind-protect
+              (setq accepted (lispm-tell agent text))
+            ;; A redraw during notification can expose an entry that was
+            ;; rolled back.  Clear that echo without masking the rejection.
+            (when (and (not accepted) (buffer-live-p chat)
+                       (not (eq drawn (buffer-local-value 'lispm-chat-drawn chat))))
+              (with-demoted-errors "LispM: redrawing a rejected message: %S"
+                (lispm-chat-redraw chat)))))
         ;; Mailbox observers can switch chats or start another draft.
         (when (and (buffer-live-p chat) (eq chat (lispm-agent-view agent)))
           (with-current-buffer chat
