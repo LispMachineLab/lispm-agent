@@ -64,6 +64,8 @@ LispM keeps the in-memory journal only."
     (unless (lispm-journal-multi-repo-container-p top)
       top)))
 
+(defalias 'lispm-journal--top #'lispm-journal-top)
+
 (defun lispm-journal-list-non-git-files (top)
   "Return relative file paths under non-git directory TOP.
 Excludes `.git', `.worktrees', and nested git repositories."
