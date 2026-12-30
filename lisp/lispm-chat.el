@@ -86,6 +86,12 @@
 (defvar-local lispm-chat--saved-draft nil
   "Unsent draft preserved while browsing `lispm-chat--history'.")
 
+(defvar-local lispm-chat--draft-revision 0
+  "Revision of the input, unaffected by changes to the transcript.")
+
+(defvar lispm-chat--*pending-drafts* nil
+  "Pairs of chat buffer and draft revision being submitted on this call stack.")
+
 (defcustom lispm-chat-menu-lines 10
   "Most / commands the menu under the input shows at once."
   :type 'natnum
@@ -172,14 +178,18 @@ then no menu shows."
               (window (get-buffer-window (current-buffer))))
     (lispm-chat-follow window (+ 3 (min (length menu) lispm-chat-menu-lines)))))
 
-(defun lispm-chat--update-footer (&rest change)
+(defun lispm-chat--input-changed (beg _end _old-length)
+  "Record an input edit at BEG and reset the command menu."
+  (when (and lispm-chat-input-start (>= beg lispm-chat-input-start))
+    (cl-incf lispm-chat--draft-revision)
+    (setq lispm-chat--menu-choice 0))
+  (lispm-chat--update-footer))
+
+(defun lispm-chat--update-footer ()
   "Draw the rule and hints below the input, and a placeholder while it is empty.
 While a / command's name is written, the commands it may be show in
-place of the hints.  Run on a CHANGE of the input, the first of them is
-chosen again."
+place of the hints."
   (save-match-data
-    (when change
-      (setq lispm-chat--menu-choice 0))
     (when (overlayp lispm-chat--footer)
       (let* ((menu (lispm-chat--menu))
              (empty-p (and lispm-chat-input-start (= lispm-chat-input-start (point-max))))
@@ -241,10 +251,12 @@ or show the item at point in full, or act as one of
   "Send what is written to the agent, or run it as a / command."
   (interactive)
   (let* ((chat (current-buffer))
+         (revision lispm-chat--draft-revision)
+         (submission (cons chat revision))
          (draft (lispm-chat--input))
          (text (string-trim draft))
          (agent lispm-chat-agent))
-    (unless (string-empty-p text)
+    (unless (or (string-empty-p text) (member submission lispm-chat--*pending-drafts*))
       (if-let* ((slash (lispm-chat-slash-token text)))
           (let ((entry (assoc (car slash) lispm-chat-commands)))
             (unless entry
@@ -258,7 +270,8 @@ or show the item at point in full, or act as one of
           (user-error "%s" (lispm-tr "Answer the condition above first (M-1, M-2, …), or C-c C-c to stop")))
         ;; Enqueue before clearing the draft.  Its inbox entry is the local
         ;; echo until the same message moves into the transcript.
-        (let ((drawn lispm-chat-drawn) accepted)
+        (let ((lispm-chat--*pending-drafts* (cons submission lispm-chat--*pending-drafts*))
+              (drawn lispm-chat-drawn) accepted)
           (unwind-protect
               (setq accepted (lispm-tell agent text))
             ;; A redraw during notification can expose an entry that was
@@ -273,7 +286,8 @@ or show the item at point in full, or act as one of
             (push text lispm-chat--history)
             (setq lispm-chat--history-index nil
                   lispm-chat--saved-draft nil)
-            (when (equal draft (lispm-chat--input))
+            (when (and (= revision lispm-chat--draft-revision)
+                       (equal draft (lispm-chat--input)))
               (lispm-chat-set-input ""))
             (if (lispm-chat-visible-p chat)
                 (progn
@@ -718,7 +732,7 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (setq-local dnd-protocol-alist (cons '("\\`file:" . lispm-chat--drop) dnd-protocol-alist))
   (add-hook 'context-menu-functions #'lispm-chat-context-menu nil t)
   (add-hook 'completion-at-point-functions #'lispm-chat-complete nil t)
-  (add-hook 'after-change-functions #'lispm-chat--update-footer nil t)
+  (add-hook 'after-change-functions #'lispm-chat--input-changed nil t)
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)
   (add-hook 'post-command-hook #'lispm-chat--schedule-jump-bars nil t)
   (add-hook 'window-scroll-functions #'lispm-chat--schedule-jump-bars nil t)

@@ -641,11 +641,30 @@ Keep leading undo boundaries, including one just before a new edit."
        (when (eq window (selected-window)) (goto-char target))
        (lispm-chat-follow window)))))
 
+(defun lispm-chat--markdown-range (old new line beg end)
+  "Map BEG to END in OLD to a range in NEW, starting at LINE.
+Match consecutive runs of text, skipping only inline delimiters that
+appeared or disappeared.  Never jump to another occurrence of a word."
+  (let ((i line) (j line) start)
+    (catch 'unrelated
+      (while (< i end)
+        (let* ((difference (compare-strings old i end new j nil))
+               (same (if (eq difference t) (- end i) (1- (abs difference)))))
+          (cond
+           ((> same 0)
+            ;; Anchor to the first selected character which survived.
+            (when (and (not start) (< beg (+ i same)))
+              (setq start (+ j (max 0 (- beg i)))))
+            (cl-incf i same)
+            (cl-incf j same))
+           ((memq (aref old i) '(?* ?_ ?`)) (cl-incf i))
+           ((and (< j (length new)) (memq (aref new j) '(?* ?_ ?`))) (cl-incf j))
+           (t (throw 'unrelated nil)))))
+      (cons (or start j) j))))
+
 (defun lispm-chat--streaming-selection (pos old new)
-  "Return moved (POINT . MARK) if inline Markdown closed in a live reply.
-OLD and NEW are the changed strings at POS.  Closing a delimiter removes
-its opener before the selection.  Find the nearest matching text to the
-left on the same line, without searching earlier transcript items."
+  "Return moved (POINT . MARK) after inline Markdown changes in a live reply.
+OLD and NEW are the changed strings at POS."
   (when (and old new (eq (window-buffer) (current-buffer)) (use-region-p)
              (<= pos (region-beginning))
              (<= (region-end) (+ pos (length old))))
@@ -654,16 +673,12 @@ left on the same line, without searching earlier transcript items."
            (line (save-excursion
                    (goto-char (region-beginning))
                    (max 0 (- (line-beginning-position) pos))))
-           (limit (min end (length new)))
-           (match (and (< line limit)
-                       ;; Plain appends leave the selection where it was.
-                       (not (and (= limit end)
-                                 (eq t (compare-strings old beg end new beg end))))
-                       (cl-search old new :start1 beg :end1 end
-                                  :start2 line :end2 limit :from-end t))))
-      (when (and match (< match beg))
-        (let ((shift (- match beg)))
-          (cons (+ (point) shift) (+ (mark) shift)))))))
+           (range (and (< line (length new))
+                       (lispm-chat--markdown-range old new line beg end))))
+      (when (and range (or (/= (car range) beg) (/= (cdr range) end)))
+        (if (< (point) (mark))
+            (cons (+ pos (car range)) (+ pos (cdr range)))
+          (cons (+ pos (cdr range)) (+ pos (car range))))))))
 
 (defun lispm-chat--prompt-id ()
   "Identify the next condition or call awaiting an answer in this chat."
