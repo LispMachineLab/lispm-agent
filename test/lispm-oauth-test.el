@@ -473,19 +473,32 @@
         (should (memq 'reasoning-effort (plist-get saved :features)))
         (should (memq 'max-completion-tokens (plist-get saved :features)))
         (should (lispm-oauth-backend-p 'my-codex saved)))
-      ;; 2. Model setup preserves preset features for Claude subscription.
-      (lispm-model-setup-form--submit
-       '((provider . claude-subscription)
-         (api . anthropic)
-         (url . "https://api.anthropic.com")
-         (model . "claude-sonnet-4-6")
-         (key . "")))
-      (let ((claude (lispm-backend-get 'claude-subscription)))
-        (should claude)
-        (should (eq (plist-get claude :headers) #'lispm-claude-oauth-headers))
-        (should (memq 'adaptive-thinking (plist-get claude :features)))
-        (should (lispm-oauth-backend-p 'claude-subscription claude)))
-      ;; 3. Switching claude-subscription to a typed API key strips OAuth headers & OAuth status.
+      ;; 2. Model setup rejects activating an unsigned-in OAuth backend, then succeeds once signed in.
+      (lispm-oauth-test--with-temp-store
+        (should-error
+         (lispm-model-setup-form--submit
+          '((provider . claude-subscription)
+            (api . anthropic)
+            (url . "https://api.anthropic.com")
+            (model . "claude-sonnet-4-6")
+            (key . "")))
+         :type 'user-error)
+        (lispm-oauth-save-tokens
+         'claude-subscription
+         (lispm-oauth-tokens-create :access-token "sk-ant-oat01-live" :refresh-token "rt"))
+        (lispm-model-setup-form--submit
+         '((provider . claude-subscription)
+           (api . anthropic)
+           (url . "https://api.anthropic.com")
+           (model . "claude-sonnet-4-6")
+           (key . "")))
+        (let ((claude (lispm-backend-get 'claude-subscription)))
+          (should claude)
+          (should (eq (plist-get claude :headers) #'lispm-claude-oauth-headers))
+          (should (memq 'adaptive-thinking (plist-get claude :features)))
+          (should (lispm-oauth-backend-p 'claude-subscription claude))))
+      ;; 3. Switching claude-subscription to a typed API key strips OAuth headers & OAuth status,
+      ;;    updates Model Setup label, and still remembers provider to switch back to OAuth.
       (lispm-backend-form--submit
        'claude-subscription
        '((api . anthropic)
@@ -498,7 +511,30 @@
       (let ((claude (lispm-backend-get 'claude-subscription)))
         (should (equal (plist-get claude :key) "sk-ant-api03-plain"))
         (should-not (plist-get claude :headers))
-        (should-not (lispm-oauth-backend-p 'claude-subscription claude)))
+        (should-not (lispm-oauth-backend-p 'claude-subscription claude))
+        (should (equal (cdr (assq 'claude-subscription (lispm-model-setup-form--provider-choices)))
+                       "claude-subscription")))
+      ;; Switch back to OAuth in Edit Backend works via remembered provider, then None removes it.
+      (lispm-backend-form--submit
+       'claude-subscription
+       '((api . anthropic)
+         (url . "https://api.anthropic.com")
+         (model . "claude-sonnet-4-6")
+         (max-tokens . "")
+         (key-source . oauth)
+         (use . nil)))
+      (should (eq (plist-get (lispm-backend-get 'claude-subscription) :key)
+                  #'lispm-claude-oauth-token))
+      (lispm-backend-form--submit
+       'claude-subscription
+       '((api . anthropic)
+         (url . "https://api.anthropic.com")
+         (model . "claude-sonnet-4-6")
+         (max-tokens . "")
+         (key-source . none)
+         (use . nil)))
+      (should-not (plist-get (lispm-backend-get 'claude-subscription) :key))
+      (should-not (plist-get (lispm-backend-get 'claude-subscription) :headers))
       ;; 4. Re-running `lispm-oauth-ensure-backend' restores OAuth key & headers on conflict.
       (lispm-oauth-ensure-backend 'claude-subscription t nil)
       (let ((claude (lispm-backend-get 'claude-subscription)))
@@ -509,14 +545,84 @@
       (let ((plain-fn-backend (list :api 'openai :url "https://example.com/v1"
                                     :model "m" :key (lambda () "k"))))
         (should-not (eq (lispm-backend-form--key-source plain-fn-backend) 'oauth)))
-      ;; 6. Codex preset saved with blank max-tokens omits `max_output_tokens'.
+      ;; 6. Codex preset saved with blank max-tokens omits `max_output_tokens',
+      ;;    and Codex/Copilot model discovery paths + slug parsing work.
       (let* ((saved (lispm-backend-get 'my-codex))
              (env (lispm-openai-responses-request
-                   saved "gpt-5.4" "medium" "sys" nil '(((role . "user") (content . "hi")))))
+                   saved "gpt-5.4" "medium" "sys"
+                   '(((name . "read_buffer") (description . "Read")
+                      (input_schema . ((type . "object")))))
+                   '(((role . "user") (content . "hi")))))
              (req (lispm-api-envelope-body env)))
         (should (plist-member saved :max-tokens))
         (should-not (plist-get saved :max-tokens))
-        (should-not (assq 'max_output_tokens req))))))
+        (should-not (assq 'max_output_tokens req))
+        (should (eq (alist-get 'strict (aref (alist-get 'tools req) 0)) :false))
+        (should (string-search "/models?client_version=" (lispm-api-models-url saved)))
+        (should (equal (lispm-api-models-url (cdr (assq 'copilot-subscription lispm-backend-presets)))
+                       "https://api.githubcopilot.com/models"))
+        (should (equal (lispm-api--parse-models-response
+                        (lispm-json-decode "{\"models\":[{\"slug\":\"gpt-5.4\"}]}"))
+                       '("gpt-5.4")))))))
+
+(ert-deftest lispm-oauth-strict-review-edge-cases ()
+  "Cover auth-error status, loopback access_denied, content_filter, output_item.done, and fetch-models error."
+  ;; 1. content_filter incomplete reason maps to refusal, and output_item.done reconciles call args.
+  (let ((st (lispm-openai-responses-stream-create)))
+    (lispm-openai-responses-feed
+     st
+     "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n")
+    (should (equal (alist-get 'stop_reason (lispm-openai-responses-result st)) "refusal")))
+  (let ((st (lispm-openai-responses-stream-create)))
+    (lispm-openai-responses-feed
+     st
+     (concat
+      "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"i2\",\"call_id\":\"c2\",\"name\":\"grep\",\"arguments\":\"{\\\"q\\\":\\\"foo\\\"}\"}}\n\n"
+      "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"))
+    (let* ((res (lispm-openai-responses-result st))
+           (blk (aref (alist-get 'content res) 0)))
+      (should (equal (alist-get 'stop_reason res) "tool_use"))
+      (should (equal (alist-get 'q (alist-get 'input blk)) "foo"))))
+  ;; 2. lispm-api-fetch-models propagates OAuth key errors instead of probing anonymously.
+  (lispm-oauth-test--with-temp-store
+    (let ((seen-err nil))
+      (lispm-api-fetch-models
+       (list :api 'openai :url "https://cli-chat-proxy.grok.com/v1"
+             :key #'lispm-grok-oauth-token)
+       (lambda (_models err) (setq seen-err err)))
+      (should (stringp seen-err))
+      (should (string-search "Not signed in" seen-err))))
+  ;; 3. Refresh 401/403 marks auth error so status hook stops reporting Ready.
+  (lispm-oauth-test--with-temp-store
+    (lispm-oauth-save-tokens
+     'grok-subscription
+     (lispm-oauth-tokens-create :access-token (lispm-oauth-test--make-jwt 1000)
+                                :refresh-token "r1"
+                                :token-endpoint "https://auth.x.ai/oauth2/token"))
+    (let ((lispm-oauth-http-function (lambda (&rest _) (cons 401 "invalid_grant"))))
+      (should-error (lispm-oauth-refresh 'grok-subscription)
+                    :type 'lispm-oauth-relogin-required))
+    (let ((st (lispm-oauth-flows--backend-status
+               'grok-subscription (list :key #'lispm-grok-oauth-token))))
+      (should (eq (plist-get st :state) 'no-key))))
+  ;; 4. Loopback error=access_denied with valid state reports denial, not invalid state.
+  (let* ((client-bufs (make-hash-table :test 'equal))
+         (got-err nil)
+         (lispm-oauth-flows--generation 9)
+         (lispm-oauth-flows--loopback-server nil)
+         (lispm-oauth-flows--poll-timer nil)
+         (state (list :generation 9
+                      :provider (lispm-oauth-get-provider 'codex-subscription)
+                      :on-complete (lambda (_tok err) (setq got-err err)))))
+    (cl-letf (((symbol-function 'process-get) (lambda (p k) (gethash (cons p k) client-bufs)))
+              ((symbol-function 'process-put) (lambda (p k v) (puthash (cons p k) v client-bufs)))
+              ((symbol-function 'process-send-string) #'ignore)
+              ((symbol-function 'delete-process) #'ignore))
+      (lispm-oauth-flows--handle-loopback-chunk
+       'c1 "GET /auth/callback?error=access_denied&state=s9 HTTP/1.1\r\n\r\n"
+       state "/auth/callback" "s9" "http://localhost:1455/auth/callback")
+      (should (stringp got-err))
+      (should (string-search "denied" got-err)))))
 
 (ert-deftest lispm-openai-responses-incomplete-failed-refusal-and-tool-images ()
   "Responses adapter handles incomplete calls, failed whole, refusals, and tool images."

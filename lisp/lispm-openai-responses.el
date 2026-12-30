@@ -43,7 +43,8 @@
   `((type . "function")
     (name . ,(alist-get 'name tool))
     (description . ,(alist-get 'description tool))
-    (parameters . ,(alist-get 'input_schema tool))))
+    (parameters . ,(alist-get 'input_schema tool))
+    (strict . :false)))
 
 (defun lispm-openai-responses--blocks (message)
   "Return content blocks of Messages-shape MESSAGE as a list."
@@ -170,10 +171,17 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
         (message . ,(or (lispm-openai-responses--string (alist-get 'message err)) "")))
     `((type . "api_error") (message . ,(format "%s" err)))))
 
+(defun lispm-openai-responses--incomplete-reason (obj)
+  "Return `incomplete_details.reason' from Responses object OBJ, or nil."
+  (let ((details (and (consp obj) (alist-get 'incomplete_details obj))))
+    (and (consp details)
+         (lispm-openai-responses--string (alist-get 'reason details)))))
+
 (defun lispm-openai-responses--build-message
-    (reasoning text calls status usage &optional refusal-p)
+    (reasoning text calls status usage &optional refusal-p incomplete-reason)
   "Build a Messages-shape response from REASONING, TEXT, CALLS, STATUS, USAGE.
-When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
+When REFUSAL-P is non-nil or INCOMPLETE-REASON is \"content_filter\",
+report `stop_reason' as \"refusal\"."
   (let ((n 0) content invalid)
     (when (lispm-openai-responses--string reasoning)
       (push (lispm-thought-block reasoning nil t) content))
@@ -194,8 +202,9 @@ When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
         (cl-incf n)))
     `((role . "assistant")
       (content . ,(vconcat (nreverse content)))
-      (stop_reason . ,(cond ((equal status "incomplete") "max_tokens")
-                            (refusal-p "refusal")
+      (stop_reason . ,(cond ((or refusal-p (equal incomplete-reason "content_filter"))
+                             "refusal")
+                            ((equal status "incomplete") "max_tokens")
                             (calls "tool_use")
                             (t "end_turn")))
       (usage ,@(lispm-openai-responses--usage usage))
@@ -244,7 +253,8 @@ When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
          (nreverse calls)
          (alist-get 'status json)
          (alist-get 'usage json)
-         refusal-p)))))
+         refusal-p
+         (lispm-openai-responses--incomplete-reason json))))))
 
 (cl-defstruct (lispm-openai-responses-stream
                (:constructor lispm-openai-responses-stream-create)
@@ -257,7 +267,32 @@ When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
   reasoning
   (calls (make-hash-table :test #'equal)) ; item-id -> (CALL-ID NAME CHUNKS)
   call-order                              ; reversed list of item-ids
-  status usage error done)
+  status incomplete-reason usage error done)
+
+(defun lispm-openai-responses--reconcile-call-item (stream item)
+  "Reconcile a completed `function_call' ITEM into STREAM."
+  (when (and (consp item) (equal (alist-get 'type item) "function_call"))
+    (let* ((tbl (lispm-openai-responses-stream-calls stream))
+           (item-id (or (alist-get 'id item) (alist-get 'call_id item)
+                        (format "fc_%d" (hash-table-count tbl))))
+           (call-id (or (alist-get 'call_id item) item-id))
+           (name (or (alist-get 'name item) ""))
+           (raw-args (alist-get 'arguments item))
+           (args (cond ((stringp raw-args) raw-args)
+                       ((consp raw-args) (lispm-json-encode raw-args))))
+           (entry (gethash item-id tbl)))
+      (if entry
+          (progn
+            (when (lispm-openai-responses--string call-id)
+              (setf (nth 0 entry) call-id))
+            (when (lispm-openai-responses--string name)
+              (setf (nth 1 entry) name))
+            (when (lispm-openai-responses--string args)
+              (setf (nth 2 entry) (list args))))
+        (push item-id (lispm-openai-responses-stream-call-order stream))
+        (puthash item-id (list call-id name (and (lispm-openai-responses--string args)
+                                                 (list args)))
+                 tbl)))))
 
 (defun lispm-openai-responses-feed (stream chunk &optional on-delta)
   "Feed CHUNK of a Responses API SSE stream into STREAM, notifying ON-DELTA."
@@ -318,15 +353,23 @@ When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
                            (car (lispm-openai-responses-stream-call-order stream))))
               (entry (and item-id (gethash item-id (lispm-openai-responses-stream-calls stream))))
               (args (lispm-openai-responses--string (alist-get 'arguments ev))))
-         (when (and entry args (null (nth 2 entry)))
+         (when (and entry args)
            (setf (nth 2 entry) (list args)))))
+      ("response.output_item.done"
+       (lispm-openai-responses--reconcile-call-item stream (alist-get 'item ev)))
       ((or "response.completed" "response.incomplete")
        (let ((resp (alist-get 'response ev)))
          (when (consp resp)
            (setf (lispm-openai-responses-stream-usage stream) (alist-get 'usage resp)
                  (lispm-openai-responses-stream-status stream)
                  (or (alist-get 'status resp)
-                     (and (equal type "response.incomplete") "incomplete"))))
+                     (and (equal type "response.incomplete") "incomplete"))
+                 (lispm-openai-responses-stream-incomplete-reason stream)
+                 (lispm-openai-responses--incomplete-reason resp))
+           (when-let* ((output (alist-get 'output resp))
+                       ((vectorp output)))
+             (seq-doseq (item output)
+               (lispm-openai-responses--reconcile-call-item stream item))))
          (when (and (equal type "response.incomplete")
                     (not (lispm-openai-responses-stream-status stream)))
            (setf (lispm-openai-responses-stream-status stream) "incomplete"))
@@ -359,7 +402,8 @@ When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
      calls
      (lispm-openai-responses-stream-status stream)
      (lispm-openai-responses-stream-usage stream)
-     (lispm-openai-responses-stream-refusal stream))))
+     (lispm-openai-responses-stream-refusal stream)
+     (lispm-openai-responses-stream-incomplete-reason stream))))
 
 (provide 'lispm-openai-responses)
 ;;; lispm-openai-responses.el ends here

@@ -411,13 +411,18 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
 (defun lispm-api-models-url (backend)
   "Return the `/models' discovery URL for BACKEND."
   (let* ((api (or (plist-get backend :api) 'openai))
-         (base (lispm-backend-normalize-url api (plist-get backend :url))))
-    (if (eq api 'anthropic)
-        (concat base "/v1/models")
+         (base (lispm-backend-normalize-url api (plist-get backend :url)))
+         (custom-path (plist-get backend :models-path)))
+    (cond
+     ((and (stringp custom-path) (not (string-empty-p custom-path)))
+      (concat base (if (string-prefix-p "/" custom-path) custom-path (concat "/" custom-path))))
+     ((eq api 'anthropic)
+      (concat base "/v1/models"))
+     (t
       (let ((path (url-filename (url-generic-parse-url base))))
         (if (or (string-empty-p path) (equal path "/"))
             (concat base "/v1/models")
-          (concat base "/models"))))))
+          (concat base "/models")))))))
 
 (defun lispm-api--parse-models-response (json)
   "Extract model identifier strings from decoded `/models' JSON."
@@ -432,6 +437,7 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
                      (let ((id (cond ((stringp item) item)
                                      ((consp item)
                                       (or (alist-get 'id item)
+                                          (alist-get 'slug item)
                                           (alist-get 'name item))))))
                        (and (stringp id)
                             (not (string-empty-p id))
@@ -443,7 +449,10 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
 Calls CALLBACK with `(MODELS ERROR-STRING)'."
   (condition-case err
       (let* ((shape (lispm-api--shape backend))
-             (key (condition-case nil (lispm-api-key backend) (error nil)))
+             (needs-key (or (plist-get backend :key) (plist-get backend :key-env)))
+             (key (if needs-key
+                      (lispm-api-key backend)
+                    (condition-case nil (lispm-api-key backend) (error nil))))
              (headers (seq-remove
                        (lambda (h) (string-prefix-p "content-type:" (downcase h)))
                        (funcall (plist-get shape :headers)

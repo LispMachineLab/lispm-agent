@@ -183,6 +183,7 @@
   :flow 'pkce-loopback
   :api 'openai-responses
   :base-url "https://chatgpt.com/backend-api/codex"
+  :models-path "/models?client_version=0.104.0"
   :model "gpt-5.4"
   :models '("gpt-5.4-mini" "gpt-5.3-codex")
   :features '(streaming reasoning-effort max-completion-tokens stream-usage)
@@ -301,6 +302,7 @@
   :flow 'device-code
   :api 'openai
   :base-url "https://api.githubcopilot.com"
+  :models-path "/models"
   :model "gpt-4o"
   :models '("claude-sonnet-4.5" "o3-mini" "gemini-2.5-pro")
   :features '(streaming stream-usage)
@@ -401,8 +403,8 @@ Falls back to environment variable `LISPM_ANTIGRAVITY_OAUTH_CLIENT_SECRET'."
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'antigravity-subscription
-  :label (lispm-tr-noop "Antigravity (OAuth)")
-  :short-name "Antigravity"
+  :label (lispm-tr-noop "Google Gemini (OAuth)")
+  :short-name "Google Gemini"
   :flow 'pkce-loopback
   :api 'openai
   :base-url "https://generativelanguage.googleapis.com/v1beta/openai"

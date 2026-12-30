@@ -42,13 +42,18 @@
 (defun lispm-oauth-flows--backend-status (name backend)
   "Report status for OAuth subscription backend NAME / BACKEND."
   (when-let* ((provider (lispm-oauth-provider-for-backend name backend)))
-    (let ((id (lispm-oauth-provider-id provider))
-          (short (lispm-oauth-provider-short-name provider)))
-      (if (lispm-oauth-authenticated-p id)
-          (list :state 'ready
-                :message (lispm-tr "Ready; signed in to %s subscription." short))
+    (let* ((id (lispm-oauth-provider-id provider))
+           (short (lispm-oauth-provider-short-name provider))
+           (auth-err (lispm-oauth-auth-error id)))
+      (cond
+       (auth-err
+        (list :state 'no-key :message (cdr auth-err)))
+       ((lispm-oauth-authenticated-p id)
+        (list :state 'ready
+              :message (lispm-tr "Ready; signed in to %s subscription." short)))
+       (t
         (list :state 'no-key
-              :message (lispm-tr "Not signed in to %s subscription." short))))))
+              :message (lispm-tr "Not signed in to %s subscription." short)))))))
 
 (defun lispm-oauth-flows--backend-actions (name)
   "Offer Sign In / Sign Out actions for OAuth subscription backend NAME."
@@ -56,15 +61,16 @@
     (when-let* ((provider (lispm-oauth-provider-for-backend name backend)))
       (let ((id (lispm-oauth-provider-id provider))
             (short (lispm-oauth-provider-short-name provider)))
-        (if (lispm-oauth-authenticated-p id)
+        (if (and (lispm-oauth-authenticated-p id)
+                 (not (lispm-oauth-auth-error id)))
             (list (list (lispm-tr "Re-authenticate %s…" short)
-                        (lambda () (lispm-oauth-login id))
+                        (lambda () (lispm-oauth-login id :register nil))
                         (lispm-tr "Start a new %s subscription OAuth login." short))
                   (list (lispm-tr "Sign Out of %s" short)
                         (lambda () (lispm-oauth-logout id))
                         (lispm-tr "Remove stored %s subscription OAuth tokens." short)))
           (list (list (lispm-tr "Sign In with %s…" short)
-                      (lambda () (lispm-oauth-login id))
+                      (lambda () (lispm-oauth-login id :register nil))
                       (lispm-tr "Sign in with your %s subscription." short))))))))
 
 (add-hook 'lispm-backend-status-functions #'lispm-oauth-flows--backend-status)
@@ -391,27 +397,38 @@ the authorization code with REDIRECT-URI for login STATE."
                      (params (and qpos (lispm-oauth-flows--parse-query
                                         (substring req-url (1+ qpos)))))
                      (code (cdr (assoc "code" params)))
+                     (err-code (cdr (assoc "error" params)))
+                     (err-desc (cdr (assoc "error_description" params)))
                      (got-state (cdr (assoc "state" params)))
                      (provider (plist-get state :provider))
+                     (short (lispm-oauth-provider-short-name provider))
                      (on-status (plist-get state :on-status))
                      (on-complete (plist-get state :on-complete)))
                 (when (equal req-path path)
-                  (let ((ok (and (lispm-oauth-nonempty code)
-                                 (equal got-state oauth-state))))
+                  (let* ((state-ok (equal got-state oauth-state))
+                         (denied (and state-ok (lispm-oauth-nonempty err-code)))
+                         (ok (and state-ok (not denied) (lispm-oauth-nonempty code))))
                     (process-send-string
                      client
                      (concat "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
-                             (if ok
-                                 "<html><body><h3>Signed in. You may close this tab.</h3></body></html>"
-                               "<html><body><h3>Authorization failed.</h3></body></html>")))
+                             (cond
+                              (ok "<html><body><h3>Authorization received. Completing sign-in in LispM; you may close this tab.</h3></body></html>")
+                              (denied "<html><body><h3>Authorization was denied. You may close this tab.</h3></body></html>")
+                              (t "<html><body><h3>Authorization failed.</h3></body></html>"))))
                     (delete-process client)
                     (lispm-oauth-flows--stop-loopback)
-                    (if ok
-                        (lispm-oauth-flows--exchange-code state code redirect-uri)
-                      (let ((msg (lispm-tr "%s login failed: invalid callback state."
-                                           (lispm-oauth-provider-short-name provider))))
+                    (cond
+                     (ok
+                      (lispm-oauth-flows--exchange-code state code redirect-uri))
+                     (denied
+                      (let ((msg (format "%s login denied: %s"
+                                         short (or (lispm-oauth-nonempty err-desc) err-code))))
                         (lispm-oauth-flows--notify on-status msg)
-                        (when (functionp on-complete) (funcall on-complete nil msg))))))))))))))
+                        (when (functionp on-complete) (funcall on-complete nil msg))))
+                     (t
+                      (let ((msg (lispm-tr "%s login failed: invalid callback state." short)))
+                        (lispm-oauth-flows--notify on-status msg)
+                        (when (functionp on-complete) (funcall on-complete nil msg)))))))))))))))
 
 (defun lispm-oauth-flows--start-pkce-loopback (state)
   "Start a loopback HTTP listener on 127.0.0.1 and open browser for STATE."
@@ -421,47 +438,47 @@ the authorization code with REDIRECT-URI for login STATE."
          (path (or (lispm-oauth-provider-callback-path provider) "/auth/callback"))
          (redirect-uri (or (lispm-oauth-provider-redirect-uri provider)
                            (format "http://localhost:%d%s" port path)))
-         (pkce (lispm-oauth-pkce-generate))
-         (oauth-state (lispm-oauth-random-token 16))
-         (auth-url (lispm-oauth-flows--authorize-url provider redirect-uri (cdr pkce) oauth-state))
          (on-status (plist-get state :on-status))
          (on-complete (plist-get state :on-complete)))
-    (plist-put state :code-verifier (car pkce))
-    (plist-put state :oauth-state oauth-state)
     (condition-case err
-        (let ((srv (make-network-process
-                    :name "lispm-oauth-callback"
-                    :server t
-                    :host "127.0.0.1"
-                    :service port
-                    :noquery t
-                    :coding 'utf-8-unix
-                    :filter
-                    (lambda (client chunk)
-                      (lispm-oauth-flows--handle-loopback-chunk
-                       client chunk state path oauth-state redirect-uri)))))
-          (setq lispm-oauth-flows--loopback-server srv)
-          (setq lispm-oauth-flows--poll-timer
-                (run-at-time 300 nil
-                             (lambda ()
-                               (unless (lispm-oauth-flows--stale-p gen)
-                                 (lispm-oauth-cancel-login)
-                                 (let ((msg (lispm-tr "%s login timed out. Start again to get a new code."
-                                                      (lispm-oauth-provider-short-name provider))))
-                                   (lispm-oauth-flows--notify on-status msg)
-                                   (when (functionp on-complete) (funcall on-complete nil msg)))))))
-          (when (lispm-oauth-flows--open-browser-p (plist-get state :no-browser))
-            (condition-case nil
-                (browse-url auth-url)
-              (error nil)))
-          (lispm-oauth-flows--notify
-           on-status
-           (lispm-tr "Open %s in your browser to sign in to %s (waiting on %s)…"
-                     auth-url (lispm-oauth-provider-short-name provider) redirect-uri)))
+        (let* ((pkce (lispm-oauth-pkce-generate))
+               (oauth-state (lispm-oauth-random-token 16))
+               (auth-url (lispm-oauth-flows--authorize-url
+                          provider redirect-uri (cdr pkce) oauth-state)))
+          (plist-put state :code-verifier (car pkce))
+          (plist-put state :oauth-state oauth-state)
+          (let ((srv (make-network-process
+                      :name "lispm-oauth-callback"
+                      :server t
+                      :host "127.0.0.1"
+                      :service port
+                      :noquery t
+                      :coding 'utf-8-unix
+                      :filter
+                      (lambda (client chunk)
+                        (lispm-oauth-flows--handle-loopback-chunk
+                         client chunk state path oauth-state redirect-uri)))))
+            (setq lispm-oauth-flows--loopback-server srv)
+            (setq lispm-oauth-flows--poll-timer
+                  (run-at-time 300 nil
+                               (lambda ()
+                                 (unless (lispm-oauth-flows--stale-p gen)
+                                   (lispm-oauth-cancel-login)
+                                   (let ((msg (lispm-tr "%s login timed out. Start again to get a new code."
+                                                        (lispm-oauth-provider-short-name provider))))
+                                     (lispm-oauth-flows--notify on-status msg)
+                                     (when (functionp on-complete) (funcall on-complete nil msg)))))))
+            (when (lispm-oauth-flows--open-browser-p (plist-get state :no-browser))
+              (condition-case nil
+                  (browse-url auth-url)
+                (error nil)))
+            (lispm-oauth-flows--notify
+             on-status
+             (lispm-tr "Open %s in your browser to sign in to %s (waiting on %s)…"
+                       auth-url (lispm-oauth-provider-short-name provider) redirect-uri))))
       (error
        (lispm-oauth-flows--stop-loopback)
-       (let ((msg (format "Could not listen on 127.0.0.1:%d: %s"
-                          port (error-message-string err))))
+       (let ((msg (error-message-string err)))
          (lispm-oauth-flows--notify on-status msg)
          (when (functionp on-complete) (funcall on-complete nil msg)))))))
 

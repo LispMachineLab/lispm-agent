@@ -75,6 +75,7 @@
   flow                    ; `device-code', `pkce-loopback', or `pkce-code-paste'
   api                     ; `openai' or `anthropic'
   base-url                ; default inference base URL
+  models-path             ; optional custom `/models' discovery path
   model                   ; default model name
   models                  ; list of additional curated model names
   features                ; backend `:features' list
@@ -148,6 +149,13 @@ it as OAuth."
              (cl-find-if (lambda (p) (eq (lispm-oauth-provider-key-fn p) key))
                          (lispm-oauth-list-providers))))
     (and name (lispm-oauth-get-provider name))))
+
+(defun lispm-oauth-remembered-provider (name &optional backend)
+  "Resolve OAuth provider for NAME or BACKEND even if switched off OAuth."
+  (or (lispm-oauth-provider-for-backend name backend)
+      (when-let* ((pid (and backend (plist-get backend :oauth-provider))))
+        (lispm-oauth-get-provider pid))
+      (and name (lispm-oauth-get-provider name))))
 
 (defun lispm-oauth-headers-fn-p (fn)
   "Return non-nil when FN is a registered OAuth provider `:headers' function."
@@ -241,22 +249,44 @@ When ALLOW-PROXY is non-nil, PROVIDER's `proxy-hosts' are also accepted."
          (padded (if (zerop rem) std (concat std (make-string (- 4 rem) ?=)))))
     (base64-decode-string padded)))
 
+(defun lispm-oauth--os-random-bytes (n)
+  "Return N cryptographically secure random unibyte bytes from the OS.
+Signals `lispm-oauth-error' if no OS CSPRNG source is available."
+  (let ((bytes
+         (or (when (file-readable-p "/dev/urandom")
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (let ((coding-system-for-read 'no-conversion))
+                   (when (eql 0 (call-process "dd" "/dev/urandom" t nil
+                                              (format "bs=%d" n) "count=1"))
+                     (let ((s (buffer-string)))
+                       (and (>= (length s) n) (substring s 0 n)))))))
+             (when-let* ((openssl (executable-find "openssl")))
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (let ((coding-system-for-read 'no-conversion))
+                   (when (eql 0 (call-process openssl nil t nil
+                                              "rand" (number-to-string n)))
+                     (let ((s (buffer-string)))
+                       (and (>= (length s) n) (substring s 0 n)))))))
+             (when-let* ((py (or (executable-find "python3") (executable-find "python"))))
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (let ((coding-system-for-read 'no-conversion))
+                   (when (eql 0 (call-process
+                                 py nil t nil "-c"
+                                 (format "import os,sys;sys.stdout.buffer.write(os.urandom(%d))" n)))
+                     (let ((s (buffer-string)))
+                       (and (>= (length s) n) (substring s 0 n))))))))))
+    (unless (and (stringp bytes) (= (length bytes) n))
+      (signal 'lispm-oauth-error
+              (list "No OS cryptographic random source available for OAuth PKCE/state")))
+    bytes))
+
 (defun lispm-oauth-random-token (&optional bytes)
-  "Return a random URL-safe token of BYTES (default 32)."
-  (let* ((n (or bytes 32))
-         (chunks nil)
-         (total 0))
-    (while (< total n)
-      (let* ((seed (format "%d:%d:%S:%d"
-                           (random most-positive-fixnum)
-                           (emacs-pid)
-                           (current-time)
-                           (random most-positive-fixnum)))
-             (digest (secure-hash 'sha256 seed nil nil t)))
-        (push digest chunks)
-        (setq total (+ total (length digest)))))
-    (lispm-oauth-base64url-encode
-     (substring (apply #'concat chunks) 0 n))))
+  "Return a cryptographically random URL-safe token of BYTES (default 32)."
+  (lispm-oauth-base64url-encode
+   (lispm-oauth--os-random-bytes (or bytes 32))))
 
 (defun lispm-oauth-pkce-generate ()
   "Generate a fresh PKCE S256 pair `(VERIFIER . CHALLENGE)'."
@@ -379,6 +409,27 @@ NO-PROMPT non-nil avoids unlocking the encrypted secret store."
       (when-let* ((raw (lispm-oauth--read-fallback-file provider-id)))
         (lispm-oauth--tokens-from-json raw))))
 
+(defvar lispm-oauth--auth-errors (make-hash-table :test #'eq)
+  "Map of PROVIDER-ID to `(STATE . MESSAGE)' when refresh failed with 400/401/403.")
+
+(defvar lispm-oauth--refreshing (make-hash-table :test #'eq)
+  "Map of PROVIDER-ID to non-nil while a background token refresh is in flight.")
+
+(defun lispm-oauth-auth-error (provider-id)
+  "Return `(STATE . MESSAGE)' for PROVIDER-ID on auth error, else nil."
+  (gethash provider-id lispm-oauth--auth-errors))
+
+(defun lispm-oauth--set-auth-error (provider-id state message)
+  "Record auth error STATE and MESSAGE for PROVIDER-ID and notify settings."
+  (puthash provider-id (cons state message) lispm-oauth--auth-errors)
+  (run-hooks 'lispm-settings-change-hook))
+
+(defun lispm-oauth--clear-auth-error (provider-id)
+  "Clear any recorded auth error for PROVIDER-ID."
+  (when (gethash provider-id lispm-oauth--auth-errors)
+    (remhash provider-id lispm-oauth--auth-errors)
+    (run-hooks 'lispm-settings-change-hook)))
+
 (defun lispm-oauth-save-tokens (provider-id tokens)
   "Persist `lispm-oauth-tokens' TOKENS for PROVIDER-ID."
   (let ((json (lispm-oauth--tokens-to-json tokens)))
@@ -389,20 +440,27 @@ NO-PROMPT non-nil avoids unlocking the encrypted secret store."
             (when (file-exists-p fallback)
               (condition-case nil (delete-file fallback) (file-error nil)))))
       (lispm-oauth--write-fallback-file provider-id json))
+    (lispm-oauth--clear-auth-error provider-id)
     tokens))
 
 (defun lispm-oauth-clear-tokens (provider-id)
   "Remove stored OAuth tokens for PROVIDER-ID from secret store and fallback.
-Signal `lispm-oauth-error' if an existing credential cannot be deleted."
+Signal `lispm-oauth-error' if an existing credential cannot be deleted or
+if the secret store is locked and deletion cannot be confirmed."
   (let ((id (lispm-oauth-secret-id provider-id))
         (fallback (lispm-oauth-fallback-file provider-id))
         (errors nil))
-    (when (and (lispm-secret-available-p)
-               (condition-case nil (lispm-secret-exists-p id) (error t)))
-      (condition-case err
-          (unless (lispm-secret-delete id)
-            (push (format "secret store did not delete %s" id) errors))
-        (error (push (error-message-string err) errors))))
+    (when (lispm-secret-available-p)
+      (let* ((locked (and (fboundp 'lispm-auth-locked-p) (lispm-auth-locked-p)))
+             (exists (condition-case nil (lispm-secret-exists-p id) (error t))))
+        (when (or locked exists)
+          (condition-case err
+              (unless (lispm-secret-delete id)
+                (push (if locked
+                          (format "secret store is locked; unlock LispM Auth to remove %s" id)
+                        (format "secret store did not delete %s" id))
+                      errors))
+            (error (push (error-message-string err) errors))))))
     (when (file-exists-p fallback)
       (condition-case err
           (delete-file fallback)
@@ -410,7 +468,8 @@ Signal `lispm-oauth-error' if an existing credential cannot be deleted."
     (when errors
       (signal 'lispm-oauth-error
               (list (format "Failed to remove OAuth credentials for %s: %s"
-                            provider-id (string-join (nreverse errors) "; ")))))))
+                            provider-id (string-join (nreverse errors) "; ")))))
+    (lispm-oauth--clear-auth-error provider-id)))
 
 (defun lispm-oauth-authenticated-p (provider-id)
   "Return non-nil when credentials exist for PROVIDER-ID without prompting."
@@ -660,15 +719,17 @@ Reuses FALLBACK-REFRESH when JSON omits a rotated refresh token."
                (name (lispm-oauth-provider-short-name provider)))
           (cond
            ((eql status 403)
-            (signal 'lispm-oauth-tier-denied
-                    (list (concat (format "%s token refresh failed with HTTP 403." name)
-                                  (if-let* ((hint (lispm-oauth-provider-tier-denied-hint provider)))
-                                      (concat " " hint)
-                                    "")))))
+            (let ((msg (concat (format "%s token refresh failed with HTTP 403." name)
+                               (if-let* ((hint (lispm-oauth-provider-tier-denied-hint provider)))
+                                   (concat " " hint)
+                                 ""))))
+              (lispm-oauth--set-auth-error provider-id 'tier-denied msg)
+              (signal 'lispm-oauth-tier-denied (list msg))))
            ((memq status '(400 401))
-            (signal 'lispm-oauth-relogin-required
-                    (list (format "%s OAuth session expired (HTTP %d); run M-x lispm-oauth-login"
-                                  name status))))
+            (let ((msg (format "%s OAuth session expired (HTTP %d); run M-x lispm-oauth-login"
+                               name status)))
+              (lispm-oauth--set-auth-error provider-id 'relogin-required msg)
+              (signal 'lispm-oauth-relogin-required (list msg))))
            ((not (eql status 200))
             (signal 'lispm-oauth-error
                     (list (format "%s token refresh failed (HTTP %s): %s" name status body))))
@@ -681,10 +742,64 @@ Reuses FALLBACK-REFRESH when JSON omits a rotated refresh token."
                    (updated (lispm-oauth-tokens-from-response provider json endpoint refresh)))
               (lispm-oauth-save-tokens provider-id updated)))))))))
 
+(defun lispm-oauth-refresh-async (provider-id &optional tokens)
+  "Proactively refresh OAuth tokens for PROVIDER-ID in the background.
+Coalesces concurrent refreshes for the same PROVIDER-ID."
+  (when-let* ((provider (lispm-oauth-get-provider provider-id))
+              ((not (gethash provider-id lispm-oauth--refreshing)))
+              ((not (lispm-oauth-provider-refresh-fn provider)))
+              (current (or tokens (lispm-oauth-load-tokens provider-id t)))
+              (refresh (lispm-oauth-nonempty (lispm-oauth-tokens-refresh-token current))))
+    (puthash provider-id t lispm-oauth--refreshing)
+    (let* ((name (lispm-oauth-provider-short-name provider))
+           (do-post
+            (lambda (endpoint)
+              (let ((encoded (lispm-oauth-encode-token-payload
+                              provider
+                              `(("grant_type" . "refresh_token")
+                                ("client_id" . ,(lispm-oauth-client-id provider))
+                                ,@(when-let* ((sec (lispm-oauth-client-secret provider)))
+                                    `(("client_secret" . ,sec)))
+                                ("refresh_token" . ,refresh)))))
+                (funcall lispm-oauth-http-async-function
+                         "POST" endpoint (car encoded) (cdr encoded) lispm-oauth-timeout
+                         (lambda (status body)
+                           (remhash provider-id lispm-oauth--refreshing)
+                           (cond
+                            ((eql status 403)
+                             (lispm-oauth--set-auth-error
+                              provider-id 'tier-denied
+                              (concat (format "%s token refresh failed with HTTP 403." name)
+                                      (if-let* ((hint (lispm-oauth-provider-tier-denied-hint provider)))
+                                          (concat " " hint)
+                                        ""))))
+                            ((memq status '(400 401))
+                             (lispm-oauth--set-auth-error
+                              provider-id 'relogin-required
+                              (format "%s OAuth session expired (HTTP %d); run M-x lispm-oauth-login"
+                                      name status)))
+                            ((eql status 200)
+                             (condition-case nil
+                                 (let* ((json (lispm-json-decode body))
+                                        (updated (lispm-oauth-tokens-from-response
+                                                  provider json endpoint refresh)))
+                                   (lispm-oauth-save-tokens provider-id updated))
+                               (error nil))))))))))
+      (lispm-oauth-resolve-token-endpoint-async
+       provider
+       (lambda (endpoint err)
+         (if (or err (not endpoint))
+             (remhash provider-id lispm-oauth--refreshing)
+           (condition-case nil
+               (funcall do-post endpoint)
+             (error (remhash provider-id lispm-oauth--refreshing)))))))))
+
 (defun lispm-oauth-token (provider-id &optional backend)
   "Return a valid OAuth access token for PROVIDER-ID, refreshing if needed.
 When BACKEND is non-nil, verifies its `:url' is on an allowed HTTPS origin
-for PROVIDER-ID before returning the Bearer token."
+for PROVIDER-ID before returning the Bearer token.  Tokens within the
+proactive refresh skew but not yet expired are returned immediately while
+an asynchronous background refresh runs."
   (let ((provider (or (lispm-oauth-get-provider provider-id)
                       (user-error "Unknown OAuth provider %s" provider-id))))
     (when-let* ((url (and backend (plist-get backend :url))))
@@ -697,9 +812,14 @@ for PROVIDER-ID before returning the Bearer token."
       (unless tokens
         (user-error "%s" (lispm-tr "Not signed in to %s; run M-x lispm-oauth-login"
                                    (lispm-oauth-provider-short-name provider))))
-      (when (or (not (lispm-oauth-nonempty (lispm-oauth-tokens-access-token tokens)))
-                (lispm-oauth-expiring-p tokens nil (lispm-oauth-provider-refresh-skew provider)))
+      (cond
+       ((or (not (lispm-oauth-nonempty (lispm-oauth-tokens-access-token tokens)))
+            (lispm-oauth-expiring-p tokens nil 0))
         (setq tokens (lispm-oauth-refresh provider-id tokens)))
+       ((lispm-oauth-expiring-p tokens nil (lispm-oauth-provider-refresh-skew provider))
+        (if (lispm-oauth-provider-refresh-fn provider)
+            (setq tokens (lispm-oauth-refresh provider-id tokens))
+          (lispm-oauth-refresh-async provider-id tokens))))
       (lispm-oauth-tokens-access-token tokens))))
 
 ;;;; Backend Registration & Settings Integration
@@ -713,9 +833,12 @@ for PROVIDER-ID before returning the Bearer token."
                   :model (lispm-oauth-provider-model p)
                   :models (copy-sequence (lispm-oauth-provider-models p))
                   :key (lispm-oauth-provider-key-fn p)
+                  :oauth-provider provider-id
                   :max-tokens nil
                   :features (copy-sequence (or (lispm-oauth-provider-features p)
                                                '(streaming stream-usage))))
+            (when-let* ((mp (lispm-oauth-provider-models-path p)))
+              (list :models-path mp))
             (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
               (list :headers hdrs)))))
 
