@@ -110,7 +110,7 @@ translated where shown.")
                       (get-buffer-window-list (lispm-agent-view old) nil t)))
         (chat (funcall lispm-chat-open-function new)))
     (if windows
-        (dolist (w windows) (set-window-buffer w chat))
+        (dolist (w windows) (lispm-switch-to-buffer-in-place chat w))
       (pop-to-buffer chat))
     chat))
 
@@ -366,7 +366,7 @@ so Transcript behaves as a peer tab alongside Conversation and Office."
     (if (and (derived-mode-p 'lispm-chat-mode)
              (bound-and-true-p lispm-office-enabled)
              (bound-and-true-p lispm-office-show-tabs))
-        (switch-to-buffer buffer)
+        (lispm-switch-to-buffer-in-place buffer)
       (pop-to-buffer buffer))))
 
 (defun lispm-chat-review ()

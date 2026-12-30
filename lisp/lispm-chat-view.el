@@ -295,8 +295,9 @@ See `lispm-asked-condition'."
               (when-let* ((restart (nth (1- n) (plist-get condition :restarts))))
                 (lispm-chat-restart restart)
                 t)
-            (when-let* (((lispm-waiting-calls lispm-chat-agent))
-                        (command (nth (1- n) '(lispm-chat-yes lispm-chat-yes-always lispm-chat-no))))
+            (when-let* ((waiting (lispm-waiting-calls lispm-chat-agent))
+                        (command (nth (1- n) (lispm-chat--approval-commands
+                                              lispm-chat-agent (car waiting)))))
               (call-interactively command)
               t))))
     (when (and answered in-input (markerp lispm-chat-input-start))
@@ -318,6 +319,19 @@ call (see `lispm-tools-allowance')."
   (lispm-allow lispm-chat-agent (lispm-chat-waiting))
   (goto-char (point-max)))
 
+(defun lispm-chat-yes-directory ()
+  "Approve the call, and allow writes under its directory this Emacs session."
+  (interactive)
+  (lispm-allow-directory lispm-chat-agent (lispm-chat-waiting))
+  (goto-char (point-max)))
+
+(defun lispm-chat--approval-commands (agent &optional id)
+  "Return the ordered approval commands offered for AGENT's waiting call ID."
+  (let ((call-id (or id (car (lispm-waiting-calls agent)))))
+    (if (and call-id (lispm-call-directory-allowance agent call-id))
+        '(lispm-chat-yes lispm-chat-yes-always lispm-chat-yes-directory lispm-chat-no)
+      '(lispm-chat-yes lispm-chat-yes-always lispm-chat-no))))
+
 (defun lispm-chat-no ()
   "Deny the call, saying what to do instead; or stop at the condition."
   (interactive)
@@ -336,7 +350,7 @@ call (see `lispm-tools-allowance')."
   "How many answers the prompt offers."
   (if-let* ((condition (lispm-chat-condition)))
       (length (plist-get condition :restarts))
-    3))
+    (length (lispm-chat--approval-commands lispm-chat-agent))))
 
 (defun lispm-chat-choice-next (&optional n)
   "Select the next answer in the prompt, or the Nth after."
@@ -416,13 +430,18 @@ ITEMS are the session's items, where the call's preview is."
                          (lispm-tr "Do you want to proceed?")))
            ;; What saying yes leads to, beyond the call itself.
            (note (lispm-chat-tool-text name :note input preview subject))
-           (options (list (lispm-tr "Yes")
-                          (pcase (lispm-call-allowance agent id)
-                            (`(always . ,text) (lispm-tr text))
-                            ('exact (lispm-tr (or (lispm-chat-tool-get name :exact)
-                                                  (lispm-tr-noop "Yes, and don't ask again for this exact call"))))
-                            (_ (lispm-tr "Yes, and don't ask again for %s calls by this agent" shown)))
-                          (lispm-tr "No, and tell it what to do differently"))))
+           (dir-allowance (lispm-call-directory-allowance agent id))
+           (options (delq nil
+                          (list (lispm-tr "Yes")
+                                (pcase (lispm-call-allowance agent id)
+                                  (`(always . ,text) (lispm-tr text))
+                                  ('exact (lispm-tr (or (lispm-chat-tool-get name :exact)
+                                                        (lispm-tr-noop "Yes, and don't ask again for this exact call"))))
+                                  (_ (lispm-tr "Yes, and don't ask again for %s calls by this agent" shown)))
+                                (when dir-allowance
+                                  (lispm-tr "Yes, and allow writes under %s this session"
+                                            (abbreviate-file-name dir-allowance)))
+                                (lispm-tr "No, and tell it what to do differently")))))
       (propertize
        (concat
         "\n"

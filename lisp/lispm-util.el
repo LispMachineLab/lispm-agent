@@ -263,6 +263,22 @@ and the incomplete remainder."
    (replace-regexp-in-string "[ \t\n\r]+" " " (string-trim (or string "")))
    (or width 72) nil nil "…"))
 
+(defun lispm-switch-to-buffer-in-place (buffer &optional window)
+  "Display BUFFER in WINDOW without splitting, preserving its dedication.
+WINDOW defaults to the selected window.  This is for peer views in an
+application window, where dedication belongs to the app, not one view."
+  (let* ((window (or window (selected-window)))
+         (dedicated (window-dedicated-p window)))
+    (unwind-protect
+        (progn
+          (set-window-dedicated-p window nil)
+          (if (eq window (selected-window))
+              (let ((switch-to-buffer-obey-display-actions nil))
+                (switch-to-buffer buffer nil t))
+            (set-window-buffer window buffer)))
+      (when (window-live-p window)
+        (set-window-dedicated-p window dedicated)))))
+
 (defun lispm-buffer-current-p (buffer)
   "Non-nil if BUFFER holds the text to go by for the file it visits.
 It does unless the file changed on disk since and BUFFER has no

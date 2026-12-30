@@ -112,13 +112,69 @@ never approving the next."
       (cons (lispm-tool-name tool) (lispm-tools--call-key input tool))
     (lispm-tool-name tool)))
 
+(defun lispm-tools--canonical-path (file)
+  "Return canonical path of local FILE, resolving symlinks on existing ancestors."
+  (when (and (stringp file) (not (file-remote-p file)))
+    (let* ((expanded (expand-file-name file))
+           (cur expanded)
+           (tail nil))
+      (while (and cur (not (file-exists-p cur)))
+        (let ((parent (file-name-directory (directory-file-name cur))))
+          (if (or (null parent) (equal parent cur))
+              (setq cur nil)
+            (push (file-name-nondirectory (directory-file-name cur)) tail)
+            (setq cur parent))))
+      (if (null cur)
+          expanded
+        (let ((resolved (file-truename cur)))
+          (dolist (seg tail resolved)
+            (setq resolved (expand-file-name seg resolved))))))))
+
+(defun lispm-tools--broad-directory-p (dir)
+  "Return non-nil when DIR is too broad for a directory-wide write grant."
+  (let* ((norm (file-name-as-directory (lispm-tools--canonical-path dir)))
+         (parent (file-name-directory (directory-file-name norm)))
+         (home (file-name-as-directory (lispm-tools--canonical-path "~"))))
+    (or (null parent)
+        (equal parent norm)
+        (equal norm home))))
+
+(defun lispm-tools--file-in-dir-p (file dir)
+  "Return non-nil when local FILE canonically resolves inside DIR."
+  (when-let* ((canon-file (lispm-tools--canonical-path file))
+              (canon-dir (and (stringp dir) (lispm-tools--canonical-path dir))))
+    (file-in-directory-p canon-file (file-name-as-directory canon-dir))))
+
+(defun lispm-tools-directory-allowance (agent tool input)
+  "Return `(dir write . DIR)' for an outside-root write call, or nil.
+Returns nil for `always-ask' tools, non-write tools, remote paths, calls
+with unknown targets, targets spanning different directories, or overly
+broad roots (`/' or `~/')."
+  (when (and agent
+             (not (lispm-tool-always-ask tool))
+             (eq (lispm-tool-call-permission tool input) 'write)
+             (lispm-tools--outside-write-p agent tool input))
+    (let ((targets (lispm-tools--targets agent tool input)))
+      (when (and (listp targets) targets
+                 (seq-every-p (lambda (f) (and (stringp f) (not (file-remote-p f))))
+                              targets))
+        (let* ((dirs (delete-dups
+                      (mapcar (lambda (f)
+                                (file-name-as-directory
+                                 (file-name-directory
+                                  (lispm-tools--canonical-path f))))
+                              targets)))
+               (dir (and (= (length dirs) 1) (car dirs))))
+          (when (and dir (not (lispm-tools--broad-directory-p dir)))
+            (cons 'dir (cons 'write dir))))))))
+
 (defun lispm-tools-invocation-allowed-p (agent tool input)
   "Non-nil if the user allowed AGENT this call of TOOL on INPUT for good.
 A tool of class `shell' allowed as a whole was allowed while AGENT's
 commands could not reach Emacs (see `lispm-tools-allowance'), and
 holds only while that is so: with the sandbox off again, each command
-asks, as it did before.  Writes outside AGENT's root and `always-ask'
-tools require a per-call allowance rather than a bare tool name."
+asks, as it did before.  Writes outside AGENT's root require either a
+per-call allowance or a matching directory-scoped write allowance."
   (let ((allowed (lispm-principal-allowed agent))
         (name (lispm-tool-name tool))
         (key (lispm-tools--call-key input tool)))
@@ -127,6 +183,19 @@ tools require a per-call allowance rather than a bare tool name."
              (not (lispm-tools--outside-write-p agent tool input))
              (or (not (eq (lispm-tool-permission tool) 'shell))
                  (lispm-tools-apart-p agent)))
+        ;; Directory-scoped write allowances: `(dir write . CANONICAL-DIR)'.
+        (and (not (lispm-tool-always-ask tool))
+             (eq (lispm-tool-call-permission tool input) 'write)
+             (let ((targets (lispm-tools--targets agent tool input)))
+               (and (listp targets) targets
+                    (seq-some (lambda (entry)
+                                (and (consp entry) (eq (car entry) 'dir)
+                                     (consp (cdr entry)) (eq (cadr entry) 'write)
+                                     (stringp (cddr entry))
+                                     (seq-every-p
+                                      (lambda (f) (lispm-tools--file-in-dir-p f (cddr entry)))
+                                      targets)))
+                              allowed))))
         ;; Earlier approvals kept parameter order and shell timeouts.
         ;; Compare their keys too, without changing the stored entries.
         (seq-some (lambda (entry)
