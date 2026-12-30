@@ -501,6 +501,23 @@
       (get-text-property (point) 'lispm-office-key)
     (lispm-office-selection-graphic-key lispm-office--selected)))
 
+(defun lispm-office--restrict-selection ()
+  "Clear saved selections outside the focused room in every pane."
+  (let ((desks (lispm-office-selection-desks lispm-office--plan lispm-office--room-id))
+        (key (lispm-office--current-member)))
+    (lispm-office-selection-prune desks)
+    (setq lispm-office--selected (and (lispm-ui-scene-endpoint key desks) key))))
+
+(defun lispm-office--visible-desks ()
+  "Return only desks shown in the current frame, including text fallback.
+The global map shows room tiles.  Retain each pane's remembered desk
+for zooming back in, but never navigate or act on it from the map."
+  (let ((frame lispm-office--frame))
+    (when (and frame (or lispm-office--text-view
+                         (not (eq (lispm-ui-scene-frame-level frame) 'map))))
+      (lispm-office-selection-desks (lispm-ui-scene-frame-plan frame)
+                                    (lispm-ui-scene-frame-room-id frame)))))
+
 (defun lispm-office--sync-selection ()
   "Follow native point motion or a change of the active Office pane."
   (when (eq (current-buffer) (window-buffer))
@@ -616,14 +633,17 @@
     (lispm-office--write-layout state)
     (lispm-office--draw-current)
     (unless lispm-office--text-view
-      (lispm-office-selection-prune (plist-get plan :nodes)))))
+      (lispm-office--restrict-selection))))
 
 (defun lispm-office--key-at-point ()
   "Return scene key under point in text mode or currently selected key."
   ;; A direct invocation can precede the next command or redisplay hook.
   (lispm-office--sync-selection)
-  (or (lispm-office--current-member)
-      (user-error "%s" (lispm-tr "No agent selected"))))
+  (let ((key (lispm-office--current-member)))
+    (if (and key (or lispm-office--text-view
+                     (lispm-ui-scene-endpoint key (lispm-office--visible-desks))))
+        key
+      (user-error "%s" (lispm-tr "No agent selected")))))
 
 ;;;; Interactive commands
 
@@ -634,13 +654,9 @@
 
 (defun lispm-office--move (dx dy)
   "Select nearest desk from current selection in unit direction (DX, DY)."
-  (let* ((nodes (plist-get (or (when lispm-office--frame
-                                 (lispm-ui-scene-frame-plan lispm-office--frame))
-                               lispm-office--plan)
-                           :nodes))
+  (let* ((nodes (lispm-office--visible-desks))
          (key (lispm-office--current-member))
-         (current (seq-find (lambda (n) (equal key (plist-get n :key)))
-                            nodes))
+         (current (lispm-ui-scene-endpoint key nodes))
          (next (or (lispm-ui-scene-nearest-node nodes current dx dy)
                    (car nodes))))
     (when next
@@ -702,6 +718,7 @@
          ((plist-get hit :room)
           (setq lispm-office--room-id (plist-get hit :room)
                 lispm-office--scale 1.0)
+          (lispm-office--restrict-selection)
           (lispm-office--draw-current)))))))
 
 (defun lispm-office-double-click (event)

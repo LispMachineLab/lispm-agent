@@ -59,6 +59,14 @@ An explicitly empty cursor stays empty, even if another pane has a member."
                                (if (equal member (car cursor)) cursor (cons member 0))
                                start))))
 
+(defun lispm-office-selection-desks (plan room-id)
+  "Return the desks in ROOM-ID, or all desks in PLAN for the overview."
+  (let ((scope (if room-id
+                   (seq-find (lambda (room) (equal room-id (plist-get room :id)))
+                             (plist-get plan :rooms))
+                 plan)))
+    (plist-get scope :nodes)))
+
 (defun lispm-office-selection-prune (nodes)
   "Forget closed panes and clear saved members missing from NODES."
   (setq lispm-office-selection--panes
