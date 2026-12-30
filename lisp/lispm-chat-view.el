@@ -508,24 +508,25 @@ ITEMS are the session's items, where the call's preview is."
                                               (plist-get entry :text)))
                                      'face 'lispm-chat-dim))
                        inbox "\n")
-            (propertize (concat "\n  ⎿  " (lispm-tr "queued; sent when the agent is free")) 'face 'lispm-chat-dim)
+            (when (or (lispm-agent-busy-p agent) (cdr inbox))
+              (propertize (concat "\n  ⎿  " (lispm-tr "queued; sent when the agent is free"))
+                          'face 'lispm-chat-dim))
             "\n")))
 
 (defun lispm-chat-rule ()
   "A rule across the chat."
   (propertize (make-string (lispm-chat-width) ?─) 'face 'lispm-chat-dim))
 
-(defun lispm-chat--strings (agent)
-  "Everything AGENT's chat shows before the prompt, as a list of strings."
-  (let ((items (lispm-chat--items agent)))
-    (append (list (lispm-chat-read-only (lispm-chat-header agent)))
-            (lispm-chat-item-strings items)
-            (mapcar #'lispm-chat-read-only
-                    (delq nil (list (lispm-chat--queued agent)
-                                    (or (lispm-chat--approval agent items)
-                                        (lispm-chat--condition-prompt agent))
-                                    (lispm-chat--status agent)
-                                    (concat "\n" (lispm-chat-rule) "\n")))))))
+(defun lispm-chat--strings (agent items)
+  "Render AGENT's transcript ITEMS and controls above the prompt."
+  (append (list (lispm-chat-read-only (lispm-chat-header agent)))
+          (lispm-chat-item-strings items)
+          (mapcar #'lispm-chat-read-only
+                  (delq nil (list (lispm-chat--queued agent)
+                                  (or (lispm-chat--approval agent items)
+                                      (lispm-chat--condition-prompt agent))
+                                  (lispm-chat--status agent)
+                                  (concat "\n" (lispm-chat-rule) "\n"))))))
 
 
 ;;;; Drawing
@@ -595,48 +596,69 @@ Keep leading undo boundaries, including one just before a new edit."
                                   (- lispm-chat-input-start old-input)
                                   old-input t))))
 
+(defvar-local lispm-chat--drawn-items nil
+  "Transcript items in the last render, excluding controls and status.")
+
+(defun lispm-chat-window-scrolled-up-p (window)
+  "Return non-nil if chat WINDOW is scrolled above its bottom prompt."
+  (and (window-live-p window)
+       (markerp lispm-chat-prompt-start)
+       (let ((prompt (marker-position lispm-chat-prompt-start)))
+         (and (> prompt (point-min))
+              (< (window-point window) prompt)
+              (if noninteractive
+                  (> (count-lines (window-start window) prompt)
+                     (max 1 (- (window-body-height window) 2)))
+                (not (pos-visible-in-window-p prompt window)))))))
+
+(defun lispm-chat--window-state (window)
+  "Capture WINDOW's prompt offset or reading position before rebuilding."
+  (let ((pos (window-point window)))
+    (cond
+     ((>= pos lispm-chat-input-start)
+      (list window 'draft (- (point-max) pos)))
+     ((or (and (eq window (selected-window)) (region-active-p))
+          (lispm-chat-window-scrolled-up-p window))
+      (list window 'reading pos (window-start window)))
+     (t (list window 'follow)))))
+
+(defun lispm-chat--restore-window (state output-changed)
+  "Restore window STATE and flag OUTPUT-CHANGED while reading history."
+  (pcase state
+    (`(,window reading ,pos ,start)
+     (when output-changed (setq lispm-chat-unseen-output t))
+     (set-window-point window (min pos lispm-chat-prompt-start))
+     (unless (= (window-start window) start)
+       (set-window-start window (min start lispm-chat-prompt-start) t)))
+    (`(,window ,mode . ,offset)
+     (let ((target (if (eq mode 'draft) (- (point-max) (car offset)) (point-max))))
+       (set-window-point window target)
+       (when (eq window (selected-window)) (goto-char target))
+       (lispm-chat-follow window)))))
+
 (defun lispm-chat-redraw-now ()
   "Bring the current chat up to date, from the first string that changed."
   (setq lispm-chat--needs-redraw nil)
-  (let* ((strings (lispm-chat--strings lispm-chat-agent))
+  (let* ((items (lispm-chat--items lispm-chat-agent))
+         (strings (lispm-chat--strings lispm-chat-agent items))
          (old lispm-chat-drawn)
          (new strings)
          (pos (point-min)))
     (while (and old new (equal-including-properties (car old) (car new)))
       (setq pos (+ pos (length (car old))) old (cdr old) new (cdr new)))
     (when (or old new)
-      (let* ((windows (mapcar (lambda (w)
-                                (let* ((p (window-point w))
-                                       (in-in (>= p lispm-chat-input-start))
-                                       (at-bot (and (not (and (eq w (selected-window))
-                                                              (region-active-p)))
-                                                    (or (pos-visible-in-window-p
-                                                         lispm-chat-prompt-start w)
-                                                        (>= (or (window-end w) 0)
-                                                            (marker-position
-                                                             lispm-chat-prompt-start))))))
-                                  (list w in-in at-bot (- (point-max) p))))
-                              (get-buffer-window-list (current-buffer) nil t)))
-             (in-input (>= (point) lispm-chat-input-start))
-             (from-end (- (point-max) (point)))
-             (here (point)))
+      (let ((windows (mapcar #'lispm-chat--window-state
+                             (get-buffer-window-list (current-buffer) nil t)))
+            (output-changed (not (equal items lispm-chat--drawn-items)))
+            (in-input (>= (point) lispm-chat-input-start))
+            (from-end (- (point-max) (point)))
+            (here (point)))
         (lispm-chat--replace-output pos new)
         (goto-char (if in-input (- (point-max) from-end) (min here lispm-chat-prompt-start)))
-        (pcase-dolist (`(,w ,w-in ,w-bot ,end) windows)
-          (cond
-           (w-in
-            (let ((target (- (point-max) end)))
-              (set-window-point w target)
-              (when (eq w (selected-window)) (goto-char target))
-              (lispm-chat-follow w)))
-           (w-bot
-            (set-window-point w (point-max))
-            (when (eq w (selected-window)) (goto-char (point-max)))
-            (lispm-chat-follow w))
-           (t
-            (setq lispm-chat-unseen-output t)
-            (set-window-point w (min (window-point w) lispm-chat-prompt-start)))))))
-    (setq lispm-chat-drawn strings)
+        (dolist (state windows)
+          (lispm-chat--restore-window state output-changed))))
+    (setq lispm-chat-drawn strings
+          lispm-chat--drawn-items items)
     (when lispm-chat-update-footer-function
       (funcall lispm-chat-update-footer-function))
     (when lispm-chat-refresh-jump-bars-function
@@ -668,7 +690,7 @@ the hints, or the menu of / commands."
             lispm-chat--choice 0
             lispm-chat--prompt-shown-at (and id (float-time))))))
 
-(defun lispm-chat--visible-p (chat)
+(defun lispm-chat-visible-p (chat)
   "Return non-nil when CHAT is visible in a window or deferral is disabled."
   (and (buffer-live-p chat)
        (or (not lispm-chat-defer-hidden-redraws)
@@ -678,6 +700,9 @@ the hints, or the menu of / commands."
   "Redraw CHAT now."
   (when (buffer-live-p chat)
     (with-current-buffer chat
+      ;; An immediate echo supersedes any earlier coalesced redraw.
+      (when (timerp lispm-chat--render-timer)
+        (cancel-timer lispm-chat--render-timer))
       (setq lispm-chat--render-timer nil
             lispm-chat--needs-redraw nil)
       (when (and lispm-chat-agent (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
@@ -688,7 +713,7 @@ the hints, or the menu of / commands."
   (let ((chat (and agent (lispm-agent-view agent))))
     (when (buffer-live-p chat)
       (with-current-buffer chat
-        (if (lispm-chat--visible-p chat)
+        (if (lispm-chat-visible-p chat)
             (unless (timerp lispm-chat--render-timer)
               (setq lispm-chat--render-timer (run-at-time 0.05 nil #'lispm-chat-redraw chat)))
           (setq lispm-chat--needs-redraw t))))))
@@ -697,7 +722,7 @@ the hints, or the menu of / commands."
   "Note when AGENT starts or stops working, and redraw its chat."
   (let ((chat (lispm-agent-view agent)))
     (when (buffer-live-p chat)
-      (lispm-control-plane-set-viewport agent (lispm-chat--visible-p chat))
+      (lispm-control-plane-set-viewport agent (lispm-chat-visible-p chat))
       (with-current-buffer chat
         (if (not (lispm-agent-working-p agent))
             (setq lispm-chat-busy-since nil)
@@ -708,7 +733,7 @@ the hints, or the menu of / commands."
 
 (defun lispm-chat--busy-agents ()
   "The agents working while their chat is visible."
-  (seq-filter (lambda (a) (and (lispm-chat--visible-p (lispm-agent-view a))
+  (seq-filter (lambda (a) (and (lispm-chat-visible-p (lispm-agent-view a))
                                (lispm-agent-working-p a)))
               (lispm-agents)))
 
@@ -733,7 +758,7 @@ the hints, or the menu of / commands."
     (dolist (agent (lispm-agents))
       (let ((chat (lispm-agent-view agent)))
         (when (and (buffer-live-p chat) (not (gethash chat seen)))
-          (lispm-control-plane-set-viewport agent (lispm-chat--visible-p chat)))))
+          (lispm-control-plane-set-viewport agent (lispm-chat-visible-p chat)))))
     (when any-busy
       (lispm-chat--animate))))
 
@@ -784,7 +809,7 @@ the hints, or the menu of / commands."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (and (derived-mode-p 'lispm-chat-mode) lispm-chat-agent)
-        (if (lispm-chat--visible-p buffer)
+        (if (lispm-chat-visible-p buffer)
             (lispm-chat-redraw-now)
           (setq lispm-chat--needs-redraw t))))))
 
@@ -798,7 +823,7 @@ checked or not as `lispm-ground-code' now says."
               lispm-chat-streamed nil)
         (when (hash-table-p lispm-chat-rendered)
           (clrhash lispm-chat-rendered))
-        (if (lispm-chat--visible-p buffer)
+        (if (lispm-chat-visible-p buffer)
             (lispm-chat-redraw-now)
           (setq lispm-chat--needs-redraw t))))))
 

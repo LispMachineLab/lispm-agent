@@ -254,12 +254,19 @@ or show the item at point in full, or act as one of
             (funcall (nth 1 entry) agent (cdr slash)))
         (when (or (lispm-agent-condition agent) (lispm-asked-condition agent))
           (user-error "%s" (lispm-tr "Answer the condition above first (M-1, M-2, …), or C-c C-c to stop")))
+        ;; Enqueue before clearing the draft.  Its inbox entry is the local
+        ;; echo until the same message moves into the transcript.
+        (lispm-tell agent text)
         (push text lispm-chat--history)
         (setq lispm-chat--history-index nil
               lispm-chat--saved-draft nil)
         (lispm-chat-set-input "")
-        (lispm-tell agent text)
-        (lispm-chat-schedule agent)))))
+        (if (lispm-chat-visible-p (current-buffer))
+            (progn
+              (lispm-chat-redraw (current-buffer))
+              ;; The zero-delay inbox timer may occupy the next event loop.
+              (unless noninteractive (redisplay)))
+          (lispm-chat-schedule agent))))))
 
 (defun lispm-chat--fork-at-section (agent section-pos isolate)
   "Fork AGENT at transcript SECTION-POS (isolated when ISOLATE) and show chat."
@@ -564,18 +571,6 @@ When invoked by mouse EVENT, select the clicked window first."
                         'keymap lispm-chat-jump-button-map)
             "\n")))
 
-(defun lispm-chat--window-scrolled-up-p (window)
-  "Return non-nil if chat WINDOW is scrolled above its bottom prompt."
-  (and (window-live-p window)
-       (markerp lispm-chat-prompt-start)
-       (let ((prompt (marker-position lispm-chat-prompt-start)))
-         (and (> prompt (point-min))
-              (< (window-point window) prompt)
-              (if noninteractive
-                  (> (count-lines (window-start window) prompt)
-                     (max 1 (- (window-body-height window) 2)))
-                (not (pos-visible-in-window-p prompt window)))))))
-
 (defun lispm-chat--jump-pill-anchor (window)
   "Return a visible line-start position near the bottom of chat WINDOW."
   (with-current-buffer (window-buffer window)
@@ -597,7 +592,7 @@ When invoked by mouse EVENT, select the clicked window first."
     (setq lispm-chat--jump-overlays nil)
     (let ((any-up nil))
       (dolist (win (get-buffer-window-list (current-buffer) nil t))
-        (when (lispm-chat--window-scrolled-up-p win)
+        (when (lispm-chat-window-scrolled-up-p win)
           (setq any-up t)
           (let* ((end-pos (lispm-chat--jump-pill-anchor win))
                  (ov (make-overlay end-pos end-pos (current-buffer) t nil)))

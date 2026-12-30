@@ -272,6 +272,89 @@ name; long results are cut to a few lines and say how many more there are."
                         (region-beginning) (region-end)) "sentence"))
         (lispm-chat-set-input "")))))
 
+(ert-deftest lispm-test-chat-echo-precedes-request-and-appears-once ()
+  "Show a message before preparing the request, then show one transcript copy."
+  (lispm-test-env
+    (let* ((agent (lispm-start 'assistant project))
+           (chat (lispm-chat agent))
+           (lispm-turns-control-plane-function nil)
+           (text "Show the local echo")
+           (prepare (symbol-function 'lispm-request-body))
+           (echo-count (lambda ()
+                         (with-current-buffer chat
+                           (count-matches text (point-min) lispm-chat-prompt-start))))
+           prepared)
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (setq lispm-test--scripts
+              `((,(lispm-agent-name agent)
+                 ,(lispm-test--msg "end_turn" (lispm-test--text "Reply.")))))
+        (lispm-chat-schedule agent)
+        (let ((timer lispm-chat--render-timer))
+          (should (timerp timer))
+          (cl-letf (((symbol-function 'lispm-request-body)
+                     (lambda (subject)
+                       (setq prepared (funcall echo-count))
+                       (funcall prepare subject))))
+            (lispm-test--chat-type chat text)
+            (should-not (memq timer timer-list))
+            (should-not lispm-test--requests)
+            (should (= 1 (funcall echo-count)))
+            (should (equal (lispm-chat--input) ""))
+            (should (lispm-test--wait (lispm-test--idle-p agent)))))
+        (should (= prepared 1))
+        (should (= (length lispm-test--requests) 1))
+        (lispm-chat-redraw chat)
+        (should (= 1 (funcall echo-count)))
+        (should (string-search "Reply." (buffer-string)))))))
+
+(ert-deftest lispm-test-chat-failed-enqueue-preserves-draft ()
+  "Keep the exact draft and avoid duplicate delivery after a failed enqueue."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (draft "  Keep this draft.  "))
+      (with-current-buffer chat
+        (lispm-chat-set-input draft)
+        (let ((lispm-change-functions
+               (list (lambda (_subject _fields event)
+                       (when (eq (plist-get event :type) 'message-queued)
+                         (user-error "Queue unavailable"))))))
+          (should-error (lispm-chat-send) :type 'user-error))
+        (should (equal draft (lispm-chat--input)))
+        (should-not (lispm-agent-inbox agent))
+        (should-not lispm-chat--history)
+        (lispm-chat-set-input "")))))
+
+(ert-deftest lispm-test-chat-unseen-output-excludes-status ()
+  "Show unseen output for a new reply and ignore elapsed time alone."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent)))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (with-current-buffer (lispm-agent-buffer agent)
+          (goto-char (point-max))
+          (insert (lispm-transcript-section
+                   "User" (apply #'concat (make-list 100 "Read this.\n")))))
+        (setf (lispm-agent-state agent) 'requesting)
+        (setq lispm-chat-busy-since (float-time))
+        (lispm-chat-redraw chat)
+        (goto-char (point-min))
+        (set-window-start (selected-window) (point-min))
+        (setq lispm-chat-busy-since (- lispm-chat-busy-since 3))
+        (lispm-chat-redraw chat)
+        (should lispm-chat--jump-overlays)
+        (should-not lispm-chat-unseen-output)
+        (lispm--live-begin agent)
+        (lispm--live-insert agent 'text "An actual update.")
+        (lispm-chat-redraw chat)
+        (should lispm-chat-unseen-output)
+        (should (= (point) (point-min)))
+        (lispm-chat-scroll-to-bottom)
+        (should-not lispm-chat-unseen-output)
+        (setf (lispm-agent-state agent) 'idle)))))
+
 (ert-deftest lispm-test-live-segments ()
   "What streams into a response is read back as it came, each piece of its
 kind; a call being written also says so as the agent's activity."

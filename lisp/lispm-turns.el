@@ -143,13 +143,24 @@ Coalesced events retain the latest text and SOURCE together."
                         :queued (format-time-string "[%Y-%m-%d %a %H:%M]")))
       (setf (lispm-agent-inbox agent)
             (append (lispm-agent-inbox agent) (list entry))))
-    (lispm-emit-change
-     agent '(mailbox)
-     (unless same
-       (list :type 'message-queued :id (plist-get entry :id) :from from
-             :to (list 'lispm (lispm-agent-id agent)) :request-id (or request-id reply-to))))
-    (lispm-turns-roster-entry-relations agent entry)
-    (lispm-inbox-save agent)
+    ;; A failed enqueue leaves the original draft available for retry.
+    ;; Roll back only this entry, retaining any inputs added by observers.
+    (let (accepted)
+      (unwind-protect
+          (progn
+            (lispm-emit-change
+             agent '(mailbox)
+             (unless same
+               (list :type 'message-queued :id (plist-get entry :id) :from from
+                     :to (list 'lispm (lispm-agent-id agent)) :request-id (or request-id reply-to))))
+            (lispm-turns-roster-entry-relations agent entry)
+            (lispm-inbox-save agent)
+            (setq accepted t))
+        (unless accepted
+          (setf (lispm-agent-inbox agent)
+                (if same
+                    (mapcar (lambda (e) (if (eq e entry) same e)) (lispm-agent-inbox agent))
+                  (remq entry (lispm-agent-inbox agent)))))))
     (run-at-time 0 nil #'lispm-turns-drain-inbox agent)
     agent))
 
