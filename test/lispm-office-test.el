@@ -266,6 +266,41 @@
             (lispm-office--draw-current)
             (should (lispm-office-test--fits-p size))))))))
 
+(ert-deftest lispm-office-test-crowded-room-keeps-click-targets ()
+  "Narrow panes must still let users pick a member of the focused room."
+  (lispm-test-env
+    (lispm-office-test--isolated
+      (save-window-excursion
+        (let ((members (lispm-office-test--members project 10))
+              (lispm-office-display-function #'switch-to-buffer)
+              (size '(252 . 331)))
+          (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () members))
+                    ((symbol-function 'lispm-office--scene-size) (lambda () size))
+                    ((symbol-function 'lispm-office--graphic-p) #'always)
+                    ((symbol-function 'lispm-ui-svg-image) (lambda (_) nil)))
+            (with-current-buffer (lispm-office-open-project project)
+              (should (lispm-office-test--fits-p size))
+              (let* ((frame lispm-office--frame)
+                     (projection (lispm-ui-scene-frame-projection frame))
+                     (node (car (plist-get (lispm-ui-scene-frame-plan frame) :nodes)))
+                     (center (lambda (axis extent)
+                               (* (plist-get projection :scale)
+                                  (+ (- (plist-get node axis) (plist-get projection axis))
+                                     (/ (plist-get node extent) 2.0))))))
+                (should (equal (lispm-ui-scene-hit-test
+                                frame (funcall center :x :width) (funcall center :y :height))
+                               (list :key (plist-get node :key)))))
+              (setq size '(112 . 96))
+              (lispm-office--draw-current)
+              (should (lispm-office-test--fits-p size))
+              (let* ((key '(demo "task-2"))
+                     (row (text-property-search-forward 'lispm-office-key key t))
+                     (pos (prop-match-beginning row))
+                     (event (list 'mouse-1 (list (selected-window) pos '(0 . 0) 0))))
+                (should (eq (key-binding [mouse-1] nil nil pos) #'lispm-office-click))
+                (lispm-office-click event)
+                (should (equal lispm-office--selected key))))))))))
+
 (ert-deftest lispm-office-test-keeps-text-member-on-refresh-and-animation ()
   "Anchor the selected text row across roster changes and animation ticks."
   (lispm-test-env

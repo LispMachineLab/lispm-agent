@@ -462,20 +462,30 @@
         (cons (car size) (max 1 (- (cdr size) (frame-char-height (window-frame window)))))
       size)))
 
-(defun lispm-office--compose-inputs (plan &optional size)
-  "Fit PLAN to available SIZE and zoom, returning (DISPLAY-PLAN . SCALE)."
-  (let* ((size (or size (lispm-office--scene-size)))
-         (fitted (and lispm-office--room-id
+(defun lispm-office--fit-scene (plan size factor)
+  "Pack PLAN at FACTOR times SIZE, then project into the actual pane."
+  (let* ((fitted (and lispm-office--room-id
                       (lispm-ui-scene-fit-plan
-                       plan lispm-office--room-id (car size) (cdr size))))
+                       plan lispm-office--room-id
+                       (* factor (car size)) (* factor (cdr size)))))
          (display (or (plist-get fitted :plan) plan))
-         ;; Packing has a minimum desk scale.  Fit the resulting world again
-         ;; so a crowded room or a very small pane cannot clip its image.
          (world (lispm-ui-scene-projection display 1.0 lispm-office--room-id))
          (scale (min lispm-office--scale
                      (/ (float (car size)) (plist-get world :width))
                      (/ (float (cdr size)) (plist-get world :height)))))
     (cons display scale)))
+
+(defun lispm-office--compose-inputs (plan &optional size)
+  "Fit PLAN to available SIZE and zoom, returning (DISPLAY-PLAN . SCALE)."
+  (let* ((size (or size (lispm-office--scene-size)))
+         (fit (lispm-office--fit-scene plan size 1)))
+    ;; The packer assumes desk scale (0.72).  If that leaves a focused
+    ;; room as an unclickable map, try more columns at floor scale (0.45).
+    (if (and lispm-office--room-id
+             (eq (lispm-ui-scene-level (cdr fit)) 'map)
+             (not (eq (lispm-ui-scene-level lispm-office--scale) 'map)))
+        (lispm-office--fit-scene plan size (/ 0.72 0.45))
+      fit)))
 
 (defun lispm-office--current-member ()
   "Return the stable key at point in text view or the selected desk."
@@ -534,16 +544,21 @@
                (concat (lispm-tr "No live agents in this scope yet. Press `a' for All Projects, `?' for legend, or start an agent.")
                        "\n")
                'face 'shadow)))
-     ((lispm-office--graphic-p)
+     ((and (lispm-office--graphic-p)
+           ;; A focused map only points back to itself.  Use clickable
+           ;; text rows until individual desks fit again.
+           (not (and lispm-office--room-id (eq (lispm-ui-scene-frame-level frame) 'map))))
       (insert (propertize " "
                           'display (lispm-ui-svg-image (lispm-ui-scene-frame-svg frame))
                           'keymap lispm-office--scene-map
                           'pointer 'hand))
       (insert "\n"))
      (t
-      (lispm-ui-scene-render-text
-       display-plan lispm-office--selected lispm-office--room-id
-       'lispm-office-key 'lispm-office-room)))
+      (let ((start (point)))
+        (lispm-ui-scene-render-text
+         display-plan lispm-office--selected lispm-office--room-id
+         'lispm-office-key 'lispm-office-room)
+        (put-text-property start (point) 'keymap lispm-office--scene-map))))
     (lispm-office--restore-member column)
     (setq lispm-office--frame frame
           lispm-office--drawn-size size
@@ -621,16 +636,24 @@
   (interactive)
   (lispm-office--move 0 -1))
 
+(defun lispm-office--hit (posn)
+  "Resolve POSN to a text member or a point in the displayed image."
+  (let ((pos (posn-point posn)))
+    (if-let* ((key (and (integer-or-marker-p pos)
+                        (get-text-property pos 'lispm-office-key))))
+        (list :key key)
+      (when-let* ((xy (posn-object-x-y posn))
+                  ((and lispm-office--frame (posn-image posn))))
+        (lispm-ui-scene-hit-test lispm-office--frame (car xy) (cdr xy))))))
+
 (defun lispm-office-click (event)
-  "Handle single click EVENT inside the SVG Office scene."
+  "Handle single click EVENT on an Office member or room."
   (interactive "e")
   (when-let* ((posn (event-start event))
               (win (posn-window posn))
-              (xy (posn-object-x-y posn)))
+              ((window-live-p win)))
     (with-selected-window win
-      (when-let* ((hit (and lispm-office--frame
-                            (lispm-ui-scene-hit-test
-                             lispm-office--frame (car xy) (cdr xy)))))
+      (when-let* ((hit (lispm-office--hit posn)))
         (cond
          ((plist-get hit :action)
           (setq lispm-office--selected (plist-get hit :key))
@@ -653,11 +676,9 @@
   (interactive "e")
   (when-let* ((posn (event-start event))
               (win (posn-window posn))
-              (xy (posn-object-x-y posn)))
+              ((window-live-p win)))
     (with-selected-window win
-      (when-let* ((hit (and lispm-office--frame
-                            (lispm-ui-scene-hit-test
-                             lispm-office--frame (car xy) (cdr xy))))
+      (when-let* ((hit (lispm-office--hit posn))
                   (key (plist-get hit :key)))
         (setq lispm-office--selected key)
         (lispm-office-action-open-chat key)))))
@@ -667,11 +688,9 @@
   (interactive "e")
   (when-let* ((posn (event-start event))
               (win (posn-window posn))
-              (xy (posn-object-x-y posn)))
+              ((window-live-p win)))
     (with-selected-window win
-      (when-let* ((hit (and lispm-office--frame
-                            (lispm-ui-scene-hit-test
-                             lispm-office--frame (car xy) (cdr xy))))
+      (when-let* ((hit (lispm-office--hit posn))
                   (key (plist-get hit :key)))
         (setq lispm-office--selected key)
         (lispm-office--draw-current)
