@@ -90,12 +90,12 @@ jobs:
           $els = (Get-Content Makefile | Select-String -Pattern 'lispm(?:-[a-z0-9-]+)?\.el\b' -AllMatches).Matches.Value |
             Select-Object -Unique | Where-Object { Test-Path "lisp/$_" } | ForEach-Object { "lisp/$_" }
           emacs -Q --batch --eval '(progn (require ''package) (setq package-user-dir (expand-file-name ".deps")) (package-initialize))' `
-            -L .ci-deps/lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L .ci-deps/lispm-acp -L lisp `
+            -L .ci-deps/lispm-ui -l lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L .ci-deps/lispm-acp -L lisp `
             --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile @els
       - name: Core ERT tests
         shell: pwsh
         run: |
           emacs -Q --batch --eval '(progn (require ''package) (setq package-user-dir (expand-file-name ".deps")) (package-initialize))' `
-            -L .ci-deps/lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L .ci-deps/lispm-acp -L lisp -L test `
+            -L .ci-deps/lispm-ui -l lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L .ci-deps/lispm-acp -L lisp -L test `
             -l test/lispm-windows-test.el -l test/lispm-merkle-test.el `
             --eval '(ert-run-tests-batch-and-exit "^lispm-\\(windows\\|merkle\\)-")'

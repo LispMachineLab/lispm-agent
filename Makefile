@@ -34,9 +34,11 @@ ELS = $(addprefix lisp/, \
       lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office.el \
       lispm-hyperbole.el lispm-bar-core.el lispm-bar.el \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
+# Kit and scene libraries live under src/* in UI 0.17 source checkouts.
+UI_LOAD = -L $(LISPM_UI) $(addprefix -L ,$(wildcard $(LISPM_UI)/src/*/))
 # The dependencies of lispm.el (Package-Requires), installed by `make deps'.
 DEPS = --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".deps\")) (package-initialize))" \
-       -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -L $(LISPM_ACP)
+       $(UI_LOAD) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -L $(LISPM_ACP)
 
 .PHONY: all deps compile check-layers test test-launcher test-kernel i18n demo clean
 
@@ -45,7 +47,7 @@ all: compile check-layers test
 deps: .deps/.installed
 
 .deps/.installed: lisp/lispm.el test/install-deps.el
-	$(EMACS) -Q --batch -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -l test/install-deps.el
+	$(EMACS) -Q --batch $(UI_LOAD) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -l test/install-deps.el
 	touch $@
 
 # Warnings are errors: CI compiles with every supported Emacs.
