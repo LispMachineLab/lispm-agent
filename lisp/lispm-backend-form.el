@@ -509,11 +509,13 @@ says, once it is valid."
                       :validate ,#'lispm-backend-form--validate-env-var
                       :help ,(lispm-tr "The environment variable holding the key."))
              (oauth-auth :type buttons
+                         :label ,(lispm-tr "Account")
                          :when ,(lambda (values) (eq (alist-get 'key-source values) 'oauth))
                          :buttons ((,(lispm-tr "Sign In…") .
                                     ,(lambda () (lispm-backend-form-oauth-login name)))
                                    (,(lispm-tr "Sign Out") .
-                                    ,(lambda () (lispm-backend-form-oauth-logout name)))))
+                                    ,(lambda () (lispm-backend-form-oauth-logout name))))
+                         :help ,(lispm-tr "Sign in with your subscription account via OAuth."))
              (probe :type buttons
                     :buttons ((,(lispm-tr "Fetch Models") .
                                ,(lambda () (lispm-backend-form-fetch-models name)))
@@ -748,12 +750,14 @@ says, once it is valid."
              :validate ,#'lispm-backend-form--validate-env-var
              :help ,(lispm-tr "The environment variable holding the key."))
     (oauth-auth :type buttons
+                :label ,(lispm-tr "Account")
                 :when ,(lambda (values)
                          (let* ((prov (alist-get 'provider values))
                                 (p (lispm-model-setup-form--props prov)))
                            (lispm-oauth-backend-p prov p)))
                 :buttons ((,(lispm-tr "Sign In…") . ,#'lispm-backend-form-oauth-login)
-                          (,(lispm-tr "Sign Out") . ,#'lispm-backend-form-oauth-logout)))
+                          (,(lispm-tr "Sign Out") . ,#'lispm-backend-form-oauth-logout))
+                :help ,(lispm-tr "Sign in with your subscription account via OAuth."))
     (probe :type buttons
            :buttons ((,(lispm-tr "Fetch Models") . ,#'lispm-backend-form-fetch-models)
                      (,(lispm-tr "Test") . ,#'lispm-backend-form-test-connection)

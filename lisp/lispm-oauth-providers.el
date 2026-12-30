@@ -89,7 +89,7 @@
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'grok-subscription
-  :label (lispm-tr-noop "xAI Grok (Subscription)")
+  :label (lispm-tr-noop "xAI Grok (OAuth)")
   :short-name "Grok"
   :flow 'device-code
   :api 'openai
@@ -135,7 +135,7 @@
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'qwen-subscription
-  :label (lispm-tr-noop "Qwen (Subscription)")
+  :label (lispm-tr-noop "Qwen (OAuth)")
   :short-name "Qwen"
   :flow 'device-code
   :pkce t
@@ -178,7 +178,7 @@
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'codex-subscription
-  :label (lispm-tr-noop "OpenAI Codex (Subscription)")
+  :label (lispm-tr-noop "OpenAI Codex (OAuth)")
   :short-name "Codex"
   :flow 'pkce-loopback
   :api 'openai
@@ -275,7 +275,7 @@
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'copilot-subscription
-  :label (lispm-tr-noop "GitHub Copilot (Subscription)")
+  :label (lispm-tr-noop "Copilot (OAuth)")
   :short-name "Copilot"
   :flow 'device-code
   :api 'openai
@@ -327,7 +327,7 @@
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'claude-subscription
-  :label (lispm-tr-noop "Anthropic Claude (Subscription)")
+  :label (lispm-tr-noop "Claude (OAuth)")
   :short-name "Claude"
   :flow 'pkce-code-paste
   :api 'anthropic
@@ -380,7 +380,7 @@ Falls back to environment variable `LISPM_ANTIGRAVITY_OAUTH_CLIENT_SECRET'."
 (lispm-oauth-define-provider
  (lispm-oauth-provider-create
   :id 'antigravity-subscription
-  :label (lispm-tr-noop "Google Antigravity (Subscription)")
+  :label (lispm-tr-noop "Antigravity (OAuth)")
   :short-name "Antigravity"
   :flow 'pkce-loopback
   :api 'openai
