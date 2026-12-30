@@ -106,10 +106,20 @@ of alists in Messages shape.  Returns a `lispm-api-envelope'."
        :meta (when betas (list :betas betas))))))
 
 (defun lispm-anthropic-headers (key &optional extra-headers)
-  "HTTP headers of a Messages request with KEY and optional EXTRA-HEADERS."
-  (append '("content-type: application/json" "anthropic-version: 2023-06-01")
-          (and key (list (concat "x-api-key: " key)))
-          extra-headers))
+  "HTTP headers of a Messages request with KEY and optional EXTRA-HEADERS.
+OAuth access tokens (`sk-ant-oat*' or when `oauth-2025-04-20' beta is present)
+authenticate with `authorization: Bearer' instead of `x-api-key'."
+  (let ((oauth-p (and key
+                      (or (string-prefix-p "sk-ant-oat" key)
+                          (seq-some (lambda (h)
+                                      (and (stringp h)
+                                           (string-search "oauth-2025-04-20" h)))
+                                    extra-headers)))))
+    (append '("content-type: application/json" "anthropic-version: 2023-06-01")
+            (and key (list (if oauth-p
+                               (concat "authorization: Bearer " key)
+                             (concat "x-api-key: " key))))
+            extra-headers)))
 
 ;;;; Responses
 

@@ -31,7 +31,7 @@
   '((0 . ("lispm-i18n" "lispm-agents-context"))
     (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-policy" "lispm-documents" "lispm-workspace" "lispm-workspace-merge" "lispm-job" "lispm-sandbox"
           "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
-          "lispm-anthropic" "lispm-openai" "lispm-control-protocol" "lispm-api"
+          "lispm-anthropic" "lispm-openai" "lispm-openai-responses" "lispm-control-protocol" "lispm-api"
           "lispm-deftool-macros" "lispm-agents-core" "lispm-agents-sessions"
           "lispm-agents-terminals" "lispm-agents" "lispm-agents-actions" "lispm-agents-mcp"
           "lispm-agents-ide" "lispm-agents-claude" "lispm-agents-codex"))
@@ -50,7 +50,7 @@
           "lispm-agents-bridge"
           "lispm-mcp-server" "lispm-ground" "lispm-presentations"
           "lispm-inspect" "lispm-agents-roster" "lispm-settings"
-          "lispm-backend-form" "lispm-config-forms" "lispm-runtime-tools" "lispm-session-tools"
+          "lispm-oauth" "lispm-oauth-flows" "lispm-oauth-providers" "lispm-backend-form" "lispm-config-forms" "lispm-runtime-tools" "lispm-session-tools"
           "lispm-process-tools"))
     (4 . ("lispm-stage" "lispm-edits" "lispm-spotlight" "lispm-stage-runner"
           "lispm-shell-stage" "lispm-eval-stage" "lispm-chat-items"

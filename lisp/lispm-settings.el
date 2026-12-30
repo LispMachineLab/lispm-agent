@@ -225,7 +225,8 @@ EFFORT is a level of `lispm-efforts'."
 
 (defconst lispm-backend-apis
   '((anthropic . "Anthropic-compatible")
-    (openai . "OpenAI-compatible"))
+    (openai . "OpenAI-compatible")
+    (openai-responses . "OpenAI Responses"))
   "The APIs a backend may speak, and what to call each.")
 
 (defun lispm-backend-api-name (api)

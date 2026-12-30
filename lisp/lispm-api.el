@@ -38,6 +38,7 @@
 (require 'lispm-core)
 (require 'lispm-anthropic)
 (require 'lispm-openai)
+(require 'lispm-openai-responses)
 (require 'lispm-control-protocol)
 
 (defcustom lispm-api-kernel-sse-decode t
@@ -72,6 +73,16 @@ Tests replace it.")
             :complete lispm-openai-stream-complete-p
             :result lispm-openai-result
             :whole lispm-openai-whole)
+    (openai-responses :path "/responses"
+                      :request lispm-openai-responses-request
+                      :headers lispm-openai-responses-headers
+                      :stream lispm-openai-responses-stream-create
+                      :feed lispm-openai-responses-feed
+                      :started lispm-openai-responses-stream-started
+                      :error lispm-openai-responses-stream-error
+                      :complete lispm-openai-responses-complete-p
+                      :result lispm-openai-responses-result
+                      :whole lispm-openai-responses-whole)
     (anthropic :path "/v1/messages"
                :request lispm-anthropic-request
                :headers lispm-anthropic-headers
@@ -104,6 +115,8 @@ Tests replace it.")
                     (if (eq api 'openai) "/v1" "")))
            ((string-suffix-p "/chat/completions" clean)
             (string-remove-suffix "/chat/completions" clean))
+           ((string-suffix-p "/responses" clean)
+            (string-remove-suffix "/responses" clean))
            ((string-suffix-p "/v1/messages" clean)
             (concat (string-remove-suffix "/v1/messages" clean)
                     (if (eq api 'openai) "/v1" "")))
@@ -151,7 +164,10 @@ or `/messages' paths (preserving `/v1' for `openai'), and strips trailing
           ((and (consp key) (eq (car key) 'secret))
            (or (lispm-secret-get (cdr key))
                (user-error "No API key: LispM's secret store has none for %s" (cdr key))))
-          ((functionp key) (funcall key))
+          ((functionp key)
+           (if (and (symbolp key) (get key 'lispm-api-key-accepts-backend))
+               (funcall key backend)
+             (funcall key)))
           (t (user-error "Bad :key in backend: %S" key)))))
 
 (defun lispm-api-request (backend model effort system tools messages)
@@ -234,6 +250,51 @@ It is fed on stdin, so keys stay off the command line."
           (delete-process proc))
         (condition-case nil (delete-file file) (file-error nil))))))
 
+(defun lispm-api--header-name (header)
+  "Return the lowercased field name of HTTP HEADER string, or nil."
+  (when-let* (((stringp header))
+              (colon (string-search ":" header)))
+    (downcase (string-trim (substring header 0 colon)))))
+
+(defun lispm-api--header-value (header)
+  "Return the trimmed value portion of HTTP HEADER string, or empty string."
+  (if-let* (((stringp header))
+            (colon (string-search ":" header)))
+      (string-trim (substring header (1+ colon)))
+    ""))
+
+(defun lispm-api--merge-headers (defaults overrides)
+  "Merge DEFAULTS and OVERRIDES HTTP header lists; OVERRIDES win by name.
+Comma-separated `anthropic-beta' headers are combined instead of clobbered."
+  (let* ((override-names (delq nil (mapcar #'lispm-api--header-name overrides)))
+         (default-betas
+          (delq nil (mapcar (lambda (h)
+                              (when (equal (lispm-api--header-name h) "anthropic-beta")
+                                (lispm-api--header-value h)))
+                            defaults)))
+         (merged-overrides
+          (mapcar (lambda (h)
+                    (if (and default-betas
+                             (equal (lispm-api--header-name h) "anthropic-beta"))
+                        (let* ((parts (append
+                                       (mapcan (lambda (s) (split-string s "," t "[ \t]+"))
+                                               default-betas)
+                                       (split-string (lispm-api--header-value h) "," t "[ \t]+"))))
+                          (concat "anthropic-beta: " (string-join (delete-dups parts) ",")))
+                      h))
+                  overrides)))
+    (append (seq-remove (lambda (h)
+                          (member (lispm-api--header-name h) override-names))
+                        defaults)
+            merged-overrides)))
+
+(defun lispm-api--backend-headers (backend)
+  "Return extra HTTP header strings configured on BACKEND."
+  (let ((spec (plist-get backend :headers)))
+    (cond ((functionp spec) (funcall spec backend))
+          ((listp spec) spec)
+          (t nil))))
+
 (defun lispm-api-prepare-request (backend request)
   "Prepare REQUEST for BACKEND as a plist for HTTP transport or kernel actors.
 Return a plist with keys `:dialect', `:url', `:headers', `:body', `:shape'."
@@ -242,9 +303,12 @@ Return a plist with keys `:dialect', `:url', `:headers', `:body', `:shape'."
                 (lispm-api-make-envelope request)))
          (dialect (or (plist-get backend :api) 'anthropic))
          (shape (lispm-api--shape backend))
+         (extra (lispm-api--merge-headers
+                 (lispm-api--backend-headers backend)
+                 (lispm-api-envelope-headers env)))
          (headers (funcall (plist-get shape :headers)
                            (lispm-api-key backend)
-                           (lispm-api-envelope-headers env)))
+                           extra))
          (payload (lispm-json-encode (lispm-api-envelope-body env)))
          (url (concat (lispm-backend-normalize-url dialect (plist-get backend :url))
                       (plist-get shape :path))))
@@ -270,6 +334,7 @@ function."
          (url (plist-get prep :url))
          (client-error nil))
     (or (and lispm-api-kernel-sse-decode
+             (memq dialect '(openai anthropic))
              (fboundp 'lispm-kernel-llm-stream)
              (lispm-kernel-llm-stream
               dialect url headers payload
@@ -346,13 +411,18 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
 (defun lispm-api-models-url (backend)
   "Return the `/models' discovery URL for BACKEND."
   (let* ((api (or (plist-get backend :api) 'openai))
-         (base (lispm-backend-normalize-url api (plist-get backend :url))))
-    (if (eq api 'anthropic)
-        (concat base "/v1/models")
+         (base (lispm-backend-normalize-url api (plist-get backend :url)))
+         (custom-path (plist-get backend :models-path)))
+    (cond
+     ((and (stringp custom-path) (not (string-empty-p custom-path)))
+      (concat base (if (string-prefix-p "/" custom-path) custom-path (concat "/" custom-path))))
+     ((eq api 'anthropic)
+      (concat base "/v1/models"))
+     (t
       (let ((path (url-filename (url-generic-parse-url base))))
         (if (or (string-empty-p path) (equal path "/"))
             (concat base "/v1/models")
-          (concat base "/models"))))))
+          (concat base "/models")))))))
 
 (defun lispm-api--parse-models-response (json)
   "Extract model identifier strings from decoded `/models' JSON."
@@ -367,6 +437,7 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
                      (let ((id (cond ((stringp item) item)
                                      ((consp item)
                                       (or (alist-get 'id item)
+                                          (alist-get 'slug item)
                                           (alist-get 'name item))))))
                        (and (stringp id)
                             (not (string-empty-p id))
@@ -378,10 +449,15 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
 Calls CALLBACK with `(MODELS ERROR-STRING)'."
   (condition-case err
       (let* ((shape (lispm-api--shape backend))
-             (key (condition-case nil (lispm-api-key backend) (error nil)))
+             (needs-key (or (plist-get backend :key) (plist-get backend :key-env)))
+             (key (if needs-key
+                      (lispm-api-key backend)
+                    (condition-case nil (lispm-api-key backend) (error nil))))
              (headers (seq-remove
                        (lambda (h) (string-prefix-p "content-type:" (downcase h)))
-                       (funcall (plist-get shape :headers) key nil)))
+                       (funcall (plist-get shape :headers)
+                                key
+                                (lispm-api--backend-headers backend))))
              (curl-config (lispm-api-curl-config headers))
              (url (lispm-api-models-url backend))
              (raw nil)

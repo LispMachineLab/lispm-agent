@@ -11,7 +11,7 @@ LISPM_ACP ?= ../lispm-acp
 ELS = $(addprefix lisp/, \
       lispm-i18n.el lispm-agents-context.el \
       lispm-util.el lispm-secrets.el lispm-core.el lispm-policy.el lispm-documents.el lispm-workspace.el lispm-workspace-merge.el lispm-job.el lispm-sandbox.el lispm-services.el \
-      lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-control-protocol.el lispm-api.el \
+      lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-openai-responses.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
       lispm-agents-claude.el lispm-agents-codex.el \
@@ -27,7 +27,7 @@ ELS = $(addprefix lisp/, \
       lispm-agents-bridge.el \
       lispm-mcp-server.el lispm-ground.el lispm-presentations.el lispm-inspect.el \
       lispm-agents-roster.el lispm-settings.el \
-      lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
+      lispm-oauth.el lispm-oauth-flows.el lispm-oauth-providers.el lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
       lispm-stage.el lispm-edits.el lispm-spotlight.el lispm-stage-runner.el \
       lispm-shell-stage.el lispm-eval-stage.el \
       lispm-chat-items.el lispm-chat-view.el lispm-chat-commands.el lispm-chat.el \
@@ -94,6 +94,7 @@ test: deps test-launcher
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
+	  -l test/lispm-oauth-test.el \
 	  -l test/lispm-windows-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \
