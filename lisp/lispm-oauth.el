@@ -720,11 +720,22 @@ for PROVIDER-ID before returning the Bearer token."
               (list :headers hdrs)))))
 
 (defun lispm-oauth-ensure-backend (provider-id &optional activate save)
-  "Ensure PROVIDER-ID exists in `lispm-backends'.
+  "Ensure PROVIDER-ID exists in `lispm-backends' and uses OAuth auth.
 When ACTIVATE is non-nil, select it as the active model backend.
 When SAVE is non-nil, persist settings."
-  (unless (assq provider-id lispm-backends)
-    (lispm-backend-add provider-id (lispm-oauth-backend-spec provider-id) save))
+  (let ((existing (lispm-backend-get provider-id)))
+    (cond
+     ((null existing)
+      (lispm-backend-add provider-id (lispm-oauth-backend-spec provider-id) save))
+     ((not (lispm-oauth-backend-p provider-id existing))
+      (let* ((p (or (lispm-oauth-get-provider provider-id)
+                    (error "Unknown OAuth provider %s" provider-id)))
+             (updated (copy-tree existing)))
+        (cl-remf updated :key-env)
+        (setq updated (plist-put updated :key (lispm-oauth-provider-key-fn p)))
+        (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
+          (setq updated (plist-put updated :headers hdrs)))
+        (lispm-backend-change provider-id updated save)))))
   (when activate
     (lispm-set-model provider-id nil save)))
 

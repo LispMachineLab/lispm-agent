@@ -451,12 +451,15 @@ the authorization code with REDIRECT-URI for login STATE."
                                    (lispm-oauth-flows--notify on-status msg)
                                    (when (functionp on-complete) (funcall on-complete nil msg)))))))
           (when (lispm-oauth-flows--open-browser-p (plist-get state :no-browser))
-            (browse-url auth-url))
+            (condition-case nil
+                (browse-url auth-url)
+              (error nil)))
           (lispm-oauth-flows--notify
            on-status
            (lispm-tr "Open %s in your browser to sign in to %s (waiting on %s)…"
                      auth-url (lispm-oauth-provider-short-name provider) redirect-uri)))
       (error
+       (lispm-oauth-flows--stop-loopback)
        (let ((msg (format "Could not listen on 127.0.0.1:%d: %s"
                           port (error-message-string err))))
          (lispm-oauth-flows--notify on-status msg)

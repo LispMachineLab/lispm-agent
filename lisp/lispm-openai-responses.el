@@ -68,6 +68,16 @@
                  (or (lispm-openai-responses--text (append content nil)) ""))))
     (if (eq (alist-get 'is_error block) t) (concat "Error: " text) text)))
 
+(defun lispm-openai-responses--result-images (block)
+  "Return any nested image blocks inside tool_result BLOCK."
+  (let ((content (alist-get 'content block)))
+    (when (or (vectorp content) (listp content))
+      (delq nil (mapcar (lambda (b)
+                          (and (consp b)
+                               (equal (alist-get 'type b) "image")
+                               b))
+                        (append content nil))))))
+
 (defun lispm-openai-responses--image-part (block)
   "Convert image BLOCK into a Responses API `input_image' part."
   (let ((source (alist-get 'source block)))
@@ -101,7 +111,9 @@
                  (push `((type . "function_call_output")
                          (call_id . ,(alist-get 'tool_use_id b))
                          (output . ,(lispm-openai-responses--result-text b)))
-                       out))
+                       out)
+                 (dolist (img (lispm-openai-responses--result-images b))
+                   (push (lispm-openai-responses--image-part img) parts)))
                 ("text"
                  (when-let* ((text (lispm-openai-responses--string (alist-get 'text b))))
                    (push `((type . "input_text") (text . ,text)) parts)))
@@ -158,8 +170,10 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
         (message . ,(or (lispm-openai-responses--string (alist-get 'message err)) "")))
     `((type . "api_error") (message . ,(format "%s" err)))))
 
-(defun lispm-openai-responses--build-message (reasoning text calls status usage)
-  "Build a Messages-shape response from REASONING, TEXT, CALLS, STATUS, USAGE."
+(defun lispm-openai-responses--build-message
+    (reasoning text calls status usage &optional refusal-p)
+  "Build a Messages-shape response from REASONING, TEXT, CALLS, STATUS, USAGE.
+When REFUSAL-P is non-nil, report `stop_reason' as \"refusal\"."
   (let ((n 0) content invalid)
     (when (lispm-openai-responses--string reasoning)
       (push (lispm-thought-block reasoning nil t) content))
@@ -180,17 +194,21 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
         (cl-incf n)))
     `((role . "assistant")
       (content . ,(vconcat (nreverse content)))
-      (stop_reason . ,(cond (calls "tool_use")
-                            ((equal status "incomplete") "max_tokens")
+      (stop_reason . ,(cond ((equal status "incomplete") "max_tokens")
+                            (refusal-p "refusal")
+                            (calls "tool_use")
                             (t "end_turn")))
       (usage ,@(lispm-openai-responses--usage usage))
       (lispm-invalid . ,invalid))))
 
 (defun lispm-openai-responses-whole (json)
   "Decode non-streamed Responses API JSON object into a Messages-shape message."
-  (when (consp json)
+  (when (and (consp json)
+             (not (equal (alist-get 'status json) "failed"))
+             (let ((err (alist-get 'error json)))
+               (or (null err) (eq err :null))))
     (let ((output (alist-get 'output json))
-          texts thoughts calls)
+          texts thoughts calls refusal-p)
       (when (vectorp output)
         (seq-doseq (item output)
           (pcase (alist-get 'type item)
@@ -198,9 +216,16 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
              (let ((parts (alist-get 'content item)))
                (when (vectorp parts)
                  (seq-doseq (p parts)
-                   (when (member (alist-get 'type p) '("output_text" "text"))
-                     (when-let* ((t1 (lispm-openai-responses--string (alist-get 'text p))))
-                       (push t1 texts)))))))
+                   (pcase (alist-get 'type p)
+                     ((or "output_text" "text")
+                      (when-let* ((t1 (lispm-openai-responses--string (alist-get 'text p))))
+                        (push t1 texts)))
+                     ("refusal"
+                      (setq refusal-p t)
+                      (when-let* ((r1 (lispm-openai-responses--string
+                                       (or (alist-get 'refusal p)
+                                           (alist-get 'text p)))))
+                        (push r1 texts))))))))
             ("reasoning"
              (let ((summary (alist-get 'summary item)))
                (when (vectorp summary)
@@ -218,7 +243,8 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
          (and texts (string-join (nreverse texts) ""))
          (nreverse calls)
          (alist-get 'status json)
-         (alist-get 'usage json))))))
+         (alist-get 'usage json)
+         refusal-p)))))
 
 (cl-defstruct (lispm-openai-responses-stream
                (:constructor lispm-openai-responses-stream-create)
@@ -227,6 +253,7 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
   (pending "")
   started
   text
+  refusal
   reasoning
   (calls (make-hash-table :test #'equal)) ; item-id -> (CALL-ID NAME CHUNKS)
   call-order                              ; reversed list of item-ids
@@ -248,6 +275,11 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
   (let ((type (alist-get 'type ev)))
     (pcase type
       ("response.output_text.delta"
+       (when-let* ((delta (lispm-openai-responses--string (alist-get 'delta ev))))
+         (push delta (lispm-openai-responses-stream-text stream))
+         (when on-delta (funcall on-delta 'text delta))))
+      ("response.refusal.delta"
+       (setf (lispm-openai-responses-stream-refusal stream) t)
        (when-let* ((delta (lispm-openai-responses--string (alist-get 'delta ev))))
          (push delta (lispm-openai-responses-stream-text stream))
          (when on-delta (funcall on-delta 'text delta))))
@@ -292,7 +324,12 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
        (let ((resp (alist-get 'response ev)))
          (when (consp resp)
            (setf (lispm-openai-responses-stream-usage stream) (alist-get 'usage resp)
-                 (lispm-openai-responses-stream-status stream) (alist-get 'status resp)))
+                 (lispm-openai-responses-stream-status stream)
+                 (or (alist-get 'status resp)
+                     (and (equal type "response.incomplete") "incomplete"))))
+         (when (and (equal type "response.incomplete")
+                    (not (lispm-openai-responses-stream-status stream)))
+           (setf (lispm-openai-responses-stream-status stream) "incomplete"))
          (setf (lispm-openai-responses-stream-done stream) t)))
       ("response.failed"
        (let* ((resp (alist-get 'response ev))
@@ -321,7 +358,8 @@ alists in Messages shape.  Returns a `lispm-api-envelope'."
           (apply #'concat (reverse (lispm-openai-responses-stream-text stream))))
      calls
      (lispm-openai-responses-stream-status stream)
-     (lispm-openai-responses-stream-usage stream))))
+     (lispm-openai-responses-stream-usage stream)
+     (lispm-openai-responses-stream-refusal stream))))
 
 (provide 'lispm-openai-responses)
 ;;; lispm-openai-responses.el ends here

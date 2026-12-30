@@ -136,7 +136,7 @@
                  'env
                'secret)))
           ((eq key 'auth-source) 'auth-source)
-          ((functionp key) 'oauth)
+          ((and (functionp key) (lispm-oauth-provider-for-backend nil backend)) 'oauth)
           (t 'none))))
 
 (defun lispm-backend-form--key-source-choices (source)
@@ -213,7 +213,11 @@ backend.  Signal an error when the source needs something that is missing."
            (when-let* ((hdrs (lispm-oauth-provider-headers-fn provider)))
              (setq backend (plist-put backend :headers hdrs))))
          (plist-put backend :key key-fn)))
-      ('none backend)
+      ('none
+       (if (and (functionp old-key)
+                (not (lispm-oauth-provider-for-backend name backend)))
+           (plist-put backend :key old-key)
+         backend))
       (_ (user-error "%s" (lispm-tr "Choose where the key comes from"))))))
 
 (defun lispm-backend-form--parse-max-tokens (value)
@@ -241,7 +245,8 @@ backend.  Signal an error when the source needs something that is missing."
            fallback-props
            (integerp (plist-get fallback-props :max-tokens)))
       (plist-put backend :max-tokens (plist-get fallback-props :max-tokens)))
-     ((and (eq api 'openai) (not (memq 'max-completion-tokens features)))
+     ((or (eq api 'openai-responses)
+          (and (eq api 'openai) (not (memq 'max-completion-tokens features))))
       (plist-put backend :max-tokens nil))
      (t
       (cl-remf backend :max-tokens)
@@ -345,28 +350,40 @@ backend.  Signal an error when the source needs something that is missing."
 
 (defun lispm-backend-form--current-oauth-provider (&optional existing-name)
   "Resolve the `lispm-oauth-provider' for the current form buffer, or nil."
-  (let* ((values (lispm-ui-form-values))
-         (preset (or (alist-get 'provider values)
-                     (alist-get 'preset values)))
-         (prov (or existing-name
-                   (and preset (not (eq preset 'custom)) preset)
-                   (let ((raw (string-trim (or (alist-get 'name values) ""))))
-                     (and (not (string-empty-p raw)) (intern raw)))))
-         (backend (or (and prov (lispm-backend-get prov))
-                      (and preset (cdr (assq preset lispm-backend-presets))))))
-    (lispm-oauth-provider-for-backend prov backend)))
+  (if existing-name
+      (lispm-oauth-provider-for-backend existing-name (lispm-backend-get existing-name))
+    (let* ((values (lispm-ui-form-values))
+           (preset (alist-get 'preset values))
+           (provider (alist-get 'provider values)))
+      (cond
+       ((and preset (not (eq preset 'custom)))
+        (lispm-oauth-provider-for-backend
+         preset (cdr (assq preset lispm-backend-presets))))
+       ((and provider (not (eq provider 'custom)))
+        (lispm-oauth-provider-for-backend
+         provider (lispm-model-setup-form--props provider)))
+       (t
+        (let* ((raw (string-trim (or (alist-get 'name values) "")))
+               (sym (and (not (string-empty-p raw)) (intern raw))))
+          (and sym (lispm-oauth-provider-for-backend sym (lispm-backend-get sym)))))))))
 
 (defun lispm-backend-form--probe-spec (&optional existing-name)
   "Build a temporary backend plist from the current form buffer for probing."
   (let* ((values (lispm-ui-form-values))
-         (provider (or (alist-get 'provider values) (alist-get 'preset values)))
-         (name (or existing-name
-                   (and provider (not (eq provider 'custom)) provider)
-                   (let ((raw (string-trim (or (alist-get 'name values) ""))))
-                     (and (not (string-empty-p raw)) (intern raw)))))
-         (props (or (and name (lispm-backend-get name))
-                    (and provider (cdr (assq provider lispm-backend-presets)))))
-         (oauth (lispm-oauth-provider-for-backend (or name provider) props))
+         (preset (alist-get 'preset values))
+         (provider (alist-get 'provider values))
+         (props (cond
+                 (existing-name (lispm-backend-get existing-name))
+                 ((and preset (not (eq preset 'custom)))
+                  (cdr (assq preset lispm-backend-presets)))
+                 ((and provider (not (eq provider 'custom)))
+                  (lispm-model-setup-form--props provider))
+                 (t
+                  (let* ((raw (string-trim (or (alist-get 'name values) "")))
+                         (sym (and (not (string-empty-p raw)) (intern raw))))
+                    (and sym (lispm-backend-get sym))))))
+         (oauth (lispm-oauth-provider-for-backend
+                 (or existing-name preset provider) props))
          (api (or (alist-get 'api values) (plist-get props :api) 'openai))
          (url (lispm-backend-clean-endpoint-url
                api (or (alist-get 'url values) (plist-get props :url) "")))
@@ -604,7 +621,6 @@ says, once it is valid."
   (or (memq provider '(custom ollama lm-studio rotom rotom-messages))
       (lispm-oauth-backend-p provider props)
       (memq (plist-get props :key-source) '(none oauth))
-      (functionp (plist-get props :key))
       (and (assq provider lispm-backends)
            (memq (lispm-backend-form--key-source props) '(none oauth)))))
 
@@ -817,7 +833,6 @@ says, once it is valid."
                         (not (or (memq prov '(ollama lm-studio))
                                  (lispm-oauth-backend-p prov p)
                                  (memq (plist-get p :key-source) '(none oauth))
-                                 (functionp (plist-get p :key))
                                  (and (assq prov lispm-backends)
                                       (memq (lispm-backend-form--key-source p) '(none oauth)))))))))
          (cancelled nil)

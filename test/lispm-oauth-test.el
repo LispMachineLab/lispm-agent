@@ -498,7 +498,77 @@
       (let ((claude (lispm-backend-get 'claude-subscription)))
         (should (equal (plist-get claude :key) "sk-ant-api03-plain"))
         (should-not (plist-get claude :headers))
-        (should-not (lispm-oauth-backend-p 'claude-subscription claude))))))
+        (should-not (lispm-oauth-backend-p 'claude-subscription claude)))
+      ;; 4. Re-running `lispm-oauth-ensure-backend' restores OAuth key & headers on conflict.
+      (lispm-oauth-ensure-backend 'claude-subscription t nil)
+      (let ((claude (lispm-backend-get 'claude-subscription)))
+        (should (eq (plist-get claude :key) #'lispm-claude-oauth-token))
+        (should (eq (plist-get claude :headers) #'lispm-claude-oauth-headers))
+        (should (lispm-oauth-backend-p 'claude-subscription claude)))
+      ;; 5. Ordinary non-OAuth key callback is NOT mislabeled as OAuth.
+      (let ((plain-fn-backend (list :api 'openai :url "https://example.com/v1"
+                                    :model "m" :key (lambda () "k"))))
+        (should-not (eq (lispm-backend-form--key-source plain-fn-backend) 'oauth)))
+      ;; 6. Codex preset saved with blank max-tokens omits `max_output_tokens'.
+      (let* ((saved (lispm-backend-get 'my-codex))
+             (env (lispm-openai-responses-request
+                   saved "gpt-5.4" "medium" "sys" nil '(((role . "user") (content . "hi")))))
+             (req (lispm-api-envelope-body env)))
+        (should (plist-member saved :max-tokens))
+        (should-not (plist-get saved :max-tokens))
+        (should-not (assq 'max_output_tokens req))))))
+
+(ert-deftest lispm-openai-responses-incomplete-failed-refusal-and-tool-images ()
+  "Responses adapter handles incomplete calls, failed whole, refusals, and tool images."
+  ;; 1. Incomplete response with function_call reports max_tokens, never tool_use.
+  (let* ((state (lispm-openai-responses-stream-create))
+         (sse (concat
+               "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n"
+               "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"path\\\":\\\"a\"}\n\n"
+               "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\"}}\n\n")))
+    (lispm-openai-responses-feed state sse)
+    (should (lispm-openai-responses-complete-p state))
+    (should (equal (alist-get 'stop_reason (lispm-openai-responses-result state))
+                   "max_tokens")))
+  ;; 2. Failed whole response returns nil so API layer routes to error/retry.
+  (should-not (lispm-openai-responses-whole
+               (lispm-json-decode
+                "{\"status\":\"failed\",\"error\":{\"type\":\"server_error\",\"message\":\"boom\"},\"output\":[]}")))
+  ;; Normal response with error: null still succeeds.
+  (should (lispm-openai-responses-whole
+           (lispm-json-decode
+            "{\"status\":\"completed\",\"error\":null,\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}")))
+  ;; 3. Refusal part in whole & stream yields stop_reason "refusal" and keeps text.
+  (let ((whole-ref (lispm-openai-responses-whole
+                    (lispm-json-decode
+                     "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"Cannot comply.\"}]}]}"))))
+    (should (equal (alist-get 'stop_reason whole-ref) "refusal"))
+    (should (equal (alist-get 'text (aref (alist-get 'content whole-ref) 0)) "Cannot comply.")))
+  (let ((st (lispm-openai-responses-stream-create)))
+    (lispm-openai-responses-feed
+     st
+     (concat "data: {\"type\":\"response.refusal.delta\",\"delta\":\"Nope\"}\n\n"
+             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"))
+    (let ((res (lispm-openai-responses-result st)))
+      (should (equal (alist-get 'stop_reason res) "refusal"))
+      (should (equal (alist-get 'text (aref (alist-get 'content res) 0)) "Nope"))))
+  ;; 4. Nested images inside tool_result are forwarded as user input_image parts.
+  (let* ((msgs '(((role . "user")
+                  (content . [((type . "tool_result")
+                               (tool_use_id . "call_img")
+                               (content . [((type . "text") (text . "screenshot"))
+                                           ((type . "image")
+                                            (source . ((media_type . "image/png")
+                                                       (data . "AAAA"))))]))]))))
+         (env (lispm-openai-responses-request
+               '(:features (streaming)) "gpt-5.4" nil "" nil msgs))
+         (input (append (alist-get 'input (lispm-api-envelope-body env)) nil)))
+    (should (cl-some (lambda (it) (equal (alist-get 'type it) "function_call_output")) input))
+    (should (cl-some (lambda (it)
+                       (and (equal (alist-get 'role it) "user")
+                            (cl-some (lambda (p) (equal (alist-get 'type p) "input_image"))
+                                     (append (alist-get 'content it) nil))))
+                     input))))
 
 (provide 'lispm-oauth-test)
 ;;; lispm-oauth-test.el ends here
