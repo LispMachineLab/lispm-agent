@@ -36,6 +36,7 @@
 (require 'lispm-core)
 (require 'lispm-api)
 (require 'lispm-settings)
+(require 'lispm-grok-oauth)
 (require 'lispm-ui-ask)
 (require 'lispm-ui-form)
 (require 'lispm-ui-form-ext)
@@ -62,6 +63,21 @@
             :model "gemini-2.5-pro"
             :models ("gemini-2.5-flash")
             :max-tokens nil)
+    (xai :label ,(lispm-tr-noop "xAI Grok (API Key)")
+         :api openai
+         :url "https://api.x.ai/v1"
+         :model ,lispm-grok-oauth-default-model
+         :models ,lispm-grok-oauth-default-models
+         :max-tokens nil)
+    (grok-subscription :label ,(lispm-tr-noop "xAI Grok (Subscription)")
+                       :api openai
+                       :url ,lispm-grok-oauth-default-base-url
+                       :model ,lispm-grok-oauth-default-model
+                       :models ,lispm-grok-oauth-default-models
+                       :max-tokens nil
+                       :key ,#'lispm-grok-oauth-token
+                       :headers ,#'lispm-grok-oauth-headers
+                       :key-source oauth)
     (ollama :label ,(lispm-tr-noop "Ollama (local)")
             :api openai
             :url "http://localhost:11434/v1"
@@ -113,6 +129,7 @@
                  'env
                'secret)))
           ((eq key 'auth-source) 'auth-source)
+          ((functionp key) 'oauth)
           (t 'none))))
 
 (defun lispm-backend-form--key-source-choices (source)
@@ -121,6 +138,8 @@
                        (cons 'env (lispm-tr "Environment variable"))
                        (cons 'auth-source (lispm-tr "auth-source"))
                        (cons 'none (lispm-tr "None")))))
+    (when (eq source 'oauth)
+      (push (cons 'oauth (lispm-tr "Grok subscription (OAuth)")) choices))
     (when (or (lispm-secret-available-p) (eq source 'secret))
       (push (cons 'secret (lispm-tr "Stored encrypted")) choices))
     choices))
@@ -170,6 +189,10 @@ Signal an error when the source needs something that is missing."
          (plist-put backend :key-env variable)))
       ('auth-source
        (plist-put backend :key 'auth-source))
+      ('oauth
+       (unless (plist-get backend :headers)
+         (setq backend (plist-put backend :headers #'lispm-grok-oauth-headers)))
+       (plist-put backend :key (if (functionp old-key) old-key #'lispm-grok-oauth-token)))
       ('none backend)
       (_ (user-error "%s" (lispm-tr "Choose where the key comes from"))))))
 
@@ -235,6 +258,9 @@ Signal an error when the source needs something that is missing."
       (cl-remf backend :models))
     (setq backend (lispm-backend-form--apply-max-tokens
                    backend api limit (unless limit-given (or old preset-props))))
+    (when-let* ((hdrs (or (plist-get old :headers)
+                          (plist-get preset-props :headers))))
+      (setq backend (plist-put backend :headers hdrs)))
     (setq backend (lispm-backend-form--with-key backend name source key variable))
     (if new
         (lispm-backend-add name backend t)
@@ -260,6 +286,9 @@ Signal an error when the source needs something that is missing."
                 (lispm-tr "Saved in Customize in plain text.")))
       ('env (lispm-tr "The variable holding the key."))
       ('auth-source (lispm-tr "Looked up for the server's host as an agent first asks."))
+      ('oauth (if (lispm-grok-oauth-authenticated-p)
+                  (lispm-tr "Signed in to Grok subscription via OAuth.")
+                (lispm-tr "Sign in with your SuperGrok or X Premium+ subscription.")))
       (_ (lispm-tr "The server asks for no key.")))))
 
 (defun lispm-backend-form-validate-identifier (value exists-p exists-fmt)
@@ -313,10 +342,29 @@ Signal an error when the source needs something that is missing."
     (list :api api :url url
           :key (cond ((not (string-empty-p typed-key)) typed-key)
                      ((not (string-empty-p key-env)) nil)
+                     ((eq (alist-get 'key-source values) 'oauth) #'lispm-grok-oauth-token)
                      ((eq (alist-get 'key-source values) 'auth-source) 'auth-source)
                      ((eq (alist-get 'key-source values) 'none) nil)
                      (t (plist-get props :key)))
+          :headers (plist-get props :headers)
           :key-env (if (not (string-empty-p key-env)) key-env (plist-get props :key-env)))))
+
+(defun lispm-backend-form-grok-login ()
+  "Start Grok subscription OAuth sign-in from the current form buffer."
+  (interactive)
+  (let ((buf (current-buffer)))
+    (lispm-grok-login
+     :register nil
+     :on-status (lambda (text)
+                  (when (buffer-live-p buf)
+                    (with-current-buffer buf
+                      (lispm-ui-form-set 'probe-status text)))))))
+
+(defun lispm-backend-form-grok-logout ()
+  "Sign out of Grok subscription OAuth from the current form buffer."
+  (interactive)
+  (lispm-grok-logout)
+  (lispm-ui-form-set 'probe-status (lispm-tr "Signed out of Grok subscription.")))
 
 (defun lispm-backend-form--probe (existing-name waiting on-models)
   "Run `/models' probe for EXISTING-NAME showing WAITING, calling ON-MODELS."
@@ -428,6 +476,10 @@ says, once it is valid."
                       :when ,(lambda (values) (eq (alist-get 'key-source values) 'env))
                       :validate ,#'lispm-backend-form--validate-env-var
                       :help ,(lispm-tr "The environment variable holding the key."))
+             (grok-auth :type buttons
+                        :when ,(lambda (values) (eq (alist-get 'key-source values) 'oauth))
+                        :buttons ((,(lispm-tr "Sign In with Grok…") . ,#'lispm-backend-form-grok-login)
+                                  (,(lispm-tr "Sign Out of Grok") . ,#'lispm-backend-form-grok-logout)))
              (probe :type buttons
                     :buttons ((,(lispm-tr "Fetch Models") .
                                ,(lambda () (lispm-backend-form-fetch-models name)))
@@ -465,6 +517,8 @@ says, once it is valid."
                    (cons name (pcase name
                                 ('anthropic "Anthropic")
                                 ('openai "OpenAI")
+                                ('xai (lispm-tr "xAI Grok (API Key)"))
+                                ('grok-subscription (lispm-tr "xAI Grok (Subscription)"))
                                 (_ (symbol-name name)))))
                  lispm-backends))
         (presets
@@ -490,10 +544,11 @@ says, once it is valid."
 
 (defun lispm-model-setup-form--optional-key-p (provider props)
   "Return non-nil when PROVIDER with PROPS does not require an API key."
-  (or (memq provider '(custom ollama lm-studio rotom rotom-messages))
-      (eq (plist-get props :key-source) 'none)
+  (or (memq provider '(custom ollama lm-studio rotom rotom-messages grok-subscription))
+      (memq (plist-get props :key-source) '(none oauth))
+      (functionp (plist-get props :key))
       (and (assq provider lispm-backends)
-           (eq (lispm-backend-form--key-source props) 'none))))
+           (memq (lispm-backend-form--key-source props) '(none oauth)))))
 
 (defcustom lispm-setup-on-start t
   "Non-nil to offer `lispm-setup-model' once when LispM starts with no model."
@@ -570,9 +625,13 @@ says, once it is valid."
     (setq backend (plist-put backend :model model))
     (if models (setq backend (plist-put backend :models models)) (cl-remf backend :models))
     (setq backend (lispm-backend-form--apply-max-tokens backend api nil (or old props)))
-    (setq backend (if (and (string-empty-p key) old (functionp (plist-get old :key)))
-                      (plist-put backend :key (plist-get old :key))
-                    (lispm-backend-form--with-key backend name source key variable)))
+    (when-let* ((hdrs (or (plist-get old :headers) (plist-get props :headers))))
+      (setq backend (plist-put backend :headers hdrs)))
+    (let ((fn-key (or (and old (functionp (plist-get old :key)) (plist-get old :key))
+                      (and props (functionp (plist-get props :key)) (plist-get props :key)))))
+      (setq backend (if (and (string-empty-p key) fn-key)
+                        (plist-put backend :key fn-key)
+                      (lispm-backend-form--with-key backend name source key variable))))
     (if old (lispm-backend-change name backend t) (lispm-backend-add name backend t))
     (lispm-set-model name model t)
     (setq lispm-model-setup-form--submitted t
@@ -652,6 +711,13 @@ says, once it is valid."
                            (eq (alist-get 'key-source values) 'env)))
              :validate ,#'lispm-backend-form--validate-env-var
              :help ,(lispm-tr "The environment variable holding the key."))
+    (grok-auth :type buttons
+               :when ,(lambda (values)
+                        (let* ((prov (alist-get 'provider values))
+                               (p (lispm-model-setup-form--props prov)))
+                          (lispm-grok-oauth-backend-p prov p)))
+               :buttons ((,(lispm-tr "Sign In with Grok…") . ,#'lispm-backend-form-grok-login)
+                         (,(lispm-tr "Sign Out of Grok") . ,#'lispm-backend-form-grok-logout)))
     (probe :type buttons
            :buttons ((,(lispm-tr "Fetch Models") . ,#'lispm-backend-form-fetch-models)
                      (,(lispm-tr "Test") . ,#'lispm-backend-form-test-connection)
@@ -685,10 +751,11 @@ says, once it is valid."
                   (let* ((prov (alist-get 'provider values))
                          (p (lispm-model-setup-form--props prov)))
                     (or (memq prov '(custom rotom rotom-messages))
-                        (not (or (memq prov '(ollama lm-studio))
-                                 (eq (plist-get p :key-source) 'none)
+                        (not (or (memq prov '(ollama lm-studio grok-subscription))
+                                 (memq (plist-get p :key-source) '(none oauth))
+                                 (functionp (plist-get p :key))
                                  (and (assq prov lispm-backends)
-                                      (eq (lispm-backend-form--key-source p) 'none))))))))
+                                      (memq (lispm-backend-form--key-source p) '(none oauth)))))))))
          (cancelled nil)
          (handle-cancel
           (lambda ()

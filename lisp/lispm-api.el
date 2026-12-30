@@ -234,6 +234,27 @@ It is fed on stdin, so keys stay off the command line."
           (delete-process proc))
         (condition-case nil (delete-file file) (file-error nil))))))
 
+(defun lispm-api--header-name (header)
+  "Return the lowercased field name of HTTP HEADER string, or nil."
+  (when-let* (((stringp header))
+              (colon (string-search ":" header)))
+    (downcase (string-trim (substring header 0 colon)))))
+
+(defun lispm-api--merge-headers (defaults overrides)
+  "Merge DEFAULTS and OVERRIDES HTTP header lists; OVERRIDES win by name."
+  (let ((override-names (delq nil (mapcar #'lispm-api--header-name overrides))))
+    (append (seq-remove (lambda (h)
+                          (member (lispm-api--header-name h) override-names))
+                        defaults)
+            overrides)))
+
+(defun lispm-api--backend-headers (backend)
+  "Return extra HTTP header strings configured on BACKEND."
+  (let ((spec (plist-get backend :headers)))
+    (cond ((functionp spec) (funcall spec backend))
+          ((listp spec) spec)
+          (t nil))))
+
 (defun lispm-api-prepare-request (backend request)
   "Prepare REQUEST for BACKEND as a plist for HTTP transport or kernel actors.
 Return a plist with keys `:dialect', `:url', `:headers', `:body', `:shape'."
@@ -242,9 +263,12 @@ Return a plist with keys `:dialect', `:url', `:headers', `:body', `:shape'."
                 (lispm-api-make-envelope request)))
          (dialect (or (plist-get backend :api) 'anthropic))
          (shape (lispm-api--shape backend))
+         (extra (lispm-api--merge-headers
+                 (lispm-api--backend-headers backend)
+                 (lispm-api-envelope-headers env)))
          (headers (funcall (plist-get shape :headers)
                            (lispm-api-key backend)
-                           (lispm-api-envelope-headers env)))
+                           extra))
          (payload (lispm-json-encode (lispm-api-envelope-body env)))
          (url (concat (lispm-backend-normalize-url dialect (plist-get backend :url))
                       (plist-get shape :path))))
@@ -381,7 +405,9 @@ Calls CALLBACK with `(MODELS ERROR-STRING)'."
              (key (condition-case nil (lispm-api-key backend) (error nil)))
              (headers (seq-remove
                        (lambda (h) (string-prefix-p "content-type:" (downcase h)))
-                       (funcall (plist-get shape :headers) key nil)))
+                       (funcall (plist-get shape :headers)
+                                key
+                                (lispm-api--backend-headers backend))))
              (curl-config (lispm-api-curl-config headers))
              (url (lispm-api-models-url backend))
              (raw nil)

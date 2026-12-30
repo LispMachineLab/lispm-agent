@@ -27,7 +27,7 @@ ELS = $(addprefix lisp/, \
       lispm-agents-bridge.el \
       lispm-mcp-server.el lispm-ground.el lispm-presentations.el lispm-inspect.el \
       lispm-agents-roster.el lispm-settings.el \
-      lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
+      lispm-grok-oauth.el lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
       lispm-stage.el lispm-edits.el lispm-spotlight.el lispm-stage-runner.el \
       lispm-shell-stage.el lispm-eval-stage.el \
       lispm-chat-items.el lispm-chat-view.el lispm-chat-commands.el lispm-chat.el \
@@ -94,6 +94,7 @@ test: deps test-launcher
 	  -l test/lispm-usability-audit-test.el \
 	  -l test/lispm-request-context-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
+	  -l test/lispm-grok-oauth-test.el \
 	  -l test/lispm-windows-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-hyperbole-test.el \

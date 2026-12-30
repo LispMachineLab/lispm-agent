@@ -68,9 +68,12 @@ Each entry is (NAME . PLIST) with keys
   :max-tokens  output limit, overriding `lispm-max-tokens'
   :key         nil (no key), a string, a function returning one,
                `openai' (OPENAI_API_KEY or auth-source),
-               `anthropic' (ANTHROPIC_API_KEY or auth-source) or
+               `anthropic' (ANTHROPIC_API_KEY or auth-source),
+               `xai' (XAI_API_KEY or auth-source) or
                `auth-source' (looked up by the URL's host)
   :key-env     name of an environment variable holding the key
+  :headers     extra HTTP headers: a list of \"Name: value\" strings, or
+               a function called with the backend plist returning one
   :features    what to use of the endpoint.  For both shapes:
                `streaming' (server-sent events; without it responses
                arrive whole).  For `openai': `reasoning-effort' (send
@@ -103,7 +106,8 @@ named."
 
 (defconst lispm-key-sources
   '((openai "OPENAI_API_KEY" "api.openai.com")
-    (anthropic "ANTHROPIC_API_KEY" "api.anthropic.com"))
+    (anthropic "ANTHROPIC_API_KEY" "api.anthropic.com")
+    (xai "XAI_API_KEY" "api.x.ai"))
   "The :key values standing for a first-party API's key: where to find it.
 Each entry is (KEY VARIABLE HOST): the environment VARIABLE, else the
 auth-source entry for HOST.")

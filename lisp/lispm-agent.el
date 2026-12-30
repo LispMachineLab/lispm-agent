@@ -87,6 +87,7 @@
 (require 'lispm-shell-stage)
 (require 'lispm-eval-stage)
 (require 'lispm-settings)
+(require 'lispm-grok-oauth)
 (require 'lispm-backend-form)
 (require 'lispm-config-forms)
 (require 'lispm-chat)
