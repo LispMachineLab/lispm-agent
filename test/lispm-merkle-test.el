@@ -612,6 +612,28 @@
               (should (eq (window-dedicated-p window) t)))
           (set-window-dedicated-p window nil))))))
 
+(ert-deftest lispm-merkle-test-office-tabs-prefer-origin-over-selected-desk ()
+  "A different selected desk must not hijack peer session tabs."
+  (lispm-test-env
+    (save-window-excursion
+      (let* ((default-directory project)
+             (agent (lispm-start))
+             (chat (lispm-chat agent))
+             (other (lispm-start))
+             (other-chat (lispm-chat other)))
+        (switch-to-buffer chat)
+        (let ((office (lispm-office--switch-to-office)))
+          (with-current-buffer office
+            (setq lispm-office--selected 'other-desk))
+          (cl-letf (((symbol-function 'lispm-office-scope-conversation-buffer)
+                     (lambda (&rest _) other-chat)))
+            (should (eq (lispm-office--transcript-agent) agent))
+            (lispm-office--switch-to-conversation)
+            (should (eq (current-buffer) chat))
+            (lispm-office--switch-to-office)
+            (lispm-office--switch-to-transcript)
+            (should (eq lispm-session-agent agent))))))))
+
 (ert-deftest lispm-merkle-test-dag-parallel-nested-and-crisscross ()
   "Commit DAG handles parallel branches, nested forks, criss-cross syncs, and Org * Merge."
   (lispm-test-env

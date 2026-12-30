@@ -206,8 +206,8 @@
                (selected-buf (and lispm-office--selected
                                   (lispm-office-scope-conversation-buffer
                                    lispm-office--selected records))))
-          (or (lispm-office--buffer-agent selected-buf)
-              (lispm-office--buffer-agent lispm-office--origin-buffer))))))
+          (or (lispm-office--buffer-agent lispm-office--origin-buffer)
+              (lispm-office--buffer-agent selected-buf))))))
 
 (defun lispm-office--switch-to-office ()
   "Switch from the current conversation or transcript to its project Office view."
@@ -250,9 +250,9 @@
            (selected-buf (and lispm-office--selected
                               (lispm-office-scope-conversation-buffer
                                lispm-office--selected records)))
-           (target (or (and (buffer-live-p selected-buf) selected-buf)
-                       (and (buffer-live-p lispm-office--origin-buffer)
+           (target (or (and (buffer-live-p lispm-office--origin-buffer)
                             lispm-office--origin-buffer)
+                       (and (buffer-live-p selected-buf) selected-buf)
                        (seq-some (lambda (rec)
                                    (let ((buf (lispm-office-scope-conversation-buffer
                                                (plist-get rec :key) records)))
