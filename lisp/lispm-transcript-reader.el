@@ -185,8 +185,8 @@ Only exact Reply headings are recognized; other structured blocks stay hidden."
               (setq beg (point)))
             (goto-char beg)
             (let ((bound (min end (+ beg lispm-transcript-reader-preview-chars))))
-              (when (re-search-forward "^\\*\\{1,3\\} "
-                                       (min end (+ bound 4)) t)
+              (when (re-search-forward "^\\*"
+                                       (min end (+ bound 1)) t)
                 (setq bound (min bound (match-beginning 0))))
               (buffer-substring-no-properties beg bound))))))))
 

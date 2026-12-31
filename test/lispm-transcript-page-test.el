@@ -207,4 +207,15 @@
         (should-error (lispm-transcript-result-page result (plist-get result :body))
                       :type 'user-error)))))
 
+(ert-deftest lispm-transcript-page-test-noncanonical-nesting-clears-owner ()
+  (dolist (nested '("**** nested" "***** deep" "*malformed"))
+    (with-temp-buffer
+      (insert "* Assistant\n** DONE tool\n" nested
+              "\n*** Result\n#+begin_example\nFixture\n#+end_example\n")
+      (let* ((page (lispm-transcript-page (current-buffer)))
+             (entry (car (plist-get page :entries)))
+             (data (lispm-transcript-tool-page page entry)))
+        (should (= (length (plist-get data :tools)) 1))
+        (should-not (plist-get (car (plist-get data :tools)) :results))))))
+
 (provide 'lispm-transcript-page-test)

@@ -134,12 +134,16 @@ non-nil.  Cursors belong to the identical PAGE and ENTRY and reject edits."
                            (heading (save-excursion
                                       (goto-char start)
                                       (looking-at "\\(\\*\\{1,3\\}\\) ")))
-                           (level (and heading (length (match-string 1))))
+                           (level (if heading (length (match-string 1))
+                                    (save-excursion
+                                      (goto-char start)
+                                      (and (looking-at "\\*") 4))))
                            (title (and heading (<= (- finish start) 260)
                                        (buffer-substring-no-properties
                                         (+ start level 1)
                                         (if newline (1- finish) finish)))))
                       (cond
+                       ((eql level 4) (setq current nil))
                        ((eql level 1) (setq stopped t))
                        ((eql level 2)
                         (setq current nil)

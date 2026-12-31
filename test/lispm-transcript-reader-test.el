@@ -320,4 +320,17 @@
             (should-error (lispm-transcript-reader--public-preview entry)
                           :type 'user-error)))))))
 
+(ert-deftest lispm-transcript-reader-test-preview-stops-at-any-star ()
+  (dolist (boundary '("**** nested" "*malformed"))
+    (with-temp-buffer
+      (let ((source (current-buffer)))
+        (insert "* Assistant\n** Reply\nPublic fixture\n" boundary "\nHidden fixture\n")
+        (let ((entry (car (plist-get (lispm-transcript-page source) :entries))))
+          (with-temp-buffer
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (let ((text (lispm-transcript-reader--public-preview entry)))
+              (should (string-match-p "Public fixture" text))
+              (should-not (string-match-p "Hidden\\|nested\\|malformed" text)))))))))
+
 (provide 'lispm-transcript-reader-test)
