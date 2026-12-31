@@ -92,10 +92,11 @@ The bounded page scan runs here, not inside source change hooks."
 (define-derived-mode lispm-transcript-reader-mode special-mode "Transcript"
   "Read a bounded transcript page.  RET expands a message; o opens raw Org.
 p reads an older page; l returns to latest; g refreshes the current page.
-e opens a public context draft; o keeps the raw Org workflow.
+f forks from the message at point; e opens a public context draft.
 Reading alone never changes source or model context.
 Review/fork/resume remain in the source.  Drafts require explicit apply."
   (add-hook 'kill-buffer-hook #'lispm-transcript-reader--cancel-timer nil t)
+  (add-hook 'context-menu-functions #'lispm-transcript-reader-context-menu nil t)
   (setq-local truncate-lines nil)
   (setq-local display-line-numbers nil)
   (setq-local lispm-desktop-conversation-buffer t)
@@ -448,13 +449,34 @@ With ISOLATE non-nil, materialize an isolated Merkle workspace."
   "Fork the session at the message entry associated with BUTTON."
   (lispm-transcript-reader--fork-entry (button-get button 'fork-entry) current-prefix-arg))
 
+(defun lispm-transcript-reader--entry-at (position)
+  "Return the message entry plist covering POSITION, or nil."
+  (when-let* ((anchor (lispm-transcript-reader--anchor position))
+              (button (lispm-transcript-reader--entry-button (car anchor))))
+    (button-get button 'entry)))
+
+(defun lispm-transcript-reader-context-menu (menu click)
+  "Add message-fork commands to the reader's right-click context MENU at CLICK."
+  (when (buffer-live-p lispm-transcript-reader-source)
+    (let* ((pos (or (and (consp click) (posn-point (event-start click))) (point)))
+           (entry (and (integerp pos) (lispm-transcript-reader--entry-at pos))))
+      (when (and entry (integerp (plist-get entry :start)))
+        (define-key-after menu [lispm-transcript-reader-fork-sep] '(menu-item "--"))
+        (define-key-after menu [lispm-transcript-reader-fork-here]
+          `(menu-item ,(lispm-tr "Fork from here")
+                      ,(lambda () (interactive)
+                         (lispm-transcript-reader--fork-entry entry nil))))
+        (define-key-after menu [lispm-transcript-reader-fork-here-isolated]
+          `(menu-item ,(lispm-tr "Fork from here (isolated)")
+                      ,(lambda () (interactive)
+                         (lispm-transcript-reader--fork-entry entry t)))))))
+  menu)
+
 (defun lispm-transcript-reader-fork (&optional isolate)
   "Fork the conversation at the message entry at point.
 With prefix argument ISOLATE, isolate the fork in a hidden Merkle workspace."
   (interactive "P")
-  (let* ((anchor (lispm-transcript-reader--anchor (point)))
-         (button (and anchor (lispm-transcript-reader--entry-button (car anchor))))
-         (entry (and button (button-get button 'entry))))
+  (let ((entry (lispm-transcript-reader--entry-at (point))))
     (unless entry
       (user-error "Place point on a message entry to fork"))
     (lispm-transcript-reader--fork-entry entry isolate)))

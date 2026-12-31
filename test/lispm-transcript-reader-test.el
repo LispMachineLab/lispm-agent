@@ -431,7 +431,16 @@
               (goto-char (point-min))
               (search-forward "Second turn")
               (lispm-transcript-reader-fork '(4))
-              (should (equal (car calls) (list source second-start '(4))))))
+              (should (equal (car calls) (list source second-start '(4))))
+              ;; Right-click context menu offers both normal and isolated fork.
+              (should (memq #'lispm-transcript-reader-context-menu context-menu-functions))
+              (let ((menu (lispm-transcript-reader-context-menu (make-sparse-keymap) nil)))
+                (should (lookup-key menu [lispm-transcript-reader-fork-here]))
+                (should (lookup-key menu [lispm-transcript-reader-fork-here-isolated]))
+                (funcall (lookup-key menu [lispm-transcript-reader-fork-here]))
+                (should (equal (car calls) (list source second-start nil)))
+                (funcall (lookup-key menu [lispm-transcript-reader-fork-here-isolated]))
+                (should (equal (car calls) (list source second-start t))))))
         (kill-buffer view)))))
 
 (provide 'lispm-transcript-reader-test)
