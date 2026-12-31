@@ -39,7 +39,7 @@
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-git" "lispm-memory-store" "lispm-tasks"
           "lispm-memory" "lispm-blackboard"
-          "lispm-inbox" "lispm-journal-policy" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-continuation" "lispm-algebraic-plan" "lispm-merkle-dag" "lispm-session-prompt" "lispm-session-display" "lispm-session" "lispm-session-fork" "lispm-transcript-reader" "lispm-turns-request" "lispm-turns"
+          "lispm-inbox" "lispm-journal-policy" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-continuation" "lispm-algebraic-plan" "lispm-merkle-dag" "lispm-session-prompt" "lispm-session-display" "lispm-session" "lispm-session-fork" "lispm-context-edit" "lispm-transcript-reader" "lispm-turns-request" "lispm-turns"
           "lispm-conditions" "lispm-monitor"
           "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-agents-kernel-sessions"

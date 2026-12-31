@@ -8,6 +8,8 @@
 (require 'lispm-transcript-page)
 (require 'lispm-session)
 (require 'lispm-util)
+(declare-function lispm-context-edit-start "lispm-context-edit"
+                  (source beg end &optional agent))
 
 (defgroup lispm-transcript-reader nil "Lightweight transcript reading." :group 'lispm)
 (defcustom lispm-transcript-reader-enabled nil
@@ -69,13 +71,15 @@ The bounded page scan runs here, not inside source change hooks."
     (define-key map (kbd "p") #'lispm-transcript-reader-older)
     (define-key map (kbd "l") #'lispm-transcript-reader-latest)
     (define-key map (kbd "o") #'lispm-transcript-reader-open-source)
+    (define-key map (kbd "e") #'lispm-transcript-reader-edit-context)
     map))
 
 (define-derived-mode lispm-transcript-reader-mode special-mode "Transcript"
   "Read a bounded transcript page.  RET expands a message; o opens raw Org.
 p reads an older page; l returns to latest; g refreshes the current page.
-This view never changes the source or model context.  Use raw Org for existing
-context editing, review, fork and resume commands."
+e opens a public context draft; o keeps the raw Org workflow.
+Reading alone never changes source or model context.
+Review/fork/resume remain in the source.  Drafts require explicit apply."
   (add-hook 'kill-buffer-hook #'lispm-transcript-reader--cancel-timer nil t)
   (setq-local truncate-lines nil)
   (setq-local lispm-desktop-conversation-buffer t)
@@ -160,22 +164,34 @@ Counts describe change notifications, not messages or tokens."
       (insert "No top-level heading in this bounded page. Use Older page or raw Org.\n"))
     (goto-char (point-min))))
 
+(defun lispm-transcript-reader--public-preview (entry)
+  "Read bounded public text for ENTRY, including canonical Reply blocks.
+Only exact Reply headings are recognized; other structured blocks stay hidden."
+  (when-let* ((beg (plist-get entry :body)))
+    (with-current-buffer lispm-transcript-reader-source
+      (save-excursion
+        (save-restriction
+          (widen)
+          (let* ((end (plist-get entry :end))
+                 (scan-end (min end (+ beg lispm-transcript-reader-page-chars))))
+            (goto-char beg)
+            ;; Canonical assistant records store text under ** Reply.  Locate
+            ;; it without reading or displaying any intervening block body.
+            (when (and (eq (plist-get entry :kind) 'assistant)
+                       (re-search-forward "^\\*\\* Reply\n" scan-end t))
+              (setq beg (point)))
+            (goto-char beg)
+            (let ((bound (min end (+ beg lispm-transcript-reader-preview-chars))))
+              (when (re-search-forward "^\\*\\{1,3\\} "
+                                       (min end (+ bound 4)) t)
+                (setq bound (min bound (match-beginning 0))))
+              (buffer-substring-no-properties beg bound))))))))
+
 (defun lispm-transcript-reader--expand (button)
   "Show bounded public message text, leaving structured blocks unrendered."
   (lispm-transcript-reader--check)
   (let* ((entry (button-get button 'entry))
-         (beg (plist-get entry :body))
-         (end (and beg (min (plist-get entry :end)
-                            (+ beg lispm-transcript-reader-preview-chars))))
-         (text (and beg
-                    (with-current-buffer lispm-transcript-reader-source
-                      (save-excursion
-                        (goto-char beg)
-                        ;; Never render structured assistant blocks (including
-                        ;; reasoning) or tool payloads as plain message text.
-                        (when (re-search-forward "^\\*\\* " end t)
-                          (setq end (match-beginning 0)))
-                        (buffer-substring-no-properties beg end)))))
+         (text (lispm-transcript-reader--public-preview entry))
          ;; Text buttons are integer ranges.  Removing an earlier preview
          ;; moves the clicked button: keep a marker before changing text.
          (button-position (copy-marker (button-start button)))
@@ -208,8 +224,10 @@ Use the existing single-preview slot so total rendered detail stays bounded."
          (metadata (lispm-transcript-tool-page
                     lispm-transcript-reader-page entry
                     lispm-transcript-reader-page-chars
-                    lispm-transcript-reader-page-entries))
-         (position (copy-marker (button-start button)))
+                    lispm-transcript-reader-page-entries
+                    (button-get button 'tool-cursor)))
+         (position (copy-marker (or (button-get button 'tool-owner)
+                                    (button-start button))))
          (inhibit-read-only t))
     (when lispm-transcript-reader--preview
       (delete-region (nth 1 lispm-transcript-reader--preview)
@@ -238,8 +256,16 @@ Use the existing single-preview slot so total rendered detail stays bounded."
           (insert "\n"))
         (unless (plist-get metadata :tools)
           (insert "[No tool heading found in this bounded region.]\n"))
-        (when (plist-get metadata :truncated)
-          (insert "[Tool scan limit reached; open source for remaining details.]\n"))
+        (when-let* ((next (plist-get metadata :next)))
+          (insert "[Bounded tool page; more records may follow.]\n")
+          (lispm-transcript-reader--button
+           "[next tools page]" #'lispm-transcript-reader--tools
+           'tool-entry entry 'tool-cursor next 'tool-owner (button-start button))
+          (insert "  ")
+          (lispm-transcript-reader--button
+           "[first tools page]" #'lispm-transcript-reader--tools
+           'tool-entry entry 'tool-owner (button-start button))
+          (insert "\n"))
         (insert "\n")
         (setq lispm-transcript-reader--preview
               (list (button-start button) start (point) 'tools))))))
@@ -280,6 +306,38 @@ Use the existing single-preview slot so total rendered detail stays bounded."
 
 (defun lispm-transcript-reader--source-button (button)
   (lispm-transcript-reader-open-source (button-get button 'source-position)))
+
+(defun lispm-transcript-reader-edit-context ()
+  "Draft an edit to the public message at point, not the execution log.
+Only complete bounded User/Summary bodies or canonical Reply blocks qualify.
+Use raw Org for advanced edits outside this deliberately narrow safe workflow."
+  (interactive)
+  (lispm-transcript-reader--check)
+  (require 'lispm-context-edit)
+  (let* ((anchor (lispm-transcript-reader--anchor (point)))
+         (button (and anchor (lispm-transcript-reader--entry-button (car anchor))))
+         (entry (and button (button-get button 'entry)))
+         (source lispm-transcript-reader-source)
+         (agent lispm-session-agent)
+         (beg (plist-get entry :body))
+         (end (plist-get entry :end)))
+    (unless beg (user-error "Place point on a complete message entry"))
+    (with-current-buffer source
+      (save-excursion
+        (save-restriction
+          (widen)
+          (when (> (- end beg) lispm-transcript-reader-page-chars)
+            (user-error "Message exceeds edit scan budget; use raw Org"))
+          (goto-char beg)
+          (when (eq (plist-get entry :kind) 'assistant)
+            (unless (re-search-forward "^\\*\\* Reply\n" end t)
+              (user-error "No public Reply block in this entry"))
+            (setq beg (point)))
+          (goto-char beg)
+          (when (re-search-forward "^\\*\\{1,3\\} " end t)
+            (setq end (match-beginning 0))))))
+    (lispm-switch-to-buffer-in-place
+     (lispm-context-edit-start source beg end agent))))
 
 (defun lispm-transcript-reader-open-source (&optional position)
   "Open the authoritative editable Org transcript at POSITION.

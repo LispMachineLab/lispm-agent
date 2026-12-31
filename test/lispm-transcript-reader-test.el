@@ -241,4 +241,70 @@
             (should (eq (nth 3 lispm-transcript-reader--preview) 'tools)))
         (kill-buffer view)))))
 
+(ert-deftest lispm-transcript-reader-test-canonical-public-reply ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *reply-reader-test*")))
+      (insert "* Assistant\n** Thinking: private fixture\nHidden fixture\n"
+              "** Reply\nPublic canonical reply\n** DONE read_file\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (goto-char (point-min)) (search-forward "+ Assistant")
+            (lispm-transcript-reader--expand (button-at (1- (point))))
+            (should (string-match-p "Public canonical reply" (buffer-string)))
+            (should-not (string-match-p "Hidden\\|Thinking\\|DONE read_file" (buffer-string))))
+        (kill-buffer view)))))
+
+(ert-deftest lispm-transcript-reader-test-context-entry-routing ()
+  (require 'lispm-context-edit)
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((source (current-buffer))
+            (view (generate-new-buffer " *edit-routing-test*")))
+        (insert "* User\nOriginal public input\n* Assistant\n** Reply\nPublic reply\n")
+        (unwind-protect
+            (progn
+              (switch-to-buffer view)
+              (lispm-transcript-reader-mode)
+              (setq lispm-transcript-reader-source source)
+              (lispm-transcript-reader--render nil)
+              (goto-char (point-min)) (search-forward "+ User")
+              (cl-letf (((symbol-function 'lispm-context-edit-start)
+                         (lambda (actual beg end &optional _agent)
+                           (should (eq actual source))
+                           (should (equal (with-current-buffer actual
+                                            (buffer-substring-no-properties beg end))
+                                          "Original public input\n"))
+                           view)))
+                (lispm-transcript-reader-edit-context)))
+          (kill-buffer view))))))
+
+(ert-deftest lispm-transcript-reader-test-tool-pages-replace-detail ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *tool-pages-reader-test*"))
+          (lispm-transcript-reader-page-entries 1))
+      (insert "* Assistant\n** DONE first_call\n*** Result\n#+begin_example\nA\n#+end_example\n"
+              "** DONE second_call\n*** Result\n#+begin_example\nB\n#+end_example\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (goto-char (point-min)) (search-forward "[tools]")
+            (lispm-transcript-reader--tools (button-at (1- (point))))
+            (should (string-match-p "DONE first_call" (buffer-string)))
+            (let ((tries 0))
+              (while (and (< tries 8)
+                          (not (string-match-p "DONE second_call" (buffer-string))))
+                (goto-char (point-min)) (search-forward "[next tools page]")
+                (lispm-transcript-reader--tools (button-at (1- (point))))
+                (setq tries (1+ tries))))
+            (should (string-match-p "DONE second_call" (buffer-string)))
+            (should-not (string-match-p "DONE first_call" (buffer-string))))
+        (kill-buffer view)))))
+
 (provide 'lispm-transcript-reader-test)

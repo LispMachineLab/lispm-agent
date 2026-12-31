@@ -18,7 +18,7 @@ ELS = $(addprefix lisp/, \
       lispm-tool-buffers.el lispm-tool-core.el lispm-tool-permissions.el lispm-tool-search.el lispm-tool-builtins.el \
       lispm-shell-classify.el lispm-tools.el lispm-elisp-worker.el lispm-elisp.el \
       lispm-memory-git.el lispm-memory-store.el lispm-tasks.el lispm-memory.el lispm-blackboard.el \
-      lispm-inbox.el lispm-journal-policy.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-transcript-reader.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
+      lispm-inbox.el lispm-journal-policy.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-context-edit.el lispm-transcript-reader.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-agents-kernel-sessions.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
       lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
@@ -78,6 +78,7 @@ test: deps test-launcher
 	  -l test/lispm-memory-test.el \
 	  -l test/lispm-chat-edits-test.el -l test/lispm-presentations-test.el \
 	  -l test/lispm-transcript-page-test.el -l test/lispm-transcript-reader-test.el \
+	  -l test/lispm-context-edit-test.el \
 	  -l test/lispm-policy-settings-test.el -l test/lispm-i18n-test.el \
 	  -l test/lispm-agents-test.el -l test/lispm-peers-test.el \
 	  -l test/lispm-mcp-server-bar-test.el -l test/lispm-terminal-test.el \

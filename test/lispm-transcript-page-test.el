@@ -104,7 +104,8 @@
         (let ((data (lispm-transcript-tool-page page entry 1024)))
           (should (= (length (plist-get data :tools)) 1))
           (should (plist-get data :truncated))
-          (should (< (length (prin1-to-string data)) 512)))))))
+          ;; The opaque continuation now carries page identity and one tool.
+          (should (< (length (prin1-to-string data)) 2048)))))))
 
 (ert-deftest lispm-transcript-page-test-result-chunks-and-structural-stop ()
   (with-temp-buffer
@@ -126,5 +127,84 @@
       (should (= total 10001))
       (goto-char (point-max)) (insert "edit")
       (should-error (lispm-transcript-result-page result) :type 'user-error))))
+
+(ert-deftest lispm-transcript-page-test-tool-continuations ()
+  (with-temp-buffer
+    (insert "* Assistant\n** DONE read_file\n" (make-string 211 ?x)
+            "\n*** Result\n#+begin_example\npublic\n#+end_example\n"
+            "** Thinking: private fixture\n*** Result\nnot public\n"
+            "** FAILED write_file\n*** Error\nerror\n")
+    (let* ((page (lispm-transcript-page (current-buffer)))
+           (entry (car (plist-get page :entries)))
+           cursor (steps 0) (empty 0) results starts data)
+      (while (progn
+               (setq data (lispm-transcript-tool-page page entry 7 1 cursor)
+                     steps (1+ steps))
+               (should (< steps 200))
+               (unless (plist-get data :tools) (setq empty (1+ empty)))
+               (dolist (tool (plist-get data :tools))
+                 (push (plist-get tool :start) starts)
+                 (dolist (result (plist-get tool :results))
+                   (cl-pushnew (plist-get result :start) results)))
+               (let ((next (plist-get data :next)))
+                 (when (and cursor next)
+                   (should (< (plist-get cursor :position)
+                              (plist-get next :position))))
+                 (setq cursor next))))
+      (should (> empty 10))
+      (should (= (length results) 2))
+      (should (= (length (delete-dups starts)) 2))
+      (should-not (plist-get data :truncated)))))
+
+(ert-deftest lispm-transcript-page-test-tool-cursor-identity-and-stale ()
+  (with-temp-buffer
+    (insert "* Assistant\n** DONE read_file\n*** Result\noutput\n")
+    (let* ((page (lispm-transcript-page (current-buffer)))
+           (entry (car (plist-get page :entries)))
+           (cursor (plist-get (lispm-transcript-tool-page page entry 2) :next))
+           (other (lispm-transcript-page (current-buffer))))
+      (should-error (lispm-transcript-tool-page
+                     other (car (plist-get other :entries)) 2 nil cursor)
+                    :type 'user-error)
+      (goto-char (point-max)) (insert "edit")
+      (should-error (lispm-transcript-tool-page page entry 2 nil cursor)
+                    :type 'user-error))))
+
+(ert-deftest lispm-transcript-page-test-tool-overlong-heading-and-carry-copy ()
+  (with-temp-buffer
+    (insert "* Assistant\n** DONE read_file\n*** Result\noutput\n"
+            "** " (make-string 10000 ?x) "\n*** Result\nnot public\n"
+            "** DONE run_program\n*** Error\nerror\n")
+    (let* ((page (lispm-transcript-page (current-buffer)))
+           (entry (car (plist-get page :entries)))
+           (first (lispm-transcript-tool-page page entry 65536 1))
+           (cursor (plist-get first :next))
+           (before (copy-tree (plist-get cursor :current)))
+           (next (lispm-transcript-tool-page page entry 65536 1 cursor)))
+      (should (equal before (plist-get cursor :current)))
+      (should (= (length (plist-get (car (plist-get next :tools)) :results)) 1))
+      (let ((data (lispm-transcript-tool-page
+                   page entry 65536 40 (plist-get next :next))))
+        (should (= (length (plist-get data :tools)) 1))
+        (should (equal (plist-get (car (plist-get data :tools)) :title)
+                       "DONE run_program"))))))
+
+(ert-deftest lispm-transcript-page-test-result-conservative-boundaries ()
+  (dolist (boundary '("**** Hidden\nprivate\n" "*malformed\nprivate\n"
+                      "#+END_EXAMPLE\nprivate\n"))
+    (with-temp-buffer
+      (insert "* Assistant\n** DONE run_program\n*** Result\n#+begin_example\n"
+              "public\n" boundary)
+      (let* ((page (lispm-transcript-page (current-buffer)))
+             (data (lispm-transcript-tool-page page (car (plist-get page :entries))))
+             (result (car (plist-get (car (plist-get data :tools)) :results)))
+             (cursor nil) text chunk)
+        (while (progn
+                 (setq chunk (lispm-transcript-result-page result cursor 2)
+                       text (concat text (plist-get chunk :text))
+                       cursor (plist-get chunk :next))))
+        (should (equal text "public\n"))
+        (should-error (lispm-transcript-result-page result (plist-get result :body))
+                      :type 'user-error)))))
 
 (provide 'lispm-transcript-page-test)

@@ -1,8 +1,10 @@
 #+title: Lightweight Transcript reader — implementation and compatibility
 
 * Scope and enabling
-This is the opt-in reader slice of issue #57, not completion of its versioned
-context editor or automatic incremental rendering milestones.
+This implements the opt-in bounded reader, conservative append/tail updates and
+explicit versioned public-context drafts of issue #57. It remains disabled by
+default pending actual GUI/Genera mouse and performance acceptance; it does not
+claim full arbitrary-transcript rewriting or stable IDs through arbitrary edits.
 
 #+begin_src emacs-lisp
 (require 'lispm-transcript-reader)
@@ -11,9 +13,34 @@ context editor or automatic incremental rendering milestones.
 
 Transcript tabs then open a session-bound special-mode buffer. RET/click expands
 a bounded plain-text preview; p loads one older bounded page, l loads latest,
-g refreshes the displayed page, and o opens the authoritative editable Org.
+g refreshes the displayed page, e drafts a public context edit, and o opens the
+authoritative editable Org.
 Disable the option to restore legacy Transcript navigation. Approval/review
 commands deliberately keep using raw Org regardless of the option.
+
+* Explicit public context drafts
+Press e on a reader message to draft its public text. The initial scope is exact
+User/Summary bodies and Assistant ** Reply blocks; identity headers, reasoning,
+tool inputs/results, approval states and tool IDs are not editable through this
+workflow. This restriction preserves call/result pairing by construction rather
+than attempting to repair arbitrary broken transcripts. Use raw Org for advanced
+edits with the preexisting semantics.
+
+A draft contains only selected public text, not a private/full-transcript copy.
+C-c C-d shows removed/added public text; C-c C-c applies, C-c C-k discards,
+C-c C-r rolls back an applied draft if the source is still unchanged. Source
+identity, version/hash and original selection live outside editable text.
+Busy agents are rejected: drafts do not alter an already captured request, and
+apply/rollback requires idle state. Applied edits affect subsequent requests via
+the authoritative Org buffer exactly as before; they do not rerun historical
+commands or create a second request overlay. Ordinary source save semantics apply.
+
+Version-1 audit intents store selected before/after public text and source identity
+in a sibling SESSION.org.context-audit directory (memory for non-file sources).
+An intent is persisted before mutation and is not evidence that a mutation or
+historical tool actually executed. A conflicting source edit invalidates the draft
+rather than rebasing it silently. Draft-based rollback currently requires the draft
+buffer to remain live; audit files retain originals for recovery after restart.
 
 * Existing data path audit
 - lispm-session-buffer (lispm-session.el) owns the persisted Org source and
@@ -54,10 +81,14 @@ block titles. The reader shows tool status and source-location buttons for resul
 [preview] reads a canonical example-wrapped result in bounded plain-text chunks;
 [next chunk] replaces the existing detail area, and [first chunk] restarts it.
 Each chunk copies at most the preview budget and performs at most 32 additional
-characters of structural-boundary lookahead. No Org activation, link rendering,
+characters of structural-boundary lookahead. Any unescaped star at line start
+stops preview, including deeper/malformed headings. Opaque result cursors are
+bound to the original result metadata and reject reuse for a different result. No Org activation, link rendering,
 image loading or request parsing occurs. Source edits reject old chunk cursors.
 Explicit refresh returns a result preview to tool metadata rather than reusing
-old chunk offsets. Tool-metadata subrecord paging is not implemented yet.
+old chunk offsets. Tool-metadata pages have [next tools page]/[first tools page]
+buttons using opaque source-versioned cursors. Empty pages still advance through
+long records; current-call metadata carries result ownership across page edges.
 Truncated metadata scans are explicitly labeled. Tool lists survive safe explicit
 refresh just like message previews.
 Sources, source narrowing and source point are unchanged.
@@ -77,9 +108,9 @@ intentionally discard expansion/anchor state rather than guessing identity. g on
 the latest page remains on latest (and therefore includes new appended text).
 This is bounded page rebuilding, not stable per-entry incremental reconciliation.
 
-This slice does NOT yet implement tool-metadata subrecord paging, stable entry
-IDs across arbitrary rewrites, or a versioned edit/apply/rollback UI. They remain
-explicit follow-up milestones of #57.
+Stable entry IDs across arbitrary rewrites are intentionally not inferred: changed
+history invalidates positions. Draft editing is a constrained public-text operation;
+it does not provide arbitrary tool-history rewriting or automatic pair repair.
 
 No HTML export, Org major mode, whole-document fontification or automatic preview
 is used by the reader. The Desktop conversation marker prevents document-preview
@@ -87,18 +118,32 @@ routing. Tests enforce work bounds instead of claiming a latency based on synthe
 wall-clock times. Interactive Genera/TTY performance and mouse smoke checks are
 still required before default enablement.
 
+* Interactive smoke
+The repeatable non-batch keyboard fixture is test/lispm-transcript-smoke.el.
+Load the normal dependency paths in an independent Emacs, then invoke
+lispm-transcript-smoke-run with a startup timer. It exits that Emacs, so never
+invoke it inside a working user session. It exercises RET on Reply/tools/result
+buttons, next-result chunk, g/l/o, e with explicit apply/rollback, and single-window
+source navigation.
+
+A real pseudo-terminal run (Emacs -nw under script, TERM=xterm-256color) passed
+on 2026-12-31, reporting TRANSCRIPT-SMOKE PASS display=TTY. Independent macOS GUI
+launch attempts (normal and --fg) timed out, so GUI/mouse/Genera performance is
+NOT claimed verified. The installed running user session was not hot-loaded.
+
 * Validation
 ERT covers bounded scans on 1,000 records and a 2 MiB output, malformed headings,
 source tick invalidation, narrowing/point preservation, session/dedicated-window
 round trips, warm reuse without scans, and structured-block exclusion. Existing
 Office and Transcript regression tests are run alongside the new tests.
 
-* Next slices
-1. Extend bounded tool metadata with subrecord paging; public result payload
-   previews already support bounded forward chunks and source navigation.
-2. Extend the bounded append/tail notification path with stable entry identity
-   across arbitrary edits and actual new-message counts. Append-only explicit
-   refresh already preserves the visible preview and entry-relative point.
-3. Design a separate versioned context-change model: draft/diff/apply/discard,
-   captured-request semantics, tool-pair validation and recoverable original facts.
-   Do not silently redirect raw edits into a new overlay model.
+* Remaining acceptance and optional extensions
+- Actual GUI/Genera mouse smoke and measured local warm-switch performance are
+  still required for default enablement. TTY keyboard smoke is separately passed.
+- Arbitrary-edit stable IDs and exact new-message counts are not claimed; pending
+  counts refer to source changes. Safe append-only refresh preserves expansion.
+- Context editing deliberately excludes tools and identity; pair integrity is
+  preserved by construction. Full arbitrary context reordering/tool editing would
+  require a separately designed pair validator and cannot silently replace this.
+- Audit files are durable public-span recovery records; automated recovery after
+  restarting Emacs is not yet a command. Live-draft rollback is conflict checked.
