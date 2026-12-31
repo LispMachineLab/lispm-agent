@@ -53,6 +53,8 @@
 (require 'lispm-office-inspect)
 (require 'lispm-office-selection)
 
+(declare-function lispm-transcript-reader-buffer "lispm-transcript-reader" (agent))
+
 ;;;; Forward declarations resolved in this file
 
 (defvar lispm-office--buffers nil
@@ -231,11 +233,17 @@
   (let ((agent (lispm-office--transcript-agent)))
     (if (not agent)
         (message "%s" (lispm-tr "No Org transcript for this session"))
-      (let ((buf (lispm-session-buffer agent)))
+      (let ((buf (if (bound-and-true-p lispm-transcript-reader-enabled)
+                     (progn (require 'lispm-transcript-reader)
+                            (lispm-transcript-reader-buffer agent))
+                   (lispm-session-buffer agent))))
         (with-current-buffer buf
+          (when (derived-mode-p 'lispm-transcript-reader-mode)
+            (setq-local header-line-format '(:eval (lispm-office--header-line))))
           (when buffer-file-name
             (rename-buffer (file-name-nondirectory buffer-file-name) t))
-          (when (fboundp 'lispm-session-refresh-display)
+          (when (and (not (derived-mode-p 'lispm-transcript-reader-mode))
+                     (fboundp 'lispm-session-refresh-display))
             (lispm-session-refresh-display)))
         (lispm-switch-to-buffer-in-place buf)
         buf))))
@@ -243,7 +251,8 @@
 (defun lispm-office--switch-to-conversation ()
   "Switch from the current Transcript or Office buffer back to a live conversation."
   (interactive)
-  (if (and (bound-and-true-p lispm-session-mode)
+  (if (and (or (bound-and-true-p lispm-session-mode)
+               (derived-mode-p 'lispm-transcript-reader-mode))
            (bound-and-true-p lispm-session-agent))
       (lispm-switch-to-buffer-in-place (lispm-chat lispm-session-agent))
     (let* ((records (lispm-office-scope-records lispm-office-scope))
@@ -291,7 +300,9 @@
   (let* ((tty (lispm-ui-tty-p))
          (width (max 16 (window-body-width nil (not tty))))
          (in-office (derived-mode-p 'lispm-office-mode))
-         (in-transcript (and (not in-office) (bound-and-true-p lispm-session-mode)))
+         (in-transcript (and (not in-office)
+                             (or (bound-and-true-p lispm-session-mode)
+                                 (derived-mode-p 'lispm-transcript-reader-mode))))
          (has-transcript (and (or in-transcript (lispm-office--transcript-agent)) t)))
     (lispm-ui-tabs
      `(,(list (lispm-tr "Conversation") (and (not in-office) (not in-transcript))
