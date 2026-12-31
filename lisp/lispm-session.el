@@ -238,10 +238,30 @@ does not call this.  No desktop or background reader is needed."
               lispm-agents-buffer-launched time))
       (lispm-agents-session-opened 'lispm (lispm-agent-id agent) time))))
 
+(defun lispm--find-session-file (file)
+  "Return a buffer visiting session transcript FILE, decoded as UTF-8.
+Session files are UTF-8, but a NUL byte in old tool output can make
+Emacs's automatic coding detection choose `no-conversion' for the whole
+file.  Read it as UTF-8 instead, and re-read an already-open buffer that
+was decoded as something else."
+  (let ((buffer (find-buffer-visiting file)))
+    (if buffer
+        (progn
+          (when (and (not (buffer-modified-p buffer))
+                     (with-current-buffer buffer
+                       (not (eq (coding-system-base buffer-file-coding-system) 'utf-8))))
+            (with-current-buffer buffer
+              (let ((revert-without-query (list (regexp-quote (buffer-file-name buffer)))))
+                (revert-buffer-with-coding-system 'utf-8-unix))))
+          buffer)
+      (let ((coding-system-for-read 'utf-8-unix))
+        (find-file-noselect file)))))
+
 (defun lispm--file-keywords (file)
   "The #+lispm_ keywords of session FILE, read without visiting it."
   (with-temp-buffer
-    (insert-file-contents file nil 0 8192)
+    (let ((coding-system-for-read 'utf-8-unix))
+      (insert-file-contents file nil 0 8192))
     (lispm-transcript-keywords)))
 
 (defun lispm--restore-session-workspace (agent keywords)
@@ -604,7 +624,7 @@ the continuation keeps the title the conversation is listed under."
 (defun lispm-session-visit (agent file)
   "Make FILE AGENT's session buffer; return the buffer."
   (let* ((lispm--visiting agent)
-         (buffer (find-file-noselect file)))
+         (buffer (lispm--find-session-file file)))
     (with-current-buffer buffer
       (setq lispm-session-agent agent)
       (unless lispm-session-mode
@@ -697,7 +717,7 @@ ROLE defaults to `lispm-default-role', ROOT to the current project."
 
 (defun lispm-resume-file (file)
   "Resume the session recorded in FILE; return its agent."
-  (let ((buffer (find-file-noselect file)))
+  (let ((buffer (lispm--find-session-file file)))
     (or (buffer-local-value 'lispm-session-agent buffer)
         (user-error "%s" (lispm-tr "%s is not a session LispM can resume" file)))))
 
@@ -839,7 +859,8 @@ Descriptions are remembered until FILE changes."
         (cdr cached)
       (let ((description
              (with-temp-buffer
-               (insert-file-contents file nil 0 65536)
+               (let ((coding-system-for-read 'utf-8-unix))
+                 (insert-file-contents file nil 0 65536))
                (let* ((keywords (lispm-transcript-keywords))
                       (title (or (cdr (assoc "title" keywords)) (lispm--first-prompt))))
                  (when (and title (assoc "id" keywords))
@@ -891,7 +912,7 @@ newest file."
   "Give the session recorded in FILE the TITLE shown in session lists."
   (let* ((lispm--inhibit-session-opening t)
          (visiting (find-buffer-visiting file))
-         (buffer (or visiting (find-file-noselect file))))
+         (buffer (lispm--find-session-file file)))
     (with-current-buffer buffer
       (lispm-session-set-keyword "title" title)
       (let ((inhibit-message t)

@@ -170,7 +170,10 @@ Keys are strings without the prefix, such as \"id\" or \"root\"."
 
 (defun lispm-transcript-body (text)
   "TEXT as a section body that `lispm-transcript--text' reads back exactly."
-  (concat (org-escape-code-in-string text) "\n"))
+  ;; A NUL byte makes Emacs classify the whole session file as binary when
+  ;; it is visited, so all its text would be displayed as raw bytes.  Tool
+  ;; output (an Emacs backtrace, say) can carry one; record it visibly.
+  (concat (org-escape-code-in-string (string-replace "\0" "\\0" text)) "\n"))
 
 (defun lispm-transcript-section (title text)
   "A top-level section with heading TITLE and body TEXT."
