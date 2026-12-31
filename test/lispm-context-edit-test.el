@@ -36,6 +36,8 @@
   (lispm-context-edit-test--with-source
     (setq-local lispm-session-agent 'first)
     (cl-letf (((symbol-function 'lispm-agent-busy-p) (lambda (_) nil)))
+      (should-error (lispm-context-edit-test--start source "hello user" 'other)
+                    :type 'user-error)
       (let ((draft (lispm-context-edit-test--start source "hello user")))
         (push draft drafts)
         (setq-local lispm-session-agent 'second)

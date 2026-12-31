@@ -79,6 +79,9 @@ Identity metadata is kept outside the editable draft text."
     (with-current-buffer source
       (save-restriction
         (widen)
+        (when (and agent (local-variable-p 'lispm-session-agent)
+                   (not (eq agent lispm-session-agent)))
+          (user-error "Explicit agent does not match source session"))
         (setq agent (or agent (and (boundp 'lispm-session-agent)
                                   lispm-session-agent)))
         (lispm-context-edit--idle agent)
