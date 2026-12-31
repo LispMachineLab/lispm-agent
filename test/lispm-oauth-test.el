@@ -191,7 +191,10 @@
       (cl-letf (((symbol-function 'lispm-oauth-flows--schedule-poll)
                  (lambda (st) (setq scheduled st)))
                 ((symbol-function 'customize-save-variable)
-                 (lambda (var val) (set var val))))
+                 (lambda (var val) (set var val)))
+                ((symbol-function 'lispm-api-fetch-models)
+                 (lambda (_spec cb)
+                   (funcall cb '("grok-live-1" "grok-live-2") nil))))
         ;; Verify stale in-flight callback is ignored after `lispm-oauth-cancel-login'.
         (let ((lispm-oauth-http-async-function
                (lambda (_m _u _h _b _t cb) (setq deferred-cb cb))))
@@ -243,7 +246,10 @@
       (cl-letf (((symbol-function 'lispm-oauth-flows--schedule-poll)
                  (lambda (st) (setq scheduled st)))
                 ((symbol-function 'customize-save-variable)
-                 (lambda (var val) (set var val))))
+                 (lambda (var val) (set var val)))
+                ((symbol-function 'lispm-api-fetch-models)
+                 (lambda (_spec cb)
+                   (funcall cb '("grok-live-1" "grok-live-2") nil))))
         ;; 1. Qwen PKCE device-code
         (let ((lispm-oauth-http-async-function
                (lambda (_m url _h body _t cb)
@@ -675,6 +681,68 @@
                             (cl-some (lambda (p) (equal (alist-get 'type p) "input_image"))
                                      (append (alist-get 'content it) nil))))
                      input))))
+
+(ert-deftest lispm-oauth-dynamic-models-discovery ()
+  "OAuth providers omit stale hardcoded models and discover live models."
+  ;; 1. No OAuth provider hardcodes static `:model' or `:models'.
+  (dolist (id '(grok-subscription qwen-subscription codex-subscription
+                copilot-subscription claude-subscription antigravity-subscription))
+    (let ((p (lispm-oauth-get-provider id))
+          (preset (cdr (assq id lispm-backend-presets))))
+      (should-not (lispm-oauth-provider-model p))
+      (should-not (lispm-oauth-provider-models p))
+      (should-not (plist-get preset :model))
+      (should-not (plist-get preset :models))))
+  ;; 2. Codex `:models-path' resolves client_version dynamically (not stuck at 0.104.0).
+  (let* ((lispm-codex-client-version "0.180.0")
+         (preset (cdr (assq 'codex-subscription lispm-backend-presets)))
+         (url (lispm-api-models-url preset)))
+    (should (equal url "https://chatgpt.com/backend-api/codex/models?client_version=0.180.0")))
+  ;; 3. Parser skips hidden or unsupported_in_api entries while keeping visible slugs.
+  (should (equal (lispm-api--parse-models-response
+                  (lispm-json-decode
+                   "{\"models\":[{\"slug\":\"gpt-6.3\",\"visibility\":\"list\",\"supported_in_api\":true},{\"slug\":\"internal-hidden\",\"visibility\":\"hide\"},{\"slug\":\"no-api\",\"supported_in_api\":false}]}"))
+                 '("gpt-6.3")))
+  ;; 4. Standalone OAuth login with :register t fetches live /models to seed backend.
+  (lispm-oauth-test--with-temp-store
+    (let ((lispm-backends nil)
+          (lispm-backend nil)
+          (lispm-model nil)
+          (done nil)
+          (lispm-oauth-flows--generation 7))
+      (cl-letf (((symbol-function 'customize-save-variable)
+                 (lambda (var val) (set var val)))
+                ((symbol-function 'lispm-api-fetch-models)
+                 (lambda (_spec cb)
+                   (funcall cb '("gpt-6.3" "gpt-6.3-mini") nil))))
+        (lispm-oauth-flows--complete
+         (list :generation 7
+               :provider (lispm-oauth-get-provider 'codex-subscription)
+               :register t :activate t
+               :on-complete (lambda (tok err) (setq done (list tok err))))
+         (lispm-oauth-tokens-create :access-token "tok-live" :refresh-token "rt"))
+        (let ((saved (lispm-backend-get 'codex-subscription)))
+          (should saved)
+          (should (equal (plist-get saved :model) "gpt-6.3"))
+          (should (equal (plist-get saved :models) '("gpt-6.3-mini")))
+          (should (eq lispm-backend 'codex-subscription))
+          (should (car done))
+          (should-not (cadr done))))))
+  ;; 5. Backend form auto-fetches live models when selecting a signed-in OAuth preset.
+  (lispm-oauth-test--with-temp-store
+    (lispm-oauth-save-tokens
+     'codex-subscription
+     (lispm-oauth-tokens-create :access-token "tok-live" :refresh-token "rt"))
+    (let ((buf (lispm-backend-form)))
+      (unwind-protect
+          (with-current-buffer buf
+            (cl-letf (((symbol-function 'lispm-api-fetch-models)
+                       (lambda (_spec cb)
+                         (funcall cb '("gpt-6.3" "gpt-6.3-mini") nil))))
+              (lispm-backend-form--apply-preset 'codex-subscription)
+              (should (equal (lispm-ui-form-value 'model) "gpt-6.3"))
+              (should (equal (lispm-ui-form-value 'models) '("gpt-6.3-mini")))))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
 
 (provide 'lispm-oauth-test)
 ;;; lispm-oauth-test.el ends here

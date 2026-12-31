@@ -412,7 +412,8 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
   "Return the `/models' discovery URL for BACKEND."
   (let* ((api (or (plist-get backend :api) 'openai))
          (base (lispm-backend-normalize-url api (plist-get backend :url)))
-         (custom-path (plist-get backend :models-path)))
+         (mp (plist-get backend :models-path))
+         (custom-path (if (functionp mp) (funcall mp) mp)))
     (cond
      ((and (stringp custom-path) (not (string-empty-p custom-path)))
       (concat base (if (string-prefix-p "/" custom-path) custom-path (concat "/" custom-path))))
@@ -434,14 +435,17 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
     (delete-dups
      (delq nil
            (mapcar (lambda (item)
-                     (let ((id (cond ((stringp item) item)
-                                     ((consp item)
-                                      (or (alist-get 'id item)
-                                          (alist-get 'slug item)
-                                          (alist-get 'name item))))))
-                       (and (stringp id)
-                            (not (string-empty-p id))
-                            (string-remove-prefix "models/" id))))
+                     (unless (and (consp item)
+                                  (or (equal (alist-get 'visibility item) "hide")
+                                      (eq (alist-get 'supported_in_api item) :false)))
+                       (let ((id (cond ((stringp item) item)
+                                       ((consp item)
+                                        (or (alist-get 'id item)
+                                            (alist-get 'slug item)
+                                            (alist-get 'name item))))))
+                         (and (stringp id)
+                              (not (string-empty-p id))
+                              (string-remove-prefix "models/" id)))))
                    items)))))
 
 (defun lispm-api-fetch-models (backend callback)

@@ -75,7 +75,7 @@
   flow                    ; `device-code', `pkce-loopback', or `pkce-code-paste'
   api                     ; `openai' or `anthropic'
   base-url                ; default inference base URL
-  models-path             ; optional custom `/models' discovery path
+  models-path             ; optional custom `/models' path string or 0-arg fn
   model                   ; default model name
   models                  ; list of additional curated model names
   features                ; backend `:features' list
@@ -824,44 +824,80 @@ an asynchronous background refresh runs."
 
 ;;;; Backend Registration & Settings Integration
 
-(defun lispm-oauth-backend-spec (provider-id)
-  "Return the default `lispm-backends' plist for registered PROVIDER-ID."
-  (let ((p (or (lispm-oauth-get-provider provider-id)
-               (error "Unknown OAuth provider %s" provider-id))))
+(defun lispm-oauth-backend-spec (provider-id &optional model models)
+  "Return the default `lispm-backends' plist for registered PROVIDER-ID.
+Optional MODEL and MODELS override the provider's static defaults."
+  (let* ((p (or (lispm-oauth-get-provider provider-id)
+                (error "Unknown OAuth provider %s" provider-id)))
+         (primary (or model (lispm-oauth-provider-model p)))
+         (extra (or models (copy-sequence (lispm-oauth-provider-models p)))))
     (append (list :api (or (lispm-oauth-provider-api p) 'openai)
                   :url (lispm-oauth-provider-base-url p)
-                  :model (lispm-oauth-provider-model p)
-                  :models (copy-sequence (lispm-oauth-provider-models p))
                   :key (lispm-oauth-provider-key-fn p)
                   :oauth-provider provider-id
                   :max-tokens nil
                   :features (copy-sequence (or (lispm-oauth-provider-features p)
                                                '(streaming stream-usage))))
+            (when (and (stringp primary) (not (string-empty-p primary)))
+              (list :model primary))
+            (when extra
+              (list :models extra))
             (when-let* ((mp (lispm-oauth-provider-models-path p)))
               (list :models-path mp))
             (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
               (list :headers hdrs)))))
 
-(defun lispm-oauth-ensure-backend (provider-id &optional activate save)
+(defun lispm-oauth-ensure-backend (provider-id &optional activate save model models)
   "Ensure PROVIDER-ID exists in `lispm-backends' and uses OAuth auth.
 When ACTIVATE is non-nil, select it as the active model backend.
-When SAVE is non-nil, persist settings."
+When SAVE is non-nil, persist settings.  Optional MODEL and MODELS seed
+a newly registered backend when the provider discovers models live."
   (let ((existing (lispm-backend-get provider-id)))
     (cond
      ((null existing)
-      (lispm-backend-add provider-id (lispm-oauth-backend-spec provider-id) save))
+      (lispm-backend-add provider-id
+                         (lispm-oauth-backend-spec provider-id model models)
+                         save))
      ((not (lispm-oauth-backend-p provider-id existing))
       (let* ((p (or (lispm-oauth-get-provider provider-id)
                     (error "Unknown OAuth provider %s" provider-id)))
              (updated (copy-tree existing)))
         (cl-remf updated :key-env)
         (setq updated (plist-put updated :key (lispm-oauth-provider-key-fn p)))
+        (when-let* ((mp (lispm-oauth-provider-models-path p)))
+          (setq updated (plist-put updated :models-path mp)))
         (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
           (setq updated (plist-put updated :headers hdrs)))
         (lispm-backend-change provider-id updated save)))))
   (when activate
     (lispm-set-model provider-id nil save)))
 
+
+(defun lispm-oauth-preset-entries ()
+  "Return `lispm-backend-presets' alist entries for all OAuth providers."
+  (mapcar (lambda (p)
+            (cons (lispm-oauth-provider-id p)
+                  (append (list :label (lispm-oauth-provider-label p)
+                                :api (or (lispm-oauth-provider-api p) 'openai)
+                                :url (lispm-oauth-provider-base-url p)
+                                :model (lispm-oauth-provider-model p)
+                                :models (copy-sequence (lispm-oauth-provider-models p))
+                                :features (copy-sequence (lispm-oauth-provider-features p))
+                                :max-tokens nil
+                                :key (lispm-oauth-provider-key-fn p)
+                                :oauth-provider (lispm-oauth-provider-id p)
+                                :key-source 'oauth)
+                          (when-let* ((mp (lispm-oauth-provider-models-path p)))
+                            (list :models-path mp))
+                          (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
+                            (list :headers hdrs)))))
+          (lispm-oauth-list-providers)))
+
+(defun lispm-oauth-ready-p (provider-id)
+  "Return non-nil when PROVIDER-ID is registered, signed in, and has no error."
+  (and (lispm-oauth-get-provider provider-id)
+       (lispm-oauth-authenticated-p provider-id)
+       (not (lispm-oauth-auth-error provider-id))))
 
 (provide 'lispm-oauth)
 ;;; lispm-oauth.el ends here

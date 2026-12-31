@@ -34,6 +34,7 @@
 (require 'url-util)
 (require 'lispm-i18n)
 (require 'lispm-core)
+(require 'lispm-api)
 (require 'lispm-settings)
 (require 'lispm-oauth)
 
@@ -119,20 +120,37 @@
 
 (defun lispm-oauth-flows--complete (state final)
   "Persist FINAL tokens for login STATE and notify callbacks."
-  (let* ((provider (plist-get state :provider))
+  (let* ((gen (plist-get state :generation))
+         (provider (plist-get state :provider))
          (id (lispm-oauth-provider-id provider))
          (short (lispm-oauth-provider-short-name provider))
+         (register (plist-get state :register))
+         (activate (plist-get state :activate))
          (on-status (plist-get state :on-status))
-         (on-complete (plist-get state :on-complete)))
+         (on-complete (plist-get state :on-complete))
+         (finish (lambda ()
+                   (run-hooks 'lispm-settings-change-hook)
+                   (lispm-oauth-flows--notify
+                    on-status (lispm-tr "Signed in to %s subscription." short))
+                   (when (functionp on-complete) (funcall on-complete final nil)))))
     (condition-case err
         (progn
           (lispm-oauth-save-tokens id final)
-          (when (plist-get state :register)
-            (lispm-oauth-ensure-backend id (plist-get state :activate) t))
-          (run-hooks 'lispm-settings-change-hook)
-          (let ((msg (lispm-tr "Signed in to %s subscription." short)))
-            (lispm-oauth-flows--notify on-status msg)
-            (when (functionp on-complete) (funcall on-complete final nil))))
+          (cond
+           ((not register)
+            (funcall finish))
+           ((or (lispm-backend-get id) (lispm-oauth-provider-model provider))
+            (lispm-oauth-ensure-backend id activate t)
+            (funcall finish))
+           (t
+            (lispm-api-fetch-models
+             (lispm-oauth-backend-spec id)
+             (lambda (models _fetch-err)
+               (unless (lispm-oauth-flows--stale-p gen)
+                 (when models
+                   (ignore-errors
+                     (lispm-oauth-ensure-backend id activate t (car models) (cdr models))))
+                 (funcall finish)))))))
       (error
        (let ((msg (error-message-string err)))
          (lispm-oauth-flows--notify on-status msg)
