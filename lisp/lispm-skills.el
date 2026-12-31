@@ -70,6 +70,7 @@
 (require 'lispm-tools)
 (require 'lispm-tool-buffers)
 (require 'lispm-transcript)
+(require 'lispm-transcript-resume)
 (require 'lispm-runtime)
 (require 'lispm-skills-core)
 
@@ -422,7 +423,8 @@ exits.  Interactively, you are asked first."
     (save-restriction
       (widen)
       (let (names)
-        (dolist (section (lispm-transcript-sections))
+        (dolist (section (and (lispm-transcript-resume-skills-p)
+                              (lispm-transcript-sections)))
           (when (and (eq (plist-get section :kind) 'assistant)
                      (not (plist-get section :ignore)))
             (dolist (part (lispm-transcript-parts section))
