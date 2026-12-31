@@ -69,6 +69,7 @@
   ("Wrote %d line to %s" "已将 %d 行写入 %s")
   ("Read %d line" "已读取 %d 行")
   ("Listed %d path" "已列出 %d 个路径")
+  ("Listed %d task" "已列出 %d 个任务")
   ("Found %d matching line" "找到 %d 个匹配行")
   ("▶ %s" . "▶ %s")
   ("[video %s]" . "[视频 %s]")

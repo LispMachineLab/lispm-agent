@@ -1,7 +1,14 @@
 ;;; lispm-agents-session-order-test.el --- Session tree and opening order -*- lexical-binding: t; -*-
 
+;;; Commentary:
+
+;; Verify session ordering and the notifications used to keep session lists current.
+
+;;; Code:
+
 (require 'ert)
 (require 'lispm-agents)
+(require 'lispm-test-helpers)
 
 (ert-deftest lispm-test-session-order-survives-activity-and-restart ()
   "Opening order persists independently of replies, renames and archives."
@@ -37,6 +44,8 @@
 (ert-deftest lispm-test-session-resume-bumps-only-on-launch ()
   "Resuming a stopped terminal bumps it; selecting a live one does not."
   (let* ((now 100.0) (live nil)
+         ;; Count the invalidations that would force session readers to run.
+         (refreshes 0)
          (clock (symbol-function 'float-time))
          (buffer (generate-new-buffer "*test-agent:tmp:s*"))
          (session '(:agent test-agent :id "s" :cwd "/tmp/" :title "Work" :started 10 :time 20))
@@ -44,7 +53,7 @@
          (lispm-agents-terminal-live-p-function (lambda (_buffer) live))
          (lispm-agents-terminal-make-function (lambda (&rest _) (setq live t) buffer))
          (lispm-agents-show-function #'ignore)
-         (lispm-agents-sessions-changed-hook nil))
+         (lispm-agents-sessions-changed-hook (list (lambda () (cl-incf refreshes)))))
     (unwind-protect
         (lispm-test--with-agents
             `((test-agent :name "Test" :program "emacs" :resume-arguments ,#'list))
@@ -52,13 +61,16 @@
                      (lambda (&optional time) (if time (funcall clock time) now))))
             (lispm-agents-resume-session session)
             (should (= (lispm-agents-session-opened-time session) 100))
+            (should (= refreshes 1))
             (setq now 200.0)
             (lispm-agents-resume-session session)
             (should (= (lispm-agents-session-opened-time session) 100))
+            (should (= refreshes 1))
             ;; A dead terminal's buffer can be reused with permanent locals.
             (setq live nil now 300.0)
             (lispm-agents-resume-session session)
             (should (= (lispm-agents-session-opened-time session) 300))
+            (should (= refreshes 2))
             (should (= (buffer-local-value 'lispm-agents-buffer-launched buffer) 300))
             (with-current-buffer buffer
               (setq lispm-agents-buffer-session '(:id "s" :parent "old-parent" :cwd "/old/")
@@ -69,6 +81,44 @@
             (should-not (buffer-local-value 'lispm-agents-buffer-session buffer))
             (should-not (buffer-local-value 'lispm-agents--claimed-at buffer))))
       (kill-buffer buffer))))
+
+(ert-deftest lispm-test-session-native-switch-keeps-readers-warm ()
+  "Switching live chats only displays them.  Opening and renaming still notify."
+  (with-temp-buffer
+    (setq lispm-agents-buffer-session-id "first")
+    (let* (;; The first chat survives while the second is closed and restored.
+           (first (current-buffer))
+           (one '(:agent native :id "first" :cwd "/tmp/"))
+           (two '(:agent native :id "second" :cwd "/tmp/"))
+           ;; Track live views, display callbacks and session list invalidations.
+           (chats (list first))
+           (shown nil)
+           (refreshes 0)
+           (lispm-agents-show-function (lambda (buffer) (push buffer shown) nil))
+           (lispm-agents-sessions-changed-hook (list (lambda () (cl-incf refreshes)))))
+      (lispm-test--with-agents
+          `((native :name "Native" :new ,(lambda (_) first)
+                    :buffer-p ,(lambda (buffer) (memq buffer chats))
+                    :resume ,(lambda (session)
+                               (setq lispm-agents-buffer-session-id (plist-get session :id))
+                               (push (current-buffer) chats)
+                               (current-buffer))
+                    :rename ignore))
+        (should (eq (lispm-agents-new 'native "/tmp/") first))
+        (should (= refreshes 1))
+        (with-temp-buffer
+          (should (eq (lispm-agents-resume-session two) (current-buffer)))
+          (should (= refreshes 2))
+          (should (eq (lispm-agents-resume-session one) first))
+          (should (eq (lispm-agents-resume-session two) (current-buffer)))
+          (should (equal shown (list (current-buffer) first (current-buffer) first)))
+          (should (= refreshes 2)))
+        (with-temp-buffer
+          (should (eq (lispm-agents-resume-session two) (current-buffer)))
+          (should (= refreshes 3)))
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Renamed")))
+          (lispm-agents-rename-session one))
+        (should (= refreshes 4))))))
 
 (ert-deftest lispm-test-session-list-labels-use-freshest-transcript ()
   "A stale duplicate cannot overwrite the current terminal's title."
@@ -141,6 +191,28 @@
              (trees (lispm-agents-session-tree (list c a b))))
         (cl-labels ((ids (tree) (cons (plist-get (car tree) :id) (mapcan #'ids (cdr tree)))))
           (should (equal (sort (mapcan #'ids trees) #'string<) '("a" "b" "c"))))))))
+
+(ert-deftest lispm-test-session-status-hint-only-for-state ()
+  "Status hints follow the visible view and never leak into title changes."
+  (with-temp-buffer
+    (let* ((session (current-buffer))
+           (agent (lispm-agent--create :id "status-test" :buffer session :state 'idle))
+           (events nil)
+           (lispm-agents-changed-hook
+            (list (lambda () (push lispm-agents-status-buffer events))))
+           (lispm-state-change-functions '(lispm--agent-state-changed))
+           (lispm-title-change-functions '(lispm--agent-changed)))
+      (lispm-set-state agent 'idle)
+      (should (eq (pop events) session))
+      (with-temp-buffer
+        (setf (lispm-agent-view agent) (current-buffer))
+        (lispm-set-state agent 'acting)
+        (should (eq (pop events) (current-buffer)))
+        (run-hook-with-args 'lispm-title-change-functions agent)
+        (should (equal events '(nil))))
+      (lispm-set-state agent 'idle)
+      (should (eq (pop events) session))
+      (should-not lispm-agents-status-buffer))))
 
 (provide 'lispm-agents-session-order-test)
 ;;; lispm-agents-session-order-test.el ends here

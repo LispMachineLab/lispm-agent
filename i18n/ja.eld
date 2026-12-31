@@ -69,6 +69,7 @@
   ("Wrote %d line to %s" "%2$sに%1$d行を書き込みました")
   ("Read %d line" "%d行を読み取りました")
   ("Listed %d path" "%d個のパスを一覧表示しました")
+  ("Listed %d task" "%d件のタスクを一覧表示しました")
   ("Found %d matching line" "一致する行が%d行見つかりました")
   ("▶ %s" . "▶ %s")
   ("[video %s]" . "[動画 %s]")

@@ -69,6 +69,7 @@
   ("Wrote %d line to %s" "%d Zeile in %s geschrieben" "%d Zeilen in %s geschrieben")
   ("Read %d line" "%d Zeile gelesen" "%d Zeilen gelesen")
   ("Listed %d path" "%d Pfad aufgelistet" "%d Pfade aufgelistet")
+  ("Listed %d task" "%d Aufgabe aufgelistet" "%d Aufgaben aufgelistet")
   ("Found %d matching line" "%d passende Zeile gefunden" "%d passende Zeilen gefunden")
   ("▶ %s" . "▶ %s")
   ("[video %s]" . "[Video %s]")
