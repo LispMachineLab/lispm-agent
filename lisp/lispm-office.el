@@ -53,6 +53,8 @@
 (require 'lispm-office-inspect)
 (require 'lispm-office-selection)
 
+(declare-function lispm-transcript-reader-buffer "lispm-transcript-reader" (agent))
+
 ;;;; Forward declarations resolved in this file
 
 (defvar lispm-office--buffers nil

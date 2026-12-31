@@ -29,6 +29,8 @@
 
 (defvar lispm-chat-open-function nil
   "Function `(AGENT)' returning or opening AGENT's chat buffer.")
+(defvar lispm-transcript-reader-enabled)
+(declare-function lispm-transcript-reader-buffer "lispm-transcript-reader" (agent))
 
 (defun lispm-chat-in-input-p ()
   "Non-nil if point is in the text being written."
