@@ -267,11 +267,17 @@ once its first prompt is recorded, and a renamed session follows its new name."
           (when-let* ((title (plist-get session :title)))
             (setq lispm-agents-buffer-title title)))))))
 
-(defun lispm-agents-show (buffer)
-  "Show the agent's BUFFER and select it, as `lispm-agents-show-function'
-does; who lists the sessions shows them anew, so the agent appears among
-those running."
+(defun lispm-agents-show-live (buffer)
+  "Select an already open agent BUFFER and return it.
+Use `lispm-agents-show-function' without asking session lists to reread
+their sources.  A newly opened session needs `lispm-agents-show' instead."
   (funcall lispm-agents-show-function buffer)
+  buffer)
+
+(defun lispm-agents-show (buffer)
+  "Select agent BUFFER, notify session lists of the opening and return BUFFER.
+Use `lispm-agents-show-live' to switch to an already open session."
+  (lispm-agents-show-live buffer)
   (run-hooks 'lispm-agents-sessions-changed-hook)
   buffer)
 

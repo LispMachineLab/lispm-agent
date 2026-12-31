@@ -346,13 +346,19 @@ nor lists its sessions."
     (lispm-agents--unbind-key agent (cdr entry))
     (lispm-agents--changed)))
 
+(defvar lispm-agents-status-buffer nil
+  "Buffer reporting a state transition during `lispm-agents-changed-hook'.
+Lists may update its status in place if it still identifies the same
+session.  A nil value means to reconsider the whole list.")
+
 (defvar lispm-agents-changed-hook nil
   "Hook run when what the agents list shows may have changed by itself: an
 agent was defined or removed, or an agent changed its sessions, as a LispM
 agent does.  A list of the agents shows them anew once Emacs is idle.")
 
 (defvar lispm-agents-sessions-changed-hook nil
-  "Hook run once a session was shown, renamed, archived or deleted.
+  "Hook run once a session was opened, renamed, archived or deleted.
+Selecting an open session with `lispm-agents-show-live' skips this hook.
 A list of the sessions reads them anew and shows them at once, see
 `lispm-agents-reread-sessions-hook'.")
 

@@ -424,29 +424,84 @@ Return claimed task plist, or nil when ID is nil and no task is ready."
 
 (add-hook 'lispm-session-end-functions #'lispm-tasks-release-owned)
 
-(defun lispm-tasks-list (agent &optional include-done)
-  "Return AGENT's tasks formatted as text; include closed if INCLUDE-DONE."
+(defun lispm-tasks--closed-p (entry)
+  "Return non-nil when task ENTRY is DONE or CANCELLED."
+  (member (plist-get entry :todo) '("DONE" "CANCELLED")))
+
+(defun lispm-tasks--matches-query-p (entry query)
+  "Return non-nil when task ENTRY matches substring QUERY case-insensitively."
+  (let ((needle (downcase (string-trim query))))
+    (or (string-empty-p needle)
+        (cl-some (lambda (field)
+                   (let ((value (plist-get entry field)))
+                     (and (stringp value)
+                          (string-search needle (downcase value)))))
+                 '(:id :title :body)))))
+
+(defun lispm-tasks--format-entry (entry now &optional include-body)
+  "Format task ENTRY at epoch NOW; include details when INCLUDE-BODY is non-nil."
+  (let ((deps (plist-get entry :depends-on))
+        (leased (and (lispm-task-lease-active-p entry now)
+                     (plist-get entry :owner)))
+        (body (plist-get entry :body)))
+    (format "%s %s %s%s%s%s"
+            (plist-get entry :id)
+            (plist-get entry :todo)
+            (plist-get entry :title)
+            (if deps (format " [deps: %s]" (string-join deps ",")) "")
+            (if leased (format " [owner: %s]" leased) "")
+            (if (and include-body (not (string-empty-p body)))
+                (concat "\n  " (replace-regexp-in-string "\n" "\n  " body))
+              ""))))
+
+(defun lispm-tasks-get (agent id)
+  "Return AGENT's task ID formatted with full details, or signal an error."
+  (let* ((trimmed (and (stringp id) (string-trim id)))
+         (all (and (file-exists-p (lispm-tasks-file agent))
+                   (lispm-memory-entries (lispm-tasks-buffer agent))))
+         (entry (and trimmed (not (string-empty-p trimmed))
+                     (gethash trimmed (lispm-tasks--index all)))))
+    (unless entry
+      (signal 'lispm-task-error (list (format "No task with ID %s" id))))
+    (lispm-tasks--format-entry entry (float-time) t)))
+
+(cl-defun lispm-tasks-list (agent &optional include-done
+                                  &key id state query limit include-body)
+  "Return AGENT's tasks formatted as text.
+When ID is non-nil, return that single task with full details.
+Otherwise list tasks as one-line summaries unless INCLUDE-BODY is
+non-nil, optionally including closed tasks with INCLUDE-DONE and
+filtering by STATE, QUERY, and positive integer LIMIT."
+  (when id
+    (cl-return-from lispm-tasks-list (lispm-tasks-get agent id)))
+  (when (and state (not (member state lispm-tasks--states)))
+    (signal 'lispm-task-error
+            (list (format "State must be one of %s"
+                          (string-join lispm-tasks--states ", ")))))
+  (when (and limit (not (and (integerp limit) (> limit 0))))
+    (signal 'lispm-task-error (list "Limit must be a positive integer")))
   (let* ((all (and (file-exists-p (lispm-tasks-file agent))
                    (lispm-memory-entries (lispm-tasks-buffer agent))))
          (now (float-time))
-         (tasks (seq-filter (lambda (e)
-                              (or include-done
-                                  (not (member (plist-get e :todo) '("DONE" "CANCELLED")))))
-                            all)))
-    (if tasks
-        (mapconcat
-         (lambda (e)
-           (let ((deps (plist-get e :depends-on))
-                 (leased (and (lispm-task-lease-active-p e now) (plist-get e :owner))))
-             (format "%s %s %s%s%s%s"
-                     (plist-get e :id) (plist-get e :todo) (plist-get e :title)
-                     (if deps (format " [deps: %s]" (string-join deps ",")) "")
-                     (if leased (format " [owner: %s]" leased) "")
-                     (if (string-empty-p (plist-get e :body)) ""
-                       (concat "\n  " (replace-regexp-in-string
-                                       "\n" "\n  " (plist-get e :body)))))))
-         tasks "\n")
-      "No tasks.")))
+         (show-closed (or include-done (member state '("DONE" "CANCELLED"))))
+         (filtered-p (or state (and (stringp query) (not (string-blank-p query)))))
+         (matched (seq-filter
+                   (lambda (e)
+                     (and (or show-closed (not (lispm-tasks--closed-p e)))
+                          (or (null state) (equal (plist-get e :todo) state))
+                          (or (null query) (lispm-tasks--matches-query-p e query))))
+                   all))
+         (total (length matched))
+         (shown (if (and limit (> total limit)) (seq-take matched limit) matched)))
+    (cond
+     ((null shown) (if filtered-p "No matching tasks." "No tasks."))
+     (t
+      (concat
+       (mapconcat (lambda (e) (lispm-tasks--format-entry e now include-body))
+                  shown "\n")
+       (if (> total (length shown))
+           (format "\n[Showing %d of %d matching tasks.]" (length shown) total)
+         ""))))))
 
 (setq lispm-tasks-list-function #'lispm-tasks-list)
 

@@ -513,10 +513,20 @@ agents do not duplicate work."
     "No ready unclaimed tasks."))
 
 (lispm-deftool task_list
-    ((include-done boolean "Also list DONE and CANCELLED tasks." :optional t))
-  "List your tasks with their IDs and states."
+    ((id string "Read one task by exact ID (includes full details and notes)." :optional t)
+     (include-done boolean "Also list DONE and CANCELLED tasks." :optional t)
+     (state string "Filter to tasks in this state." :optional t
+            :enum ("TODO" "NEXT" "BLOCKED" "DONE" "CANCELLED"))
+     (query string "Case-insensitive substring filter over task ID, title, and notes." :optional t)
+     (limit integer "Maximum number of tasks to return." :optional t)
+     (include-body boolean "Include task details and progress notes in list results." :optional t))
+  "List tasks as compact one-line summaries, or read one task in full by ID.
+Prefer passing `id' when checking a known task instead of listing every task
+in the project."
   :permission memory
-  (lispm-tasks-list lispm-current-agent include-done))
+  (lispm-tasks-list lispm-current-agent include-done
+                    :id id :state state :query query
+                    :limit limit :include-body include-body))
 
 (provide 'lispm-memory)
 ;;; lispm-memory.el ends here
