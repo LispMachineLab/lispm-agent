@@ -20,41 +20,45 @@
 
 (defun lispm-collab-route--read ()
   "Read the current transcript's request-to-session object."
-  (let* ((case-fold-search t)
-         (text (cdr (assoc-string "collab_routes" (lispm-transcript-keywords) t)))
-         (routes (if text
-                     (json-parse-string text :object-type 'hash-table)
-                   (make-hash-table :test #'equal))))
-    (unless (hash-table-p routes)
-      (error "Invalid collaboration routes header"))
-    (maphash (lambda (request session)
-               (unless (and (stringp request) (stringp session))
-                 (error "Invalid collaboration route entry")))
-             routes)
-    routes))
+  (save-match-data
+    (let* ((case-fold-search t)
+           (text (cdr (assoc-string "collab_routes" (lispm-transcript-keywords) t)))
+           (routes (if text
+                       (json-parse-string text :object-type 'hash-table)
+                     (make-hash-table :test #'equal))))
+      (unless (hash-table-p routes)
+        (error "Invalid collaboration routes header"))
+      (maphash (lambda (request session)
+                 (unless (and (stringp request) (stringp session))
+                   (error "Invalid collaboration route entry")))
+               routes)
+      routes)))
 
 (defun lispm-collab-route--write (routes)
   "Write ROUTES to the current transcript's header, never its body."
-  (save-excursion
-    (save-restriction
-      (widen)
-      (goto-char (point-min))
-      (let ((case-fold-search t)
-            (limit (save-excursion
-                     (if (re-search-forward "^\\* " nil t)
-                         (match-beginning 0)
-                       (point-max))))
-            (line (concat "#+lispm_collab_routes: " (json-serialize routes))))
-        (if (re-search-forward "^#\\+lispm_collab_routes:.*$" limit t)
-            (replace-match line t t)
-          (goto-char (point-min))
-          (insert line "\n"))))))
+  (save-match-data
+    (save-excursion
+      (save-restriction
+        (widen)
+        (goto-char (point-min))
+        (let ((case-fold-search t)
+              (limit (save-excursion
+                       (if (re-search-forward "^\\* " nil t)
+                           (match-beginning 0)
+                         (point-max))))
+              (line (concat "#+lispm_collab_routes: " (json-serialize routes))))
+          (if (re-search-forward "^#\\+lispm_collab_routes:.*$" limit t)
+              (replace-match line t t)
+            (goto-char (point-min))
+            (insert line "\n")))))))
 
 (defun lispm-collab-route-record (caller request-id target)
   "Bind CALLER's REQUEST-ID to live native TARGET's exact session.
 Persist the binding in CALLER's transcript, respecting session saving
 settings.  A request already bound to another session is an error.
 Return TARGET.  CALLER and TARGET are native agent objects."
+  (unless (lispm-agent-p caller)
+    (error "Collaboration routes require a native agent caller"))
   (unless (and (stringp request-id) (> (length request-id) 0))
     (error "Invalid collaboration request id"))
   (unless (and (lispm-agent-p target) (memq target (lispm-agents)))
@@ -77,6 +81,8 @@ Return TARGET.  CALLER and TARGET are native agent objects."
 Read CALLER's transcript header, independent of the selected buffer.
 Signal an error for an unknown request or a retired recipient.  Never
 resume a session or fall back to an agent's role or display name."
+  (unless (lispm-agent-p caller)
+    (error "Collaboration request %s requires a native agent caller" request-id))
   (let ((session (with-current-buffer (lispm-session-buffer caller)
                    (gethash request-id (lispm-collab-route--read)))))
     (unless session

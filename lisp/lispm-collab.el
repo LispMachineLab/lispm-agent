@@ -239,12 +239,15 @@ An app's is its own, wherever SENDER works."
   "Send TEXT from FROM, an agent or a peer's name, to the agent or peer TO.
 TO may be a character, by its name: its conversation where FROM works
 gets TEXT.  Return what the sender is told."
-  (let* ((route-id (or request-id
+  (let* ((request-id (and (stringp request-id) (not (string-empty-p request-id)) request-id))
+         (route-id (or request-id
                        (and (stringp to)
                             (string-match-p "\\`q[[:xdigit:]]\\{8\\}-" to) to)))
          (bound (and route-id (lispm-collab-route-target from route-id)))
-         (agent (if (and bound (equal to route-id)) bound
-                  (or (lispm-collab--character-agent to from) (lispm-get-agent to t))))
+         (agent (cond
+                 ((and bound (equal to route-id)) bound)
+                 (bound (lispm-get-agent to t))
+                 (t (or (lispm-collab--character-agent to from) (lispm-get-agent to t)))))
          (name (lispm-collab--name from)))
     (when (and bound (not (eq bound agent)))
       (error "Recipient mismatch for request %s; use to=%s (session %s)"
@@ -544,7 +547,8 @@ native recipient on the originating tool call for inspection."
                                            :call call
                                            :request-id id
                                            :workspace workspace)))
-        (lispm-collab-route-record caller id target)
+        (when (lispm-agent-p caller)
+          (lispm-collab-route-record caller id target))
         (lispm-collab--accepted id (lispm-principal-name target)
                                 (lispm-principal-id target) helper-p)))))
 
