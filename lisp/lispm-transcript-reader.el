@@ -138,6 +138,11 @@ Counts describe change notifications, not messages or tokens."
     (insert (format "Session: %s\nSource: %s\n\n"
                     (if lispm-session-agent (lispm-agent-id lispm-session-agent) "unbound")
                     (buffer-name lispm-transcript-reader-source)))
+    (insert (if before "[History page — automatic tail-follow paused]\n"
+              "[Latest page — tail-follow only when idle at end]\n")
+            "RET preview | p older | l latest | g refresh | e public draft | o raw Org\n\n")
+    (lispm-transcript-reader--button "Refresh" (lambda (_) (lispm-transcript-reader-refresh)))
+    (insert "   ")
     (lispm-transcript-reader--button "Latest" (lambda (_) (lispm-transcript-reader-latest)))
     (insert "   ")
     (when (plist-get page :older-before)
@@ -214,8 +219,10 @@ Only exact Reply headings are recognized; other structured blocks stay hidden."
                                     (forward-line 1) (point))))
         (save-excursion
           (goto-char start)
+          (insert "--- Public message preview ---\n")
           (insert (or text "[Heading exceeds preview budget.]\n"))
-          (insert "\n[Bounded preview; open source for complete record and tools.]\n\n")
+          (insert "\n--- End public preview ---\n"
+                  "[Bounded preview; open source for complete record and tools.]\n\n")
           (setq lispm-transcript-reader--preview
                 (list (button-start button) start (point))))))))
 

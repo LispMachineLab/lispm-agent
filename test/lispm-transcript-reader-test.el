@@ -4,6 +4,31 @@
 (require 'lispm-transcript-reader)
 (require 'lispm-office)
 
+(ert-deftest lispm-transcript-reader-test-navigation-and-preview-boundaries ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *reader-navigation-test*")))
+      (insert "* User\nPublic question\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (should (search-forward "[Latest page" nil t))
+            (should (search-forward "g refresh" nil t))
+            (should (search-forward "Refresh" nil t))
+            (should (button-at (1- (point))))
+            (goto-char (point-min))
+            (search-forward "+ User")
+            (lispm-transcript-reader--expand (button-at (1- (point))))
+            (should (string-match-p "--- Public message preview ---\nPublic question"
+                                    (buffer-string)))
+            (should (string-match-p "--- End public preview ---" (buffer-string)))
+            (lispm-transcript-reader--render
+             (with-current-buffer source (point-max)))
+            (should (search-forward "[History page" nil t)))
+        (kill-buffer view)))))
+
 (ert-deftest lispm-transcript-reader-test-reuse-and-tab-identity ()
   (lispm-test-env
     (save-window-excursion

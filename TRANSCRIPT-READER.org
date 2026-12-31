@@ -14,7 +14,9 @@ claim full arbitrary-transcript rewriting or stable IDs through arbitrary edits.
 Transcript tabs then open a session-bound special-mode buffer. RET/click expands
 a bounded plain-text preview; p loads one older bounded page, l loads latest,
 g refreshes the displayed page, e drafts a public context edit, and o opens the
-authoritative editable Org.
+authoritative editable Org. A plain-text status line distinguishes latest from
+history pages, with keyboard hints and a clickable Refresh action. Public message
+previews have explicit start/end separators readable without color.
 Disable the option to restore legacy Transcript navigation. Approval/review
 commands deliberately keep using raw Org regardless of the option.
 
@@ -136,6 +138,20 @@ ERT covers bounded scans on 1,000 records and a 2 MiB output, malformed headings
 source tick invalidation, narrowing/point preservation, session/dedicated-window
 round trips, warm reuse without scans, and structured-block exclusion. Existing
 Office and Transcript regression tests are run alongside the new tests.
+
+Final source validation on 2026-12-31 (b3a4fd9): 165/165 selected reader,
+context, Office, request-context and core regression tests passed. All three new
+modules compiled with warnings as errors; the 118-module layer check passed.
+The independent pseudo-terminal keyboard smoke was repeated successfully.
+
+The broader make test run is NOT green: 815 ERT tests produced 805 passes,
+8 failures and 2 skips. Failures were principal-subtyping-and-external-clients,
+knows-no-desktop, lispm-mcp, mcp, mcp-server, peers-skills-and-tools, tool-search,
+and workspace multi-instance-mcp-discovery. Baseline/dependency attribution is
+pending; none is waived by the focused passing suite. Real-kernel and sandbox-srt
+tests skipped. Hyperbole/Python follow-on test stages were not reached.
+The launcher checks passed with TMPDIR=/tmp; macOS's default TMPDIR trailing
+slash causes four path-string assertions to fail before the ERT stage.
 
 * Remaining acceptance and optional extensions
 - Actual GUI/Genera mouse smoke and measured local warm-switch performance are
