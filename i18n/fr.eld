@@ -69,6 +69,7 @@
   ("Wrote %d line to %s" "%d ligne écrite dans %s" "%d lignes écrites dans %s")
   ("Read %d line" "%d ligne lue" "%d lignes lues")
   ("Listed %d path" "%d chemin listé" "%d chemins listés")
+  ("Listed %d task" "%d tâche listée" "%d tâches listées")
   ("Found %d matching line" "%d ligne correspondante trouvée" "%d lignes correspondantes trouvées")
   ("▶ %s" . "▶ %s")
   ("[video %s]" . "[vidéo %s]")
