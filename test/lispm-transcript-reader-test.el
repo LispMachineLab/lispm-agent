@@ -58,7 +58,7 @@
 (ert-deftest lispm-transcript-reader-test-preview-does-not-show-structured-blocks ()
   (with-temp-buffer
     (let ((source (current-buffer)))
-      (insert "* Assistant\nPublic answer\n** Thinking\nHidden fixture\n")
+      (insert "* Assistant\n** Reply\nPublic answer\n** Thinking\nHidden fixture\n")
       (let ((view (generate-new-buffer " *reader-test*")))
         (unwind-protect
             (with-current-buffer view
@@ -160,7 +160,7 @@
   (with-temp-buffer
     (let ((source (current-buffer))
           (view (generate-new-buffer " *anchor-reader-test*")))
-      (insert "* User\nFirst public text\n* Assistant\nSecond public text\n")
+      (insert "* User\nFirst public text\n* Assistant\n** Reply\nSecond public text\n")
       (unwind-protect
           (progn
             (setq lispm-transcript-reader--views (list view))
@@ -306,5 +306,18 @@
             (should (string-match-p "DONE second_call" (buffer-string)))
             (should-not (string-match-p "DONE first_call" (buffer-string))))
         (kill-buffer view)))))
+
+(ert-deftest lispm-transcript-reader-test-preview-fails-closed ()
+  (with-temp-buffer
+    (let ((source (current-buffer)))
+      (dolist (heading '("System" "Note" "Condition" "Unknown" "Assistant"))
+        (erase-buffer)
+        (insert "* " heading "\nNonpublic fixture\n** Thinking\nHidden fixture\n")
+        (let ((entry (car (plist-get (lispm-transcript-page source) :entries))))
+          (with-temp-buffer
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (should-error (lispm-transcript-reader--public-preview entry)
+                          :type 'user-error)))))))
 
 (provide 'lispm-transcript-reader-test)

@@ -167,6 +167,8 @@ Counts describe change notifications, not messages or tokens."
 (defun lispm-transcript-reader--public-preview (entry)
   "Read bounded public text for ENTRY, including canonical Reply blocks.
 Only exact Reply headings are recognized; other structured blocks stay hidden."
+  (unless (memq (plist-get entry :kind) '(user summary assistant))
+    (user-error "No public message preview for this record type"))
   (when-let* ((beg (plist-get entry :body)))
     (with-current-buffer lispm-transcript-reader-source
       (save-excursion
@@ -177,8 +179,9 @@ Only exact Reply headings are recognized; other structured blocks stay hidden."
             (goto-char beg)
             ;; Canonical assistant records store text under ** Reply.  Locate
             ;; it without reading or displaying any intervening block body.
-            (when (and (eq (plist-get entry :kind) 'assistant)
-                       (re-search-forward "^\\*\\* Reply\n" scan-end t))
+            (when (eq (plist-get entry :kind) 'assistant)
+              (unless (re-search-forward "^\\*\\* Reply\n" scan-end t)
+                (user-error "No canonical public Reply within preview scan budget"))
               (setq beg (point)))
             (goto-char beg)
             (let ((bound (min end (+ beg lispm-transcript-reader-preview-chars))))
