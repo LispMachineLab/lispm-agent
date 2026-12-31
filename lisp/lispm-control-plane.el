@@ -406,6 +406,39 @@ Return non-nil when handled by the kernel control plane, else nil."
                  (setq handled t)))))
           handled)))))
 
+(defvar lispm-control-plane--replaying-snapshot nil
+  "Non-nil while replaying a reconnect snapshot's events.")
+
+(defun lispm-control-plane--settle-open-calls (sess &optional reason)
+  "Record every call in SESS still without a result as FAILED with REASON.
+Calls are the entries left in SESS's call marker table; a marker is
+removed once its `:tool-result' is applied.  Writing the interruption into
+the Org transcript here keeps a later request from refusing to send with
+an unresolved pending call."
+  (let ((agent (lispm-control-session-agent sess))
+        (reason (or reason "Interrupted: the user aborted the turn."))
+        (markers (lispm-control-session-call-markers sess)))
+    (when (> (hash-table-count markers) 0)
+      (let (ids)
+        (maphash (lambda (id _marker) (push id ids)) markers)
+        (dolist (id ids)
+          (let ((marker (gethash id markers)))
+            (remhash id markers)
+            (when (and (lispm-agent-p agent)
+                       (buffer-live-p (lispm-agent-buffer agent))
+                       marker (marker-buffer marker))
+              (lispm-in-session agent
+                (lispm-transcript-set-state marker "FAILED")
+                (goto-char (lispm-transcript-subtree-end marker 2))
+                (insert (lispm-transcript-result
+                         reason t nil
+                         (and buffer-file-name
+                              (file-name-directory buffer-file-name))))
+                (set-marker marker nil)))))
+        (when (and (lispm-agent-p agent)
+                   (buffer-live-p (lispm-agent-buffer agent)))
+          (lispm-save-session agent))))))
+
 (defun lispm-control-plane-cancel (agent-or-session)
   "Cancel active kernel turn and local editor effects for AGENT-OR-SESSION."
   (when-let* ((sess (lispm-control-plane-session agent-or-session nil)))
@@ -416,7 +449,9 @@ Return non-nil when handled by the kernel control plane, else nil."
         (lispm-control-plane--send
          rt (lispm-control-protocol-agent-cancel (lispm-control-session-id sess))))
       (lispm-control-plane--clear-local-effects sess nil)
+      (lispm-control-plane--settle-open-calls sess "Interrupted: the user aborted the turn.")
       (clrhash (lispm-control-session-pending-approvals sess))
+      (lispm-control-plane--clear-kernel-pending (lispm-control-session-agent sess))
       (clrhash (lispm-control-session-call-markers sess))
       (setf (lispm-control-session-turns-owned sess) nil
             (lispm-control-session-state sess) :idle
@@ -709,6 +744,15 @@ alist and REASONS lists kernel-supplied policy explanations."
     (setf (lispm-control-session-state sess) :idle
           (lispm-control-session-turn-id sess) nil
           (lispm-control-session-turns-owned sess) nil)
+    (unless lispm-control-plane--replaying-snapshot
+      (lispm-control-plane--settle-open-calls
+       sess
+       (pcase kind
+         (:turn-cancelled (or (plist-get event :reason)
+                              "Interrupted: the turn was cancelled."))
+         (:turn-error (or (plist-get event :message)
+                          "Interrupted: the turn failed before this call produced a result."))
+         (_ "Interrupted: the turn ended before this call produced a result."))))
     (clrhash (lispm-control-session-pending-approvals sess))
     (clrhash (lispm-control-session-call-markers sess))
     (lispm-control-plane--clear-kernel-pending agent)
@@ -859,10 +903,11 @@ alist and REASONS lists kernel-supplied policy explanations."
     (setf (lispm-control-session-snapshot sess) snap)
     (lispm-control-plane--sync-epoch sess (plist-get snap :epoch))
     (unless (eq (plist-get snap :state) :missing)
-      (dolist (ev (plist-get snap :events))
-        (lispm-control-plane--apply-event sess ev))
-      (dolist (tool-ev (plist-get snap :completed-tools))
-        (lispm-control-plane--apply-tool-result sess tool-ev))
+      (let ((lispm-control-plane--replaying-snapshot t))
+        (dolist (ev (plist-get snap :events))
+          (lispm-control-plane--apply-event sess ev))
+        (dolist (tool-ev (plist-get snap :completed-tools))
+          (lispm-control-plane--apply-tool-result sess tool-ev)))
       (dolist (turn-ev (plist-get snap :completed-turns))
         (let* ((status-kw (pcase (plist-get turn-ev :status)
                             (:done :turn-done)
@@ -885,6 +930,9 @@ alist and REASONS lists kernel-supplied policy explanations."
               (lispm-control-session-stream-text sess) (or (plist-get stream :text) "")
               (lispm-control-session-stream-thinking sess) (or (plist-get stream :thinking) "")
               (lispm-control-session-stream-tools sess) (plist-get stream :tools)))
+      (unless (eq (plist-get snap :state) :streaming)
+        (lispm-control-plane--settle-open-calls
+         sess "Interrupted: the turn ended before this call produced a result."))
       (lispm-control-plane--restore-live-buffer sess snap)
       (lispm-control-plane--replay-snapshot-pending runtime sess snap))
     (let ((waiters (nreverse (lispm-control-session-resync-waiters sess))))
