@@ -172,6 +172,9 @@ Counts describe change notifications, not messages or tokens."
                         (when (re-search-forward "^\\*\\* " end t)
                           (setq end (match-beginning 0)))
                         (buffer-substring-no-properties beg end)))))
+         ;; Text buttons are integer ranges.  Removing an earlier preview
+         ;; moves the clicked button: keep a marker before changing text.
+         (button-position (copy-marker (button-start button)))
          (inhibit-read-only t))
     (if (and lispm-transcript-reader--preview
              (= (car lispm-transcript-reader--preview) (button-start button)))
@@ -183,6 +186,7 @@ Counts describe change notifications, not messages or tokens."
       (when lispm-transcript-reader--preview
         (delete-region (nth 1 lispm-transcript-reader--preview)
                        (nth 2 lispm-transcript-reader--preview)))
+      (setq button (button-at button-position))
       (let ((start (save-excursion (goto-char (button-end button))
                                     (forward-line 1) (point))))
         (save-excursion
@@ -205,15 +209,55 @@ Edits use the existing context semantics; this is not a detached copy."
   (lispm-switch-to-buffer-in-place lispm-transcript-reader-source)
   (when position (goto-char position)))
 
+(defun lispm-transcript-reader--entry-button (key)
+  "Find KEY's message button within the bounded rendered page."
+  (let ((button (next-button (point-min))) found)
+    (while (and button (not found))
+      (let ((entry (button-get button 'entry)))
+        (when (and entry
+                   (equal key (list (plist-get entry :start)
+                                    (plist-get entry :title))))
+          (setq found button)))
+      (setq button (next-button (button-end button))))
+    found))
+
+(defun lispm-transcript-reader--anchor (position)
+  "Return a bounded page-relative entry key and offset for POSITION."
+  (let ((button (next-button (point-min))) anchor)
+    (while (and button (<= (button-start button) position))
+      (when-let* ((entry (button-get button 'entry)))
+        (setq anchor (list (list (plist-get entry :start)
+                                (plist-get entry :title))
+                           (- position (button-start button)))))
+      (setq button (next-button (button-end button))))
+    anchor))
+
 (defun lispm-transcript-reader-refresh ()
-  "Refresh only the current bounded page after an edit."
+  "Refresh this bounded page, retaining safe append-only reading state.
+Entry keys use source offset plus title, valid only for unchanged or appended
+sources.  Arbitrary edits deliberately discard anchors and expansion state."
   (interactive)
-  (let ((position (point))
-        (before (plist-get lispm-transcript-reader-page :end)))
+  (let* ((position (point))
+         (safe (or (lispm-transcript-page-current-p lispm-transcript-reader-page)
+                   (and lispm-transcript-reader--dirty
+                        lispm-transcript-reader--append-only)))
+         (anchor (and safe (lispm-transcript-reader--anchor position)))
+         (expanded (and safe lispm-transcript-reader--preview
+                        (car (lispm-transcript-reader--anchor
+                              (car lispm-transcript-reader--preview)))))
+         (before (and (not lispm-transcript-reader--latest)
+                      (plist-get lispm-transcript-reader-page :end))))
     (lispm-transcript-reader--render
-     (and (buffer-live-p lispm-transcript-reader-source)
-          (min before (with-current-buffer lispm-transcript-reader-source (point-max)))))
-    (goto-char (min position (point-max)))))
+     (and before (buffer-live-p lispm-transcript-reader-source)
+          (min before (with-current-buffer lispm-transcript-reader-source
+                        (save-restriction (widen) (point-max))))))
+    (when-let* ((button (and expanded
+                            (lispm-transcript-reader--entry-button expanded))))
+      (lispm-transcript-reader--expand button))
+    (if-let* ((button (and anchor
+                          (lispm-transcript-reader--entry-button (car anchor)))))
+        (goto-char (min (point-max) (+ (button-start button) (cadr anchor))))
+      (goto-char (min position (point-max))))))
 
 (defun lispm-transcript-reader-older ()
   "Read one older bounded page."

@@ -58,6 +58,11 @@ at its end, the view is on the latest page, no preview is open, and all pending
 changes are pure end insertions. Hidden views do not schedule refresh work.
 Historical edits, scrolled-back windows and open previews retain their text and
 point and require explicit g/l refresh. Closing the view cancels pending timers.
+Explicit g refresh preserves a message preview and entry-relative point when the
+source is unchanged or only appended. Its bounded key is source offset plus title;
+if the entry has fallen outside the page it is not restored. Historical rewrites
+intentionally discard expansion/anchor state rather than guessing identity. g on
+the latest page remains on latest (and therefore includes new appended text).
 This is bounded page rebuilding, not stable per-entry incremental reconciliation.
 
 This slice does NOT yet implement per-record tool expansions, stable entry IDs
@@ -78,8 +83,9 @@ Office and Transcript regression tests are run alongside the new tests.
 
 * Next slices
 1. Add stable bounded subrecord metadata for public tool status/result display.
-2. Extend the bounded append/tail notification path with stable entry identity,
-   actual new-message counts and preserved expansion state on explicit refresh.
+2. Extend the bounded append/tail notification path with stable entry identity
+   across arbitrary edits and actual new-message counts. Append-only explicit
+   refresh already preserves the visible preview and entry-relative point.
 3. Design a separate versioned context-change model: draft/diff/apply/discard,
    captured-request semantics, tool-pair validation and recoverable original facts.
    Do not silently redirect raw edits into a new overlay model.

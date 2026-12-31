@@ -156,4 +156,39 @@
               (should-not lispm-transcript-reader--timer)))
         (kill-buffer view)))))
 
+(ert-deftest lispm-transcript-reader-test-refresh-expansion-and-button-relocation ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *anchor-reader-test*")))
+      (insert "* User\nFirst public text\n* Assistant\nSecond public text\n")
+      (unwind-protect
+          (progn
+            (setq lispm-transcript-reader--views (list view))
+            (add-hook 'after-change-functions #'lispm-transcript-reader--changed nil t)
+            (with-current-buffer view
+              (lispm-transcript-reader-mode)
+              (setq lispm-transcript-reader-source source)
+              (lispm-transcript-reader--render nil)
+              (goto-char (point-min)) (search-forward "+ User")
+              (lispm-transcript-reader--expand (button-at (1- (point))))
+              (goto-char (point-min)) (search-forward "+ Assistant")
+              (lispm-transcript-reader--expand (button-at (1- (point))))
+              (should-not (string-match-p "First public text" (buffer-string)))
+              (should (string-match-p "Second public text" (buffer-string)))
+              (goto-char (point-min)) (search-forward "Second public")
+              (let ((anchor (lispm-transcript-reader--anchor (point))))
+                (with-current-buffer source
+                  (goto-char (point-max)) (insert "Streaming continuation\n"))
+                (lispm-transcript-reader-refresh)
+                (should lispm-transcript-reader--latest)
+                (should lispm-transcript-reader--preview)
+                (should (equal anchor (lispm-transcript-reader--anchor (point))))
+                (should (string-match-p "Streaming continuation" (buffer-string))))
+              ;; Historical rewrites must not reattach an old expansion.
+              (with-current-buffer source
+                (goto-char (point-min)) (insert "* User\nInserted history\n"))
+              (lispm-transcript-reader-refresh)
+              (should-not lispm-transcript-reader--preview)))
+        (kill-buffer view)))))
+
 (provide 'lispm-transcript-reader-test)
