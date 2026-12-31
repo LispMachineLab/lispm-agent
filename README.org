@@ -157,6 +157,31 @@ node. LispM does not need Hyperbole.
 | ~lispm-ai-chat~       | the conversation with LispM itself, in a chat              |
 | ~lispm-terminal~      | the LispM terminal: sessions, a listener, a who line       |
 
+** Following up with a helper
+
+For a native ~ask_agent~ request, use the returned request id as the
+~send_message~ recipient (~to~).  That address is bound to the actual
+recipient session in the caller's transcript; it does not depend on a
+helper's display name or on the selected Emacs buffer.  Never guess a
+same-role agent's name.  An optional ~request_id~ alongside an explicit
+~to~ verifies that both designate the same recipient and rejects a
+mismatch before enqueueing anything.
+
+Bindings survive saving and resuming the caller, subject to session
+saving settings.  Unknown requests and recipients that are no longer
+live fail explicitly; sending a follow-up does not revive a retired
+helper or fall back to another agent.  Existing requests created before
+this feature have no binding: use the exact session id in their original
+acceptance receipt instead.  Bindings are scoped to the caller session;
+a fresh conversation, fork or compacted continuation does not inherit
+these historical addresses.  This address form applies to native
+requests, not peer bridge requests.
+
+Native message receipts identify the resolved session and project and
+say *queued*, not read or processed.  Messages do not interrupt a busy
+agent's current turn; a correction may remain queued until that turn
+ends.  There is no read acknowledgement or urgent-interrupt mechanism.
+
 * The LispM bar
 
 ~M-x ai~ opens one field for the whole system.  What you type finds what is installed at once,

@@ -44,7 +44,7 @@
           "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-agents-kernel-sessions"
           "lispm-lisp-check" "lispm-lisp" "lispm-lisp-macros"
-          "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
+          "lispm-collab-routes" "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
     (3 . ("lispm-title" "lispm-episodes" "lispm-emacs" "lispm-develop-core"
           "lispm-develop" "lispm-skills-core" "lispm-skills"
           "lispm-agents-bridge"

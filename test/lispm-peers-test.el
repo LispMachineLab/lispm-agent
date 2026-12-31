@@ -271,8 +271,9 @@ editor's agent as its user's next one, sent."
                      '("Delivered to codex." . nil)))
       (should (equal (lispm-test--sent codex 1)
                      '("[Message from boss]\nHello.\n\n(Answer, if need be, with your send_message tool, to boss.)⏎")))
-      (should (equal (lispm-test--peer-call codex "send_message" '((to . "boss") (text . "Hi.")))
-                     '("Delivered to boss." . nil)))
+      (should (string-prefix-p
+               "Queued for boss (session "
+               (car (lispm-test--peer-call codex "send_message" '((to . "boss") (text . "Hi."))))))
       (should (lispm-test--wait (lambda () (funcall (lispm-test--idle-p boss)))))
       (should (string-match-p "\\* Message from codex\nHi\\." (lispm-test--transcript boss)))
       (lispm-test--peer-call codex "send_message" '((to . "hermes") (text . "Psst.")))
@@ -584,9 +585,10 @@ whether the tool failed."
         (should (string-search "among them you are codex." output))
         (should (string-search "\n- send_message: Send a message" output)))
       (setq lispm-test--scripts `((boss ,(lispm-test--msg "end_turn" (lispm-test--text "Noted.")))))
-      (should (equal (lispm-test--lispm-tool environment nil "send_message"
-                                             "{\"to\": \"boss\", \"text\": \"Hi from a shell, λ.\"}")
-                     '(0 . "Delivered to boss.\n")))
+      (let ((result (lispm-test--lispm-tool environment nil "send_message"
+                                          "{\"to\": \"boss\", \"text\": \"Hi from a shell, λ.\"}")))
+        (should (= (car result) 0))
+        (should (string-prefix-p "Queued for boss (session " (cdr result))))
       (should (lispm-test--wait (lambda () (funcall (lispm-test--idle-p boss)))))
       (should (string-match-p "\\* Message from codex\nHi from a shell, λ\\." (lispm-test--transcript boss)))
       ;; The input may come on standard input.
