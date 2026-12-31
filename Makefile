@@ -11,7 +11,7 @@ LISPM_ACP ?= ../lispm-acp
 ELS = $(addprefix lisp/, \
       lispm-i18n.el lispm-agents-context.el \
       lispm-util.el lispm-secrets.el lispm-core.el lispm-policy.el lispm-documents.el lispm-workspace.el lispm-workspace-merge.el lispm-job.el lispm-sandbox.el lispm-services.el \
-      lispm-roles.el lispm-media.el lispm-transcript.el lispm-transcript-page.el lispm-anthropic.el lispm-openai.el lispm-openai-responses.el lispm-control-protocol.el lispm-api.el \
+      lispm-roles.el lispm-media.el lispm-transcript.el lispm-transcript-page.el lispm-transcript-resume.el lispm-anthropic.el lispm-openai.el lispm-openai-responses.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
       lispm-agents.el lispm-agents-actions.el lispm-agents-mcp.el lispm-agents-ide.el \
       lispm-agents-claude.el lispm-agents-codex.el \
@@ -30,7 +30,7 @@ ELS = $(addprefix lisp/, \
       lispm-oauth.el lispm-oauth-flows.el lispm-oauth-providers.el lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
       lispm-stage.el lispm-edits.el lispm-spotlight.el lispm-stage-runner.el \
       lispm-shell-stage.el lispm-eval-stage.el \
-      lispm-chat-items.el lispm-chat-view.el lispm-chat-commands.el lispm-chat.el \
+      lispm-chat-items.el lispm-chat-history.el lispm-chat-view.el lispm-chat-commands.el lispm-chat.el \
       lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office-selection.el lispm-office.el \
       lispm-hyperbole.el lispm-bar-core.el lispm-bar.el \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
@@ -69,13 +69,14 @@ test-launcher:
 # changes syntax tables, keys and Org for the whole Emacs.
 test: deps test-launcher
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test \
-	  -l test/lispm-test-helpers.el \
+	  -l test/lispm-test-helpers.el -l test/lispm-session-org-test.el \
 	  -l test/lispm-streaming-test.el -l test/lispm-tools-mcp-test.el \
 	  -l test/lispm-develop-test.el -l test/lispm-skills-test.el \
 	  -l test/lispm-sandbox-test.el -l test/lispm-remote-disk-test.el \
 	  -l test/lispm-loop-session-test.el -l test/lispm-conditions-test.el \
 	  -l test/lispm-tool-errors-test.el -l test/lispm-roles-worktrees-test.el \
 	  -l test/lispm-memory-test.el \
+	  -l test/lispm-chat-history-test.el -l test/lispm-transcript-resume-test.el -l test/lispm-agents-resume-test.el \
 	  -l test/lispm-chat-edits-test.el -l test/lispm-presentations-test.el \
 	  -l test/lispm-transcript-page-test.el -l test/lispm-transcript-reader-test.el \
 	  -l test/lispm-context-edit-test.el \

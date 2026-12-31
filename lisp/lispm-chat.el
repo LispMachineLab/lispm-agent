@@ -67,6 +67,7 @@
 (require 'lispm-chat-view)
 (require 'lispm-chat-commands)
 (require 'project)
+(require 'isearch)
 (require 'yank-media)
 (require 'dnd)
 (require 'lispm-ui-ask)
@@ -571,6 +572,38 @@ while the menu of / commands shows, to the command chosen there."
 
 ;;;; The mode
 
+(defun lispm-chat-load-history ()
+  "Finish displaying the full chat before searching or jumping through it."
+  (interactive)
+  (when (and lispm-chat-pending-items (not (buffer-narrowed-p)))
+    (unless (lispm-chat-history-current-p)
+      (lispm-chat-redraw (current-buffer)))
+    (when (lispm-chat-history-current-p)
+      (lispm-chat-history-more t))))
+
+(defun lispm-chat--isearch-history ()
+  "Load earlier turns for searches started indirectly, including via M-x.
+Isearch saves positions as integers before running its mode hook.
+Reanchor them before Isearch pushes its initial search state."
+  (when lispm-chat-pending-items
+    (lispm-chat-load-history)
+    (setq isearch-opoint (point)
+          isearch-barrier (point))))
+
+(defun lispm-chat--before-history-command ()
+  "Make all messages available before commands that inspect the whole chat."
+  (when lispm-chat-pending-items
+    (if (memq this-command
+              '(isearch-forward isearch-backward isearch-forward-regexp
+                isearch-backward-regexp isearch-forward-word isearch-forward-symbol
+                isearch-forward-symbol-at-point isearch-forward-thing-at-point
+                search-forward search-backward re-search-forward re-search-backward
+                occur multi-occur beginning-of-buffer mark-whole-buffer goto-line
+                goto-char imenu))
+        (lispm-chat-load-history)
+      ;; Restoring an iconified frame may not change its window buffers.
+      (lispm-chat-history-schedule #'lispm-chat-schedule))))
+
 (defun lispm-chat-scroll-to-bottom (&optional event)
   "Scroll the chat window to the bottom input prompt and focus it.
 When invoked by mouse EVENT, select the clicked window first."
@@ -681,6 +714,7 @@ When invoked by mouse EVENT, select the clicked window first."
   "M-p" #'lispm-chat-history-previous
   "M-n" #'lispm-chat-history-next
   "C-c C-b" #'lispm-chat-scroll-to-bottom
+  "C-c C-l" #'lispm-chat-load-history
   "C-c C-c" #'lispm-chat-interrupt
   "C-c C-k" #'lispm-chat-interrupt
   "C-c C-t" #'lispm-chat-transcript
@@ -743,6 +777,10 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (add-hook 'completion-at-point-functions #'lispm-chat-complete nil t)
   (add-hook 'before-change-functions #'lispm-chat--before-input-change nil t)
   (add-hook 'after-change-functions #'lispm-chat--input-changed nil t)
+  (add-hook 'pre-command-hook #'lispm-chat--before-history-command nil t)
+  (add-hook 'isearch-mode-hook #'lispm-chat--isearch-history nil t)
+  (add-hook 'kill-buffer-hook #'lispm-chat-history-cancel nil t)
+  (add-hook 'change-major-mode-hook #'lispm-chat-history-cancel nil t)
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)
   (add-hook 'post-command-hook #'lispm-chat--schedule-jump-bars nil t)
   (add-hook 'window-scroll-functions #'lispm-chat--schedule-jump-bars nil t)

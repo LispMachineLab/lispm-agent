@@ -442,7 +442,8 @@ Tool calls awaiting approval are WAITING headings: review them with
         (add-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query nil t)
         (add-hook 'kill-buffer-hook #'lispm--session-killed nil t)
         (add-hook 'after-change-functions #'lispm--update-placeholder nil t)
-        (add-hook 'after-save-hook #'lispm-session-refresh-merkle-badges nil t)
+        (add-hook 'after-save-hook #'lispm-session-refresh-visible-badges nil t)
+        (add-hook 'window-buffer-change-functions #'lispm-session-refresh-visible-badges nil t)
         (add-hook 'context-menu-functions #'lispm-session--context-menu-dispatch nil t)
         (lispm--update-placeholder)
         (lispm-session-configure-org-display)
@@ -460,7 +461,8 @@ Tool calls awaiting approval are WAITING headings: review them with
     (remove-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query t)
     (remove-hook 'kill-buffer-hook #'lispm--session-killed t)
     (remove-hook 'after-change-functions #'lispm--update-placeholder t)
-    (remove-hook 'after-save-hook #'lispm-session-refresh-merkle-badges t)
+    (remove-hook 'after-save-hook #'lispm-session-refresh-visible-badges t)
+    (remove-hook 'window-buffer-change-functions #'lispm-session-refresh-visible-badges t)
     (remove-hook 'context-menu-functions #'lispm-session--context-menu-dispatch t)
     (lispm-session-clear-merkle-badges)
     (when (overlayp lispm--placeholder) (delete-overlay lispm--placeholder))
@@ -604,7 +606,7 @@ the continuation keeps the title the conversation is listed under."
 (defun lispm-session-visit (agent file)
   "Make FILE AGENT's session buffer; return the buffer."
   (let* ((lispm--visiting agent)
-         (buffer (find-file-noselect file)))
+         (buffer (lispm-session-find-transcript-file file)))
     (with-current-buffer buffer
       (setq lispm-session-agent agent)
       (unless lispm-session-mode
@@ -697,7 +699,7 @@ ROLE defaults to `lispm-default-role', ROOT to the current project."
 
 (defun lispm-resume-file (file)
   "Resume the session recorded in FILE; return its agent."
-  (let ((buffer (find-file-noselect file)))
+  (let ((buffer (lispm-session-find-transcript-file file)))
     (or (buffer-local-value 'lispm-session-agent buffer)
         (user-error "%s" (lispm-tr "%s is not a session LispM can resume" file)))))
 
