@@ -403,6 +403,7 @@ Return non-nil when handled by the kernel control plane, else nil."
   (let ((agent (lispm-control-session-agent sess))
         (reason (or reason "Interrupted: the user aborted the turn."))
         (markers (lispm-control-session-call-markers sess)))
+    (lispm-tool-finish-open-hooks (lispm-control-session-hooked-calls sess) agent reason)
     (when (> (hash-table-count markers) 0)
       (dolist (id (hash-table-keys markers))
         (let ((marker (gethash id markers)))

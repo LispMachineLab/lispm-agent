@@ -658,6 +658,16 @@ not double-count."
       (puthash call-id (list :tool tool :input input :started t :finished t) table))
     (lispm-tool-invoke tool input done)))
 
+(defun lispm-tool-finish-open-hooks (table agent reason)
+  "Emit error `finish' hooks with REASON for unfinished calls in TABLE.
+AGENT may be nil for headless sessions."
+  (dolist (call-id (hash-table-keys table))
+    (let ((rec (gethash call-id table)))
+      (when (and (plist-get rec :started) (not (plist-get rec :finished)))
+        (lispm-tool-emit-tracked-hook
+         table agent 'finish call-id
+         (plist-get rec :tool) (plist-get rec :input) reason t)))))
+
 (defun lispm-tool-preview-text (tool input &optional callback)
   "What calling TOOL with INPUT would do, as a string, or nil.
 With CALLBACK, return nil, and call CALLBACK with that instead: at

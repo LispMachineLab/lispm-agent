@@ -721,7 +721,25 @@
                               :call-id "c-hl" :tool "run_shell" :result "done" :is-error nil)))
           (should (equal (nreverse observed)
                          '(("c-hl" start "run_shell" nil nil)
-                           ("c-hl" finish "run_shell" "done" nil)))))
+                           ("c-hl" finish "run_shell" "done" nil))))
+          ;; 3. Cancelling mid-tool emits finish (errorp=t) for open calls without double-counting.
+          (setq observed nil)
+          (lispm-control-plane-handle-frame
+           nil
+           `(turn-event ,id
+                        (:seq 6 :epoch 1 :turn-id "t2" :step 1 :type :step-response
+                              :stop-reason "tool_use"
+                              :usage (:input-tokens 1 :output-tokens 1)
+                              :blocks ((:type :tool-use :id "c-open" :name "run_shell"
+                                              :input ((command . "sleep 10")))))))
+          (lispm-control-plane-cancel agent)
+          (let ((log (nreverse observed)))
+            (should (= (length log) 2))
+            (should (equal (nth 0 log) '("c-open" start "run_shell" nil nil)))
+            (should (equal (nth 0 (nth 1 log)) "c-open"))
+            (should (eq (nth 1 (nth 1 log)) 'finish))
+            (should (equal (nth 2 (nth 1 log)) "run_shell"))
+            (should (eq (nth 4 (nth 1 log)) t))))
       (lispm-control-plane-reset))))
 
 (provide 'lispm-control-plane-test)
