@@ -30,7 +30,7 @@
 (defconst lispm-boundaries-layers
   '((0 . ("lispm-i18n" "lispm-agents-context"))
     (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-policy" "lispm-documents" "lispm-workspace" "lispm-workspace-merge" "lispm-job" "lispm-sandbox"
-          "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
+          "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript" "lispm-transcript-page"
           "lispm-anthropic" "lispm-openai" "lispm-openai-responses" "lispm-control-protocol" "lispm-api"
           "lispm-deftool-macros" "lispm-agents-core" "lispm-agents-sessions"
           "lispm-agents-terminals" "lispm-agents" "lispm-agents-actions" "lispm-agents-mcp"
@@ -39,12 +39,12 @@
           "lispm-tool-builtins" "lispm-shell-classify" "lispm-tools"
           "lispm-elisp-worker" "lispm-elisp" "lispm-memory-git" "lispm-memory-store" "lispm-tasks"
           "lispm-memory" "lispm-blackboard"
-          "lispm-inbox" "lispm-journal-policy" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-continuation" "lispm-algebraic-plan" "lispm-merkle-dag" "lispm-session-prompt" "lispm-session-display" "lispm-session" "lispm-session-fork" "lispm-turns-request" "lispm-turns"
+          "lispm-inbox" "lispm-journal-policy" "lispm-journal" "lispm-merkle-kernel" "lispm-merkle" "lispm-merkle-continuation" "lispm-algebraic-plan" "lispm-merkle-dag" "lispm-session-prompt" "lispm-session-display" "lispm-session" "lispm-session-fork" "lispm-context-edit" "lispm-transcript-reader" "lispm-turns-request" "lispm-turns"
           "lispm-conditions" "lispm-monitor"
           "lispm-approval" "lispm-runtime" "lispm-control-plane"
           "lispm-agents-kernel-sessions"
           "lispm-lisp-check" "lispm-lisp" "lispm-lisp-macros"
-          "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
+          "lispm-collab-routes" "lispm-collab" "lispm-merge-queue" "lispm-mcp"))
     (3 . ("lispm-title" "lispm-episodes" "lispm-emacs" "lispm-develop-core"
           "lispm-develop" "lispm-skills-core" "lispm-skills"
           "lispm-agents-bridge"

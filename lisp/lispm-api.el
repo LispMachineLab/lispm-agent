@@ -412,7 +412,8 @@ Converts raw HTML error pages into `HTTP <status>: <title or reason>'."
   "Return the `/models' discovery URL for BACKEND."
   (let* ((api (or (plist-get backend :api) 'openai))
          (base (lispm-backend-normalize-url api (plist-get backend :url)))
-         (custom-path (plist-get backend :models-path)))
+         (raw-path (plist-get backend :models-path))
+         (custom-path (if (functionp raw-path) (funcall raw-path) raw-path)))
     (cond
      ((and (stringp custom-path) (not (string-empty-p custom-path)))
       (concat base (if (string-prefix-p "/" custom-path) custom-path (concat "/" custom-path))))

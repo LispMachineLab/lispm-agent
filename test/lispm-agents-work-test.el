@@ -156,7 +156,9 @@
                           (not (eq (tabulated-list-get-id) (lispm-agent-buffer agent))))
                 (forward-line))
               (should-not (eobp))
-              (lispm-agents-work-open)
+              (let ((lispm-agents-sessions-changed-hook
+                     (list (lambda () (ert-fail "Already open chat invalidated readers")))))
+                (lispm-agents-work-open))
               (should (eq shown chat))
               (should (with-current-buffer shown (derived-mode-p 'lispm-chat-mode)))
               (should-not (eq shown (lispm-agent-buffer agent)))
@@ -297,7 +299,9 @@
            (records (list ra rb)) shown)
       (unwind-protect
           (cl-letf (((symbol-function 'lispm-agents-roster) (lambda () records))
-                    ((symbol-function 'lispm-agents-show) (lambda (buffer) (setq shown buffer))))
+                    (lispm-agents-show-function (lambda (buffer) (setq shown buffer)))
+                    (lispm-agents-sessions-changed-hook
+                     (list (lambda () (ert-fail "Existing terminal invalidated readers")))))
             (with-current-buffer (lispm-agents-open-project "/tmp/work")
               (goto-char (point-min))
               (should (eq (tabulated-list-get-id) a))
