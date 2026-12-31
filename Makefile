@@ -21,7 +21,7 @@ ELS = $(addprefix lisp/, \
       lispm-inbox.el lispm-journal-policy.el lispm-journal.el lispm-merkle-kernel.el lispm-merkle.el lispm-merkle-continuation.el lispm-algebraic-plan.el lispm-merkle-dag.el lispm-session-prompt.el lispm-session-display.el lispm-session.el lispm-session-fork.el lispm-turns-request.el lispm-turns.el lispm-conditions.el \
       lispm-monitor.el \
       lispm-approval.el lispm-runtime.el lispm-control-plane.el lispm-agents-kernel-sessions.el lispm-lisp-check.el lispm-lisp.el lispm-lisp-macros.el \
-      lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
+      lispm-collab-routes.el lispm-collab.el lispm-merge-queue.el lispm-mcp.el \
       lispm-title.el lispm-episodes.el lispm-emacs.el \
       lispm-develop-core.el lispm-develop.el lispm-skills-core.el lispm-skills.el \
       lispm-agents-bridge.el \
@@ -92,7 +92,7 @@ test: deps test-launcher
 	  -l test/lispm-agents-actions-test.el \
 	  -l $(LISPM_ACP)/test/lispm-acp-test.el \
 	  -l test/lispm-usability-audit-test.el \
-	  -l test/lispm-request-context-test.el \
+	  -l test/lispm-request-context-test.el -l test/lispm-collab-routes-test.el \
 	  -l test/lispm-algebraic-plan-test.el \
 	  -l test/lispm-oauth-test.el \
 	  -l test/lispm-windows-test.el \
