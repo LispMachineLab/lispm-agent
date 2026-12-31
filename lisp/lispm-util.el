@@ -130,7 +130,12 @@ Each is called with the buffer, its old text and its new text;
   "Abnormal hook run when a tool call starts or finishes.
 Each is called with (AGENT PHASE TOOL INPUT RESULT ERRORP), where
 PHASE is `start' before TOOL runs (RESULT and ERRORP nil) or `finish'
-once TOOL has finished.")
+once TOOL has finished.  Covers both Elisp-hosted and kernel-hosted
+control-plane tool executions, with `lispm-current-call' bound to the
+stable call ID when available.")
+
+(defvar lispm-tool-call-hooks-managed nil
+  "Non-nil while an outer control plane emits `lispm-tool-call-functions'.")
 
 (defvar lispm-request-gate-functions nil
   "Hook run with (AGENT) before each model request; first non-nil gates it.")

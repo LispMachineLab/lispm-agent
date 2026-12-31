@@ -111,6 +111,7 @@
   (active-effects (make-hash-table :test #'eql))
   (pending-approvals (make-hash-table :test #'equal))
   (call-markers (make-hash-table :test #'equal))
+  (hooked-calls (make-hash-table :test #'equal))
   (applied-tools (make-hash-table :test #'equal))
   (applied-turns (make-hash-table :test #'equal))
   (stream-text "")
@@ -402,6 +403,7 @@ Return non-nil when handled by the kernel control plane, else nil."
   (let ((agent (lispm-control-session-agent sess))
         (reason (or reason "Interrupted: the user aborted the turn."))
         (markers (lispm-control-session-call-markers sess)))
+    (lispm-tool-finish-open-hooks (lispm-control-session-hooked-calls sess) agent reason)
     (when (> (hash-table-count markers) 0)
       (dolist (id (hash-table-keys markers))
         (let ((marker (gethash id markers)))
@@ -564,7 +566,9 @@ When NOTIFY-P is non-nil, send `:cancelled' replies for each active effect."
                         (default-directory (if (lispm-agent-p agent)
                                                (lispm-agent-root agent)
                                              default-directory)))
-                    (lispm-tool-invoke
+                    (lispm-tool-invoke-tracked
+                     (lispm-control-session-hooked-calls sess)
+                     (plist-get payload :call-id)
                      tool decoded
                      (lambda (text errorp &optional _images)
                        (lispm-control-plane--send-effect-reply
@@ -649,35 +653,32 @@ alist and REASONS lists kernel-supplied policy explanations."
 (defun lispm-control-plane--apply-step-response (sess event)
   "Persist kernel `:step-response' EVENT onto SESS's Org session buffer."
   (let* ((agent (lispm-control-session-agent sess))
-         (step (or (plist-get event :step) 1)))
+         (step (or (plist-get event :step) 1))
+         (msg (plist-get
+               (lispm-control-protocol-decode-llm-result
+                (list :ok t :status 200 :usage (plist-get event :usage)
+                      :stop-reason (or (plist-get event :stop-reason) "end_turn")
+                      :invalid (plist-get event :invalid) :blocks (plist-get event :blocks)))
+               :message))
+         (content (append (alist-get 'content msg) nil))
+         (uses (seq-filter (lambda (b) (equal (alist-get 'type b) "tool_use")) content)))
     (setf (lispm-control-session-step sess) step)
+    (dolist (use uses)
+      (lispm-tool-emit-tracked-hook (lispm-control-session-hooked-calls sess) agent 'start
+                                    (alist-get 'id use) (alist-get 'name use) (alist-get 'input use)))
     (when (and (lispm-agent-p agent) (buffer-live-p (lispm-agent-buffer agent)))
       (lispm-turns-live-delete agent)
-      (when (> step 1)
-        (cl-incf (lispm-agent-steps agent)))
-      (let* ((msg (plist-get (lispm-control-protocol-decode-llm-result
-                              (list :ok t
-                                    :status 200
-                                    :stop-reason (or (plist-get event :stop-reason) "end_turn")
-                                    :usage (plist-get event :usage)
-                                    :invalid (plist-get event :invalid)
-                                    :blocks (plist-get event :blocks)))
-                             :message))
-             (content (append (alist-get 'content msg) nil))
-             (uses (seq-filter (lambda (b) (equal (alist-get 'type b) "tool_use")) content))
-             calls)
-        (lispm-turns-record-usage agent (alist-get 'usage msg))
-        (setf (lispm-agent-last-reply agent) (lispm-content-text content))
-        (when content
-          (setq calls (lispm-in-session agent
+      (when (> step 1) (cl-incf (lispm-agent-steps agent)))
+      (lispm-turns-record-usage agent (alist-get 'usage msg))
+      (setf (lispm-agent-last-reply agent) (lispm-content-text content))
+      (when content
+        (dolist (pair (lispm-in-session agent
                         (lispm-session-newline)
                         (insert (lispm-transcript-heading 'assistant))
                         (lispm-transcript-insert-blocks content (lambda (_b) "RUNNING"))))
-          (dolist (pair calls)
-            (puthash (car pair) (cdr pair) (lispm-control-session-call-markers sess)))
-          (lispm-save-session agent))
-        (when uses
-          (lispm-set-state agent 'acting))))))
+          (puthash (car pair) (cdr pair) (lispm-control-session-call-markers sess)))
+        (lispm-save-session agent))
+      (when uses (lispm-set-state agent 'acting)))))
 
 (defun lispm-control-plane--apply-tool-result (sess event)
   "Record `:tool-result' EVENT onto SESS and update its Org transcript heading."
@@ -685,14 +686,13 @@ alist and REASONS lists kernel-supplied policy explanations."
          (call-id (plist-get event :call-id))
          (result (or (plist-get event :result) ""))
          (errorp (and (plist-get event :is-error) t))
-         (key (format "%s:%s:%s"
-                      (plist-get event :turn-id)
-                      (plist-get event :step)
-                      call-id)))
+         (key (format "%s:%s:%s" (plist-get event :turn-id) (plist-get event :step) call-id)))
     (unless (gethash key (lispm-control-session-applied-tools sess))
       (puthash key t (lispm-control-session-applied-tools sess))
       (setf (lispm-control-session-tool-results sess)
             (append (lispm-control-session-tool-results sess) (list event)))
+      (lispm-tool-emit-tracked-hook (lispm-control-session-hooked-calls sess) agent 'finish
+                                    call-id (plist-get event :tool) nil result errorp)
       (when (and (lispm-agent-p agent) (buffer-live-p (lispm-agent-buffer agent)))
         (remhash call-id (lispm-agent-pending agent))
         (when-let* ((marker (gethash call-id (lispm-control-session-call-markers sess)))
