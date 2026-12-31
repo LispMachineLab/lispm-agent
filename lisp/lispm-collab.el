@@ -92,6 +92,7 @@
 (require 'lispm-workspace)
 (require 'lispm-tools)
 (require 'lispm-runtime)
+(require 'lispm-collab-routes)
 (require 'org-id)
 
 (declare-function lispm-journal-on-ready "lispm-journal" (agent callback))
@@ -234,18 +235,29 @@ An app's is its own, wherever SENDER works."
     (lispm-character-agent character (unless (lispm-character-skill character)
                                        (lispm-collab--place sender)))))
 
-(defun lispm-collab-send (from to text)
+(defun lispm-collab-send (from to text &optional request-id)
   "Send TEXT from FROM, an agent or a peer's name, to the agent or peer TO.
 TO may be a character, by its name: its conversation where FROM works
 gets TEXT.  Return what the sender is told."
-  (let ((agent (or (lispm-collab--character-agent to from) (lispm-get-agent to t)))
-        (name (lispm-collab--name from)))
+  (let* ((route-id (or request-id
+                       (and (stringp to)
+                            (string-match-p "\\`q[[:xdigit:]]\\{8\\}-" to) to)))
+         (bound (and route-id (lispm-collab-route-target from route-id)))
+         (agent (if (and bound (equal to route-id)) bound
+                  (or (lispm-collab--character-agent to from) (lispm-get-agent to t))))
+         (name (lispm-collab--name from)))
+    (when (and bound (not (eq bound agent)))
+      (error "Recipient mismatch for request %s; use to=%s (session %s)"
+             route-id route-id (lispm-agent-id bound)))
     (cond
      ((or (eq agent from) (equal (format "%s" to) name)) (error "That is you"))
      (agent
-      (lispm-tell agent text :from name)
-      (format "Delivered to %s%s." to
-              (if (lispm-agent-busy-p agent) ", who is busy and will read it next" "")))
+      (lispm-tell agent text :from name :request-id route-id)
+      (format "Queued for %s (session %s, project %s). Not yet read or processed; %s."
+              (lispm-agent-name agent) (lispm-agent-id agent) (lispm-agent-root agent)
+              (if (lispm-agent-busy-p agent)
+                  "the current turn will not be interrupted"
+                "processing starts when the agent drains its inbox")))
      ((lispm-get-peer to)
       (if (lispm-tell-peer (lispm-get-peer to) text name)
           (format "Delivered to %s." to)
@@ -481,10 +493,14 @@ Return the agent asked."
 (defun lispm-collab--accepted (id name &optional session helper-p)
   "Receipt for the request ID accepted by NAME, optionally SESSION.
 When HELPER-P is non-nil, note that the helper retires once it replies."
-  (format "Request %s accepted by %s%s%s. Its final reply will arrive as a message. Continue other work, or end this turn if you have nothing else to do; do not poll for the reply."
-          id name
-          (if session (format " (%s)" session) "")
-          (if helper-p ", which retires once it has replied" "")))
+  (concat
+   (format "Request %s accepted by %s%s%s. Its final reply will arrive as a message. Continue other work, or end this turn if you have nothing else to do; do not poll for the reply."
+           id name
+           (if session (format " (%s)" session) "")
+           (if helper-p ", which retires once it has replied" ""))
+   (when session
+     (format " For follow-up send_message, use to=%s (bound to this recipient session); do not guess another agent name. Messages queue without interrupting its current turn."
+             id))))
 
 (defun lispm-collab--reply-message (caller-id id from text)
   "Deliver request ID's reply TEXT from FROM to session CALLER-ID once.
@@ -528,6 +544,7 @@ native recipient on the originating tool call for inspection."
                                            :call call
                                            :request-id id
                                            :workspace workspace)))
+        (lispm-collab-route-record caller id target)
         (lispm-collab--accepted id (lispm-principal-name target)
                                 (lispm-principal-id target) helper-p)))))
 
@@ -729,7 +746,10 @@ says how many there are."
             "ask_agent delegates to a running agent, or to a helper it starts from a"
             " role (pass `project' to root the helper in a sub-repository), returning a"
             " request id immediately; its final reply arrives as a new message, and a"
-            " helper retires once it has replied. Continue other work, or end your turn"
+            " helper retires once it has replied. For native request follow-ups use"
+            " send_message to the returned request id, not a guessed helper name."
+            " Messages queue without interrupting the recipient; queued is not read."
+            " Continue other work, or end your turn"
             " to await it; do not poll. send_message notifies a LIVE agent; for multi-turn"
             " collaboration with an agent that stays alive, use start_agent (which"
             " search_tools finds) rather than send_message to a retiring helper."
@@ -776,13 +796,16 @@ helpers can be started from."
   (lispm-collab-agents-text lispm-current-agent))
 
 (lispm-deftool send_message
-    ((to string "Name of the receiving agent, or of a character.")
-     (text string "The message, self-contained: they cannot see your transcript.  Name places as [[file:PATH::LINE]], buffers as [[buffer:NAME]]."))
+    ((to string "For a native ask_agent follow-up, use its request id (q...) as the stable recipient. Otherwise an exact agent/session or character name.")
+     (text string "The message, self-contained: they cannot see your transcript.  Name places as [[file:PATH::LINE]], buffers as [[buffer:NAME]].")
+     (request_id string "Optional ask_agent request id: verifies that TO is that request's original recipient; rejects mismatches." :optional t))
   "Send a message to another agent without waiting for an answer.  It
-reaches them as a new turn as soon as they are free.  Use ask_agent
+queues for a new turn as soon as they are free; success is not a read
+receipt and does not interrupt their current turn.  For native ask_agent
+follow-ups use its request id as TO, not a guessed helper name.  Use ask_agent
 when you need a final reply delivered back automatically."
   :permission comm
-  (lispm-collab-send lispm-current-agent to text))
+  (lispm-collab-send lispm-current-agent to text request_id))
 
 (lispm-deftool ask_agent
     ((agent string "A running agent, a character (by its name, as Ada), or a role to start a helper from (list_agents, which search_tools finds, shows them).")

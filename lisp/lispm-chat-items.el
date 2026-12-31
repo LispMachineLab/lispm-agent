@@ -434,7 +434,7 @@ drawn whole, a long reply took longer at every step."
     ("remember" :shown ,(lispm-tr-noop "Remember" "tool")) ("recall" :shown ,(lispm-tr-noop "Recall" "tool"))
     ("forget" :shown ,(lispm-tr-noop "Forget" "tool"))
     ("task_add" :shown ,(lispm-tr-noop "Task" "tool")) ("task_update" :shown ,(lispm-tr-noop "Task" "tool"))
-    ("task_list" :shown ,(lispm-tr-noop "Tasks" "tool"))
+    ("task_list" :shown ,(lispm-tr-noop "Tasks" "tool") :result tasks)
     ("ask_agent" :shown ,(lispm-tr-noop "Ask" "tool")) ("send_message" :shown ,(lispm-tr-noop "Message" "tool"))
     ("list_agents" :shown ,(lispm-tr-noop "Agents" "tool"))
     ("start_agent" :shown ,(lispm-tr-noop "Start" "tool"))
@@ -447,8 +447,8 @@ drawn whole, a long reply took longer at every step."
     ("flymake_diagnostics" :shown ,(lispm-tr-noop "Diagnostics" "tool")))
   "How the chat shows each tool's calls: (NAME . PROPERTIES).
 :shown is the name a call is shown under.  :result is how its result is
-summed up: `read', `edit', `definition', `write', `search' or `list';
-lines of it otherwise.  :ask is what its approval shows: `diff',
+summed up: `read', `edit', `definition', `write', `search', `list' or
+`tasks'; lines of it otherwise.  :ask is what its approval shows: `diff',
 `preview', `skill', `command' or `code'; the input otherwise.  :title,
 :question and :note word the approval, each a string, %s standing for
 the call's file or, with :subject `name', the name it names, or a
@@ -610,6 +610,18 @@ it names one."
          ('list
           (if expanded lines
             (list (lispm-tr-n "Listed %d path" "Listed %d paths" (max 0 (1- (length lines)))))))
+         ('tasks
+          (cond ((or expanded
+                     (string-prefix-p "No tasks" result)
+                     (string-prefix-p "No matching tasks" result))
+                 lines)
+                ((stringp (alist-get 'id input))
+                 (lispm-chat--more (list (car lines)) (length lines)))
+                (t
+                 (let ((n (cl-count-if (lambda (l)
+                                         (string-match-p "\\`T[0-9a-f]+ " l))
+                                       lines)))
+                   (list (lispm-tr-n "Listed %d task" "Listed %d tasks" n))))))
          ('search
           (if (or expanded (string-prefix-p "No matches" result)) lines
             (list (lispm-tr-n "Found %d matching line" "Found %d matching lines"

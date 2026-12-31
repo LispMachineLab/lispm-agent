@@ -136,10 +136,9 @@ Its agent must supply :model-arguments and :resume-arguments, see
 
 (defun lispm-agents-resume-session (session &optional model)
   "Resume SESSION in its original working directory.
-A session already running in a terminal is shown there instead: resuming it
-again would run a second agent on the same session.  One that cannot be
-resumed, see `lispm-agents-session-resumable-p', is opened as its
-transcript.
+An already open session is shown in its live buffer without refreshing
+session lists.  One that cannot be resumed, see
+`lispm-agents-session-resumable-p', is opened as its transcript.
 With MODEL, resume with that model using the agent's :model-arguments.
 MODEL must not be blank; a running session or one that cannot resume with
 a model signals a user error instead."
@@ -151,26 +150,27 @@ a model signals a user error instead."
       (when (string-empty-p model)
         (user-error (lispm-tr "Model must not be empty")))
       (unless (lispm-agents-session-model-resumable-p session)
-        (user-error (lispm-tr "This session cannot be resumed with a different model")))
-      (when (lispm-agents-session-buffer id)
-        (user-error (lispm-tr "Session is running; exit its terminal first"))))
-    (lispm-agents-show
-     (or (lispm-agents-session-buffer id)
-         (unless (lispm-agents-session-resumable-p session)
-           (lispm-agents--in-main-window #'find-file (lispm-agents--session-transcript session)))
-         (let ((props (lispm-agents-check-available agent)))
-           (if-let* ((resume (plist-get props :resume)))
-               (let ((time (float-time)))
-                 (lispm-agents-opened-buffer agent (funcall resume session) time id))
-             (lispm-agents-launch agent cwd
-                                   (format "%s:%s:%s" agent
-                                           (file-name-nondirectory (directory-file-name cwd))
-                                           (lispm-agents-short-id session))
-                                   (append (funcall (plist-get props :resume-arguments) id)
-                                           (when model
-                                             (funcall (plist-get props :model-arguments) model)))
-                                   id
-                                   (plist-get session :title))))))))
+        (user-error (lispm-tr "This session cannot be resumed with a different model"))))
+    (if-let* ((live (lispm-agents-session-buffer id)))
+        (if model
+            (user-error (lispm-tr "Session is running; exit its terminal first"))
+          (lispm-agents-show-live live))
+      (lispm-agents-show
+       (or (unless (lispm-agents-session-resumable-p session)
+             (lispm-agents--in-main-window #'find-file (lispm-agents--session-transcript session)))
+           (let ((props (lispm-agents-check-available agent)))
+             (if-let* ((resume (plist-get props :resume)))
+                 (let ((time (float-time)))
+                   (lispm-agents-opened-buffer agent (funcall resume session) time id))
+               (lispm-agents-launch agent cwd
+                                     (format "%s:%s:%s" agent
+                                             (file-name-nondirectory (directory-file-name cwd))
+                                             (lispm-agents-short-id session))
+                                     (append (funcall (plist-get props :resume-arguments) id)
+                                             (when model
+                                               (funcall (plist-get props :model-arguments) model)))
+                                     id
+                                     (plist-get session :title)))))))))
 
 (defvar lispm-agents-model-history nil
   "Model names entered when resuming agent sessions.")

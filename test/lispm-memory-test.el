@@ -73,8 +73,13 @@
         (should id)
         (lispm-test--call agent "task_update" `((id . ,id) (state . "DONE") (note . "shipped")))
         (should (equal (car (lispm-test--call agent "task_list" nil)) "No tasks."))
+        (should (equal (car (lispm-test--call agent "task_list" '((include_done . t))))
+                       (concat id " DONE Write docs")))
         (should (string-match-p (concat id " DONE Write docs\n  README first\n  - \\[.*\\] shipped")
-                                (car (lispm-test--call agent "task_list" '((include_done . t))))))
+                                (car (lispm-test--call agent "task_list" `((id . ,id))))))
+        (should (string-match-p (concat id " DONE Write docs\n  README first\n  - \\[.*\\] shipped")
+                                (car (lispm-test--call agent "task_list"
+                                                       '((include_done . t) (include_body . t))))))
         (should (cdr (lispm-test--call agent "task_update" `((id . ,id) (state . "WIP"))))))
       (should (equal (car (lispm-test--call agent "remember"
                                             '((title . "Prefers terse replies") (content . "Short answers.")
@@ -812,6 +817,59 @@ this week stay as they are."
                    "0123456789abcdef0123456789abcdef01234567"))
     (lispm-transcript-set-property (point-min) "TREE" nil)
     (should-not (org-entry-get (point-min) "TREE"))))
+
+(ert-deftest lispm-test-task-list-scoped-and-bounded ()
+  "`task_list' supports exact ID reads, filtering, bounds, and compact chat summaries."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent keeper :root project))
+           (tg-id (lispm-tasks-add agent "Migrate Telegram skill" "Private Telega API details"))
+           (tr-id (lispm-tasks-add agent "Lightweight transcript reader" "Bounded paging spec")))
+      (lispm-tasks-update agent tr-id "NEXT" "Implemented reader")
+      ;; Reading by known ID returns only that task with full notes, never unrelated tasks.
+      (let ((single (car (lispm-test--call agent "task_list" `((id . ,tr-id))))))
+        (should (string-match-p (concat "\\`" tr-id " NEXT Lightweight transcript reader") single))
+        (should (string-match-p "Bounded paging spec" single))
+        (should (string-match-p "Implemented reader" single))
+        (should-not (string-match-p "Telegram" single)))
+      ;; Missing ID errors explicitly rather than widening to all tasks.
+      (let ((missing (lispm-test--call agent "task_list" '((id . "Tdead")))))
+        (should (cdr missing))
+        (should (string-match-p "No task with ID Tdead" (car missing))))
+      ;; Filtering by state and query narrows results; no match reports explicitly.
+      (let ((by-state (car (lispm-test--call agent "task_list" '((state . "NEXT"))))))
+        (should (equal by-state (concat tr-id " NEXT Lightweight transcript reader")))
+        (should-not (string-match-p "Telegram" by-state)))
+      (should (equal (car (lispm-test--call agent "task_list" '((query . "transcript"))))
+                     (concat tr-id " NEXT Lightweight transcript reader")))
+      (should (equal (car (lispm-test--call agent "task_list" '((query . "nonexistent"))))
+                     "No matching tasks."))
+      ;; Limit bounds output and reports truncation; invalid limit errors.
+      (let ((bounded (car (lispm-test--call agent "task_list" '((limit . 1))))))
+        (should (string-match-p "\\[Showing 1 of 2 matching tasks\\.\\]\\'" bounded)))
+      (should (cdr (lispm-test--call agent "task_list" '((limit . 0)))))
+      ;; System prompt injects one-line open task titles, not multi-line bodies.
+      (let ((prompt (lispm-memory--prompt agent)))
+        (should (string-match-p (concat tr-id " NEXT Lightweight transcript reader") prompt))
+        (should-not (string-match-p "Private Telega API details" prompt))
+        (should-not (string-match-p "Implemented reader" prompt)))
+      ;; Chat UI summarizes collapsed `task_list' calls without leaking unrelated task text.
+      (let* ((list-out (car (lispm-test--call agent "task_list" nil)))
+             (single-out (car (lispm-test--call agent "task_list" `((id . ,tr-id)))))
+             (collapsed-list (lispm-chat--result-lines
+                              (list :name "task_list" :state "DONE" :input nil :result list-out)
+                              nil))
+             (collapsed-single (lispm-chat--result-lines
+                                (list :name "task_list" :state "DONE"
+                                      :input `((id . ,tr-id)) :result single-out)
+                                nil))
+             (expanded-list (lispm-chat--result-lines
+                             (list :name "task_list" :state "DONE" :input nil :result list-out)
+                             t)))
+        (should (equal collapsed-list '("Listed 2 tasks")))
+        (should-not (string-match-p "Telegram" (car collapsed-list)))
+        (should (string-prefix-p (concat tr-id " NEXT Lightweight transcript reader")
+                                 (car collapsed-single)))
+        (should (= (length expanded-list) 2))))))
 
 (provide 'lispm-memory-test)
 ;;; lispm-memory-test.el ends here

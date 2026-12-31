@@ -94,8 +94,8 @@
   :flow 'device-code
   :api 'openai
   :base-url "https://cli-chat-proxy.grok.com/v1"
-  :model "grok-4.6"
-  :models '("grok-build-0.1" "grok-4.5" "grok-4.3" "grok-4.20-0309-reasoning")
+  :model "grok-4.7"
+  :models '("grok-4.6" "grok-4.5" "grok-4.3" "grok-build-0.1")
   :features '(streaming stream-usage)
   :client-id (lambda () lispm-grok-oauth-client-id)
   :scope "openid profile email offline_access grok-cli:access api:access"
@@ -141,8 +141,8 @@
   :pkce t
   :api 'openai
   :base-url "https://portal.qwen.ai/v1"
-  :model "coder-model"
-  :models '("qwen3-coder-plus" "qwen3-coder-flash")
+  :model "qwen3.6-plus"
+  :models '("qwen3.5-plus" "coder-model")
   :features '(streaming stream-usage)
   :client-id (lambda () lispm-qwen-oauth-client-id)
   :scope "openid profile email model.completion"
@@ -158,6 +158,40 @@
   "Public OAuth client ID for OpenAI Codex browser PKCE login."
   :type 'string
   :group 'lispm)
+
+(defcustom lispm-codex-client-version nil
+  "Optional `client_version' query value sent to Codex `/models'.
+When nil, LispM detects the installed `codex' CLI version and falls back
+to `lispm-codex--default-client-version'."
+  :type '(choice (const :tag "Auto-detect from codex CLI" nil) string)
+  :group 'lispm)
+
+(defconst lispm-codex--default-client-version "0.180.0"
+  "Fallback Codex CLI version for `/models' discovery when `codex' is absent.")
+
+(defvar lispm-codex--detected-client-version 'unset
+  "Cached version string detected from `codex --version', or nil.")
+
+(defun lispm-codex--client-version ()
+  "Return the Codex `client_version' string for `/models' discovery."
+  (or (lispm-oauth-nonempty lispm-codex-client-version)
+      (progn
+        (when (eq lispm-codex--detected-client-version 'unset)
+          (setq lispm-codex--detected-client-version
+                (when-let* ((bin (executable-find "codex")))
+                  (condition-case nil
+                      (with-temp-buffer
+                        (when (zerop (call-process bin nil t nil "--version"))
+                          (when (string-match "\\([0-9]+\\.[0-9]+\\.[0-9]+\\)"
+                                              (buffer-string))
+                            (match-string 1 (buffer-string)))))
+                    (error nil)))))
+        lispm-codex--detected-client-version)
+      lispm-codex--default-client-version))
+
+(defun lispm-codex-models-path ()
+  "Return the `/models' discovery path for OpenAI Codex OAuth."
+  (concat "/models?client_version=" (lispm-codex--client-version)))
 
 (defun lispm-codex-oauth-token (&optional backend)
   "Return a valid OpenAI Codex OAuth access token for BACKEND."
@@ -183,9 +217,10 @@
   :flow 'pkce-loopback
   :api 'openai-responses
   :base-url "https://chatgpt.com/backend-api/codex"
-  :models-path "/models?client_version=0.104.0"
-  :model "gpt-5.4"
-  :models '("gpt-5.4-mini" "gpt-5.3-codex")
+  :models-path #'lispm-codex-models-path
+  :model "gpt-6.3-astra"
+  :models '("gpt-6.2-sol" "gpt-6.2-astra" "gpt-6.1-sol" "gpt-6.1-terra"
+            "gpt-6-astra" "gpt-6-sol" "gpt-6-luna")
   :features '(streaming reasoning-effort max-completion-tokens stream-usage)
   :client-id (lambda () lispm-codex-oauth-client-id)
   :scope "openid profile email offline_access"
@@ -303,8 +338,9 @@
   :api 'openai
   :base-url "https://api.githubcopilot.com"
   :models-path "/models"
-  :model "gpt-4o"
-  :models '("claude-sonnet-4.5" "o3-mini" "gemini-2.5-pro")
+  :model "gpt-6.3-astra"
+  :models '("gpt-6.2-sol" "claude-opus-5.6" "claude-sonnet-5.6" "claude-fable-5.2"
+            "claude-haiku-5.5" "gemini-4-carbon" "gemini-4-neon" "gemini-helium")
   :features '(streaming stream-usage)
   :client-id (lambda () lispm-copilot-oauth-client-id)
   :scope "read:user"
@@ -355,8 +391,8 @@
   :flow 'pkce-code-paste
   :api 'anthropic
   :base-url "https://api.anthropic.com"
-  :model "claude-opus-5-5"
-  :models '("claude-sonnet-4-5-20250929" "claude-haiku-4-5-20251001")
+  :model "claude-opus-5-6"
+  :models '("claude-sonnet-5-6" "claude-fable-5-2" "claude-haiku-5-5")
   :features '(streaming adaptive-thinking fallbacks eager-input tool-errors)
   :client-id (lambda () lispm-claude-oauth-client-id)
   :scope "org:create_api_key user:profile user:inference"
@@ -408,8 +444,8 @@ Falls back to environment variable `LISPM_ANTIGRAVITY_OAUTH_CLIENT_SECRET'."
   :flow 'pkce-loopback
   :api 'openai
   :base-url "https://generativelanguage.googleapis.com/v1beta/openai"
-  :model "gemini-2.5-pro"
-  :models '("gemini-2.5-flash" "gemini-3.1-pro-preview")
+  :model "gemini-4-carbon"
+  :models '("gemini-4-neon" "gemini-helium" "gemini-3.8-flash" "gemini-3.5-flash-lite")
   :features '(streaming stream-usage)
   :client-id (lambda ()
                (or (lispm-oauth-nonempty lispm-antigravity-oauth-client-id)

@@ -900,15 +900,20 @@ its session transcript so every live agent appears once."
     (when-let* ((agent (lispm--buffer-agent buffer)))
       (lispm-agent-status-record agent))))
 
-(defun lispm--agent-changed (agent)
-  "Keep AGENT's chat view tagged, unarchive on user turns, and notify lists."
+(defun lispm--agent-changed (agent &optional status)
+  "Update AGENT's tags and archive state, indicating STATUS changes to lists."
   (when (lispm-agent-p agent)
     (let ((view (lispm-agent-view agent)))
-      (when (buffer-live-p view)
-        (with-current-buffer view (lispm--tag-buffer))))
-    (when (and (lispm-agent-busy-p agent) (lispm-agent-attended agent))
-      (lispm-agents-user-wrote 'lispm (lispm-agent-id agent)))
-    (run-hooks 'lispm-agents-changed-hook)))
+      (when (buffer-live-p view) (with-current-buffer view (lispm--tag-buffer)))
+      (when (and (lispm-agent-busy-p agent) (lispm-agent-attended agent))
+        (lispm-agents-user-wrote 'lispm (lispm-agent-id agent)))
+      (let ((lispm-agents-status-buffer
+             (and status (if (buffer-live-p view) view (lispm-agent-buffer agent)))))
+        (run-hooks 'lispm-agents-changed-hook)))))
+
+(defun lispm--agent-state-changed (agent)
+  "Notify lists of a state transition for AGENT, keeping title changes separate."
+  (lispm--agent-changed agent t))
 
 (defun lispm--merkle-worktree (directory)
   "Resolve an isolated Merkle fork workspace DIRECTORY to its origin project.
@@ -967,7 +972,7 @@ Returns `(:root ORIGIN :label LABEL)' when DIRECTORY sits inside
 (add-hook 'lispm-chat-mode-hook #'lispm--tag-buffer)
 (add-hook 'lispm-session-mode-hook #'lispm--tag-buffer)
 (add-hook 'lispm-agents-status-functions #'lispm--agent-buffer-status)
-(add-hook 'lispm-state-change-functions #'lispm--agent-changed)
+(add-hook 'lispm-state-change-functions #'lispm--agent-state-changed)
 (add-hook 'lispm-title-change-functions #'lispm--agent-changed)
 
 ;; The editor's agents get LispM's tools whenever they are about.

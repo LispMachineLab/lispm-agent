@@ -29,6 +29,7 @@
 
 ;;; Code:
 
+(require 'browse-url)
 (require 'cl-lib)
 (require 'subr-x)
 (require 'url-util)
@@ -55,23 +56,69 @@
         (list :state 'no-key
               :message (lispm-tr "Not signed in to %s subscription." short)))))))
 
+(defun lispm-oauth-flows--builtin-browser-fn-p (fn)
+  "Return non-nil when FN is an Emacs built-in browser handler."
+  (and (symbolp fn)
+       (or (eq (get fn 'browse-url-browser-kind) 'internal)
+           (memq fn '(lispm-browser-browse-url
+                      xwidget-webkit-browse-url
+                      eww-browse-url)))))
+
+(defun lispm-oauth-builtin-browser-p ()
+  "Return non-nil when `browse-url-browser-function' uses a built-in browser."
+  (let ((handler (bound-and-true-p browse-url-browser-function)))
+    (cond
+     ((symbolp handler)
+      (lispm-oauth-flows--builtin-browser-fn-p handler))
+     ((consp handler)
+      (let ((fallback (or (cdr (assoc "." handler))
+                          (cdr (assq t handler)))))
+        (if fallback
+            (lispm-oauth-flows--builtin-browser-fn-p fallback)
+          (cl-some (lambda (entry)
+                     (and (consp entry)
+                          (lispm-oauth-flows--builtin-browser-fn-p (cdr entry))))
+                   handler))))
+     (t nil))))
+
+(defun lispm-oauth-flows--browse-url (url external-browser)
+  "Open URL in the configured browser, or external browser when EXTERNAL-BROWSER."
+  (if external-browser
+      (let ((secondary (bound-and-true-p browse-url-secondary-browser-function)))
+        (if (and (functionp secondary)
+                 (not (lispm-oauth-flows--builtin-browser-fn-p secondary)))
+            (funcall secondary url)
+          (browse-url-default-browser url)))
+    (browse-url url)))
+
 (defun lispm-oauth-flows--backend-actions (name)
   "Offer Sign In / Sign Out actions for OAuth subscription backend NAME."
   (let ((backend (and name (alist-get name lispm-backends))))
     (when-let* ((provider (lispm-oauth-provider-for-backend name backend)))
       (let ((id (lispm-oauth-provider-id provider))
-            (short (lispm-oauth-provider-short-name provider)))
+            (short (lispm-oauth-provider-short-name provider))
+            (builtin-p (lispm-oauth-builtin-browser-p)))
         (if (and (lispm-oauth-authenticated-p id)
                  (not (lispm-oauth-auth-error id)))
-            (list (list (lispm-tr "Re-authenticate %s…" short)
-                        (lambda () (lispm-oauth-login id :register nil))
-                        (lispm-tr "Start a new %s subscription OAuth login." short))
-                  (list (lispm-tr "Sign Out of %s" short)
-                        (lambda () (lispm-oauth-logout id))
-                        (lispm-tr "Remove stored %s subscription OAuth tokens." short)))
-          (list (list (lispm-tr "Sign In with %s…" short)
-                      (lambda () (lispm-oauth-login id :register nil))
-                      (lispm-tr "Sign in with your %s subscription." short))))))))
+            (append
+             (list (list (lispm-tr "Re-authenticate %s…" short)
+                         (lambda () (lispm-oauth-login id :register nil))
+                         (lispm-tr "Start a new %s subscription OAuth login." short)))
+             (when builtin-p
+               (list (list (lispm-tr "Re-authenticate %s in External Browser…" short)
+                           (lambda () (lispm-oauth-login id :register nil :external-browser t))
+                           (lispm-tr "Start a new %s subscription OAuth login in the system browser." short))))
+             (list (list (lispm-tr "Sign Out of %s" short)
+                         (lambda () (lispm-oauth-logout id))
+                         (lispm-tr "Remove stored %s subscription OAuth tokens." short))))
+          (append
+           (list (list (lispm-tr "Sign In with %s…" short)
+                       (lambda () (lispm-oauth-login id :register nil))
+                       (lispm-tr "Sign in with your %s subscription." short)))
+           (when builtin-p
+             (list (list (lispm-tr "Sign In with External Browser…")
+                         (lambda () (lispm-oauth-login id :register nil :external-browser t))
+                         (lispm-tr "Sign in with your %s subscription in the system browser." short))))))))))
 
 (add-hook 'lispm-backend-status-functions #'lispm-oauth-flows--backend-status)
 (add-hook 'lispm-backend-action-functions #'lispm-oauth-flows--backend-actions)
@@ -295,7 +342,7 @@
           (when (and (not noninteractive) (fboundp 'kill-new))
             (kill-new user-code))
           (when (lispm-oauth-flows--open-browser-p (plist-get state :no-browser))
-            (browse-url verify-url))
+            (lispm-oauth-flows--browse-url verify-url (plist-get state :external-browser)))
           (lispm-oauth-flows--notify
            on-status
            (lispm-tr "Open %s and confirm code %s (waiting for authorization…)"
@@ -470,7 +517,7 @@ the authorization code with REDIRECT-URI for login STATE."
                                      (when (functionp on-complete) (funcall on-complete nil msg)))))))
             (when (lispm-oauth-flows--open-browser-p (plist-get state :no-browser))
               (condition-case nil
-                  (browse-url auth-url)
+                  (lispm-oauth-flows--browse-url auth-url (plist-get state :external-browser))
                 (error nil)))
             (lispm-oauth-flows--notify
              on-status
@@ -495,7 +542,7 @@ the authorization code with REDIRECT-URI for login STATE."
     (plist-put state :code-verifier (car pkce))
     (plist-put state :oauth-state oauth-state)
     (when (lispm-oauth-flows--open-browser-p (plist-get state :no-browser))
-      (browse-url auth-url))
+      (lispm-oauth-flows--browse-url auth-url (plist-get state :external-browser)))
     (lispm-oauth-flows--notify
      on-status
      (lispm-tr "Open %s and paste the authorization code for %s." auth-url short))
@@ -526,13 +573,16 @@ the authorization code with REDIRECT-URI for login STATE."
 
 ;;;###autoload
 (cl-defun lispm-oauth-login (provider-id &key on-status on-complete
-                                         (register t) activate no-browser pasted-code)
+                                         (register t) activate no-browser
+                                         external-browser pasted-code)
   "Sign in to registered OAuth subscription PROVIDER-ID.
 ON-STATUS receives progress strings; ON-COMPLETE receives `(TOKENS ERR)'.
 When REGISTER is non-nil, ensures PROVIDER-ID is in `lispm-backends'.
 When ACTIVATE is non-nil, selects PROVIDER-ID as the active backend.
-NO-BROWSER suppresses opening a browser; PASTED-CODE supplies the code
-non-interactively for `pkce-code-paste' flows."
+NO-BROWSER suppresses opening a browser; EXTERNAL-BROWSER opens the
+authorization URL in the system's external browser instead of Emacs's
+built-in browser; PASTED-CODE supplies the code non-interactively for
+`pkce-code-paste' flows."
   (interactive
    (progn
      (lispm-oauth-flows--ensure-providers)
@@ -553,6 +603,7 @@ non-interactively for `pkce-code-paste' flows."
                         :register register
                         :activate activate
                         :no-browser no-browser
+                        :external-browser external-browser
                         :pasted-code pasted-code)))
       (lispm-oauth-flows--notify
        on-status

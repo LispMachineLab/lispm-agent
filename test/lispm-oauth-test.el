@@ -676,5 +676,100 @@
                                      (append (alist-get 'content it) nil))))
                      input))))
 
+(ert-deftest lispm-oauth-external-browser-option-and-form-button ()
+  "Built-in browser configs expose Sign In with External Browser and route to system browser."
+  ;; 1. Built-in browser detection across direct symbols and alists.
+  (let ((browse-url-browser-function #'lispm-browser-browse-url))
+    (should (lispm-oauth-builtin-browser-p)))
+  (let ((browse-url-browser-function #'xwidget-webkit-browse-url))
+    (should (lispm-oauth-builtin-browser-p)))
+  (let ((browse-url-browser-function #'eww-browse-url))
+    (should (lispm-oauth-builtin-browser-p)))
+  (let ((browse-url-browser-function #'browse-url-default-browser))
+    (should-not (lispm-oauth-builtin-browser-p)))
+  (let ((browse-url-browser-function '(("." . lispm-browser-browse-url))))
+    (should (lispm-oauth-builtin-browser-p)))
+  (let ((browse-url-browser-function '(("." . browse-url-default-browser))))
+    (should-not (lispm-oauth-builtin-browser-p)))
+  ;; 2. External-browser helper uses secondary non-builtin or default browser.
+  (let ((opened nil))
+    (cl-letf (((symbol-function 'browse-url)
+               (lambda (url &rest _) (push (cons 'default url) opened)))
+              ((symbol-function 'browse-url-default-browser)
+               (lambda (url &rest _) (push (cons 'external url) opened))))
+      (let ((browse-url-secondary-browser-function #'browse-url-default-browser))
+        (lispm-oauth-flows--browse-url "https://example.test/auth" nil)
+        (lispm-oauth-flows--browse-url "https://example.test/auth" t))
+      (should (equal (nreverse opened)
+                     '((default . "https://example.test/auth")
+                       (external . "https://example.test/auth"))))))
+  ;; 3. Backend actions and form button appear only when built-in browser is set.
+  (lispm-oauth-test--with-temp-store
+    (let ((lispm-backends '((codex-subscription :api openai
+                                                :url "https://chatgpt.com/backend-api/codex"
+                                                :model "gpt-5.4"
+                                                :key lispm-codex-oauth-token
+                                                :oauth-provider codex-subscription))))
+      (let ((browse-url-browser-function #'lispm-browser-browse-url))
+        (let ((labels (mapcar #'car (lispm-oauth-flows--backend-actions 'codex-subscription))))
+          (should (member "Sign In with External Browser…" labels)))
+        (let ((buf (lispm-backend-form 'codex-subscription)))
+          (unwind-protect
+              (with-current-buffer buf
+                (should (string-search "Sign In with External Browser…" (buffer-string))))
+            (kill-buffer buf))))
+      (let ((browse-url-browser-function #'browse-url-default-browser))
+        (let ((labels (mapcar #'car (lispm-oauth-flows--backend-actions 'codex-subscription))))
+          (should-not (member "Sign In with External Browser…" labels)))
+        (let ((buf (lispm-backend-form 'codex-subscription)))
+          (unwind-protect
+              (with-current-buffer buf
+                (should-not (string-search "Sign In with External Browser…" (buffer-string))))
+            (kill-buffer buf)))))))
+
+(ert-deftest lispm-oauth-rotom-preset-models-and-auto-fetch ()
+  "OAuth presets provide Rotom-style default models before login and auto-fetch on sign-in."
+  ;; 1. Built-in defaults are populated before OAuth sign-in across all 6 providers.
+  (let ((codex (cdr (assq 'codex-subscription lispm-backend-presets)))
+        (grok (cdr (assq 'grok-subscription lispm-backend-presets)))
+        (qwen (cdr (assq 'qwen-subscription lispm-backend-presets)))
+        (copilot (cdr (assq 'copilot-subscription lispm-backend-presets)))
+        (claude (cdr (assq 'claude-subscription lispm-backend-presets)))
+        (ag (cdr (assq 'antigravity-subscription lispm-backend-presets))))
+    (should (equal (plist-get codex :model) "gpt-6.3-astra"))
+    (should (member "gpt-6.2-sol" (plist-get codex :models)))
+    (should (equal (plist-get grok :model) "grok-4.7"))
+    (should (equal (plist-get qwen :model) "qwen3.6-plus"))
+    (should (equal (plist-get copilot :model) "gpt-6.3-astra"))
+    (should (member "claude-opus-5.6" (plist-get copilot :models)))
+    (should (equal (plist-get claude :model) "claude-opus-5-6"))
+    (should (member "claude-sonnet-5-6" (plist-get claude :models)))
+    (should (equal (plist-get ag :model) "gemini-4-carbon"))
+    (should (member "gemini-4-neon" (plist-get ag :models)))
+    ;; Dynamic Codex models-path resolves cleanly via lispm-api-models-url.
+    (let ((lispm-codex-client-version "0.180.0"))
+      (should (equal (lispm-api-models-url codex)
+                     "https://chatgpt.com/backend-api/codex/models?client_version=0.180.0"))))
+  ;; 2. OAuth login completion automatically triggers Fetch Models in the form.
+  (lispm-oauth-test--with-temp-store
+    (let ((lispm-backends '((codex-subscription :api openai-responses
+                                                :url "https://chatgpt.com/backend-api/codex"
+                                                :model "gpt-6.1-sol"
+                                                :key lispm-codex-oauth-token
+                                                :oauth-provider codex-subscription)))
+          (fetched-for nil))
+      (let ((buf (lispm-backend-form 'codex-subscription)))
+        (unwind-protect
+            (with-current-buffer buf
+              (cl-letf (((symbol-function 'lispm-oauth-login)
+                         (lambda (_id &rest args)
+                           (let ((cb (plist-get args :on-complete)))
+                             (funcall cb (lispm-oauth-tokens-create :access-token "tok") nil))))
+                        ((symbol-function 'lispm-backend-form-fetch-models)
+                         (lambda (&optional name) (setq fetched-for (or name 'new)))))
+                (lispm-backend-form-oauth-login 'codex-subscription)
+                (should (eq fetched-for 'codex-subscription))))
+          (kill-buffer buf))))))
+
 (provide 'lispm-oauth-test)
 ;;; lispm-oauth-test.el ends here
