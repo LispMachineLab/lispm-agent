@@ -654,5 +654,75 @@
           (should (lispm-request-body agent)))
       (lispm-control-plane-reset))))
 
+(ert-deftest lispm-control-plane-tool-call-hook-parity-and-no-double-count ()
+  "Kernel-hosted and editor-hosted tools emit start/finish hooks once per call."
+  (lispm-test-env
+    (unwind-protect
+        (let* ((lispm-control-plane-mode 'kernel)
+               (lispm-api-function #'lispm-api-stream)
+               (sent nil)
+               (lispm-control-plane-send-function (lambda (_rt form) (push form sent)))
+               (observed nil)
+               (lispm-tool-call-functions
+                (list (lambda (_agent phase tool _input result errorp)
+                        (push (list (bound-and-true-p lispm-current-call)
+                                    phase
+                                    (if (lispm-tool-p tool) (lispm-tool-name tool) tool)
+                                    result
+                                    (and errorp t))
+                              observed))))
+               (agent (lispm-start 'assistant project))
+               (id (lispm-agent-id agent)))
+          (lispm-control-plane-session agent t nil)
+          ;; 1. Kernel-hosted tool (ok + error) and editor-hosted tool in one step.
+          (lispm-control-plane-handle-frame
+           nil
+           `(turn-event ,id
+                        (:seq 1 :epoch 1 :turn-id "t1" :step 1 :type :step-response
+                              :stop-reason "tool_use"
+                              :usage (:input-tokens 1 :output-tokens 1)
+                              :blocks ((:type :tool-use :id "c-ok" :name "run_shell"
+                                              :input ((command . "echo hi")))
+                                       (:type :tool-use :id "c-err" :name "run_shell"
+                                              :input ((command . "false")))
+                                       (:type :tool-use :id "c-ed" :name "list_buffers"
+                                              :input nil)))))
+          ;; Editor-hosted effect runs via `lispm-tool-invoke' without double-counting.
+          (lispm-control-plane-handle-frame
+           nil
+           `(editor-effect-request
+             ,id 99 :list-buffers
+             (:call-id "c-ed" :tool "list_buffers" :input-json "{}")
+             :timeout 5))
+          ;; Kernel reports tool results (including a duplicate replay of c-ok).
+          (dolist (ev '((:seq 2 :epoch 1 :turn-id "t1" :step 1 :type :tool-result
+                              :call-id "c-ok" :tool "run_shell" :result "hi\n" :is-error nil)
+                        (:seq 3 :epoch 1 :turn-id "t1" :step 1 :type :tool-result
+                              :call-id "c-err" :tool "run_shell" :result "exit 1" :is-error t)
+                        (:seq 4 :epoch 1 :turn-id "t1" :step 1 :type :tool-result
+                              :call-id "c-ed" :tool "list_buffers" :result "ok" :is-error nil)
+                        (:seq 5 :epoch 1 :turn-id "t1" :step 1 :type :tool-result
+                              :call-id "c-ok" :tool "run_shell" :result "hi\n" :is-error nil)))
+            (lispm-control-plane-handle-frame nil `(turn-event ,id ,ev)))
+          (let ((log (nreverse observed)))
+            (should (equal log
+                           '(("c-ok" start "run_shell" nil nil)
+                             ("c-err" start "run_shell" nil nil)
+                             ("c-ed" start "list_buffers" nil nil)
+                             ("c-ok" finish "run_shell" "hi\n" nil)
+                             ("c-err" finish "run_shell" "exit 1" t)
+                             ("c-ed" finish "list_buffers" "ok" nil)))))
+          ;; 2. Headless kernel session (no agent buffer) also emits start/finish.
+          (setq observed nil)
+          (lispm-control-plane-handle-frame
+           nil
+           '(turn-event "headless-1"
+                        (:seq 1 :epoch 1 :turn-id "t1" :step 1 :type :tool-result
+                              :call-id "c-hl" :tool "run_shell" :result "done" :is-error nil)))
+          (should (equal (nreverse observed)
+                         '(("c-hl" start "run_shell" nil nil)
+                           ("c-hl" finish "run_shell" "done" nil)))))
+      (lispm-control-plane-reset))))
+
 (provide 'lispm-control-plane-test)
 ;;; lispm-control-plane-test.el ends here

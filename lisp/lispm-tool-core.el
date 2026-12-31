@@ -543,12 +543,13 @@ must not leave half done, so quitting is inhibited meanwhile."
             (quit nil)
             (error
              (message "LispM: reverting changed buffers: %S" err))))))
-    (with-demoted-errors "LispM: tool call hook: %S"
-      (let ((lispm-current-agent agent)
-            (lispm-current-call (or call-id (bound-and-true-p lispm-current-call)))
-            (default-directory (if agent (lispm-principal-root agent) default-directory)))
-        (run-hook-with-args 'lispm-tool-call-functions
-                            agent 'finish tool input text errorp)))
+    (unless lispm-tool-call-hooks-managed
+      (with-demoted-errors "LispM: tool call hook: %S"
+        (let ((lispm-current-agent agent)
+              (lispm-current-call (or call-id (bound-and-true-p lispm-current-call)))
+              (default-directory (if agent (lispm-principal-root agent) default-directory)))
+          (run-hook-with-args 'lispm-tool-call-functions
+                              agent 'finish tool input text errorp))))
     (apply done text errorp (and images (list images)))))
 
 (declare-function tramp-dissect-file-name "tramp")
@@ -581,6 +582,7 @@ runs."
   (let* ((inhibit-quit t)
          (agent lispm-current-agent)
          (call-id (bound-and-true-p lispm-current-call))
+         (hooks-managed lispm-tool-call-hooks-managed)
          (running t)
          (called nil)
          (result nil)
@@ -593,10 +595,13 @@ runs."
                        (setq called t)
                        (if running
                            (setq result args)
-                         (run-at-time 0 nil #'apply #'lispm-tools--deliver
-                                      done agent tool args)))))))
-    (with-demoted-errors "LispM: tool call hook: %S"
-      (run-hook-with-args 'lispm-tool-call-functions agent 'start tool input nil nil))
+                         (run-at-time 0 nil
+                                      (lambda ()
+                                        (let ((lispm-tool-call-hooks-managed hooks-managed))
+                                          (apply #'lispm-tools--deliver done agent tool args))))))))))
+    (unless hooks-managed
+      (with-demoted-errors "LispM: tool call hook: %S"
+        (run-hook-with-args 'lispm-tool-call-functions agent 'start tool input nil nil)))
     (condition-case err
         ;; What the tool says is for the model: in English, though it
         ;; reach a function that speaks to the user too.
@@ -610,6 +615,48 @@ runs."
     (setq running nil)
     (when result
       (apply #'lispm-tools--deliver done agent tool result))))
+
+(defun lispm-tool-emit-tracked-hook (table agent phase call-id tool-or-name input &optional result errorp)
+  "Emit `lispm-tool-call-functions' for CALL-ID at PHASE (`start' or `finish').
+TABLE is a hash table keyed by CALL-ID that deduplicates notifications
+across control planes so each call emits at most one `start' and one
+`finish'.  AGENT may be nil for headless sessions."
+  (when call-id
+    (let* ((rec (or (gethash call-id table) (list :tool nil :input nil)))
+           (tool (or (plist-get rec :tool)
+                     (and (stringp tool-or-name) (lispm-get-tool tool-or-name))
+                     tool-or-name))
+           (eff-input (or (plist-get rec :input) input))
+           (eff-agent (and (lispm-agent-p agent) agent)))
+      (when (and (eq phase 'finish) (not (plist-get rec :started)))
+        (lispm-tool-emit-tracked-hook table eff-agent 'start call-id tool eff-input)
+        (setq rec (or (gethash call-id table) rec)))
+      (unless (plist-get rec (if (eq phase 'start) :started :finished))
+        (setq rec (plist-put (plist-put (plist-put rec :tool tool) :input eff-input)
+                             (if (eq phase 'start) :started :finished) t))
+        (puthash call-id rec table)
+        (with-demoted-errors "LispM: tool call hook: %S"
+          (let ((lispm-current-agent eff-agent)
+                (lispm-current-call call-id)
+                (default-directory (if eff-agent (lispm-principal-root eff-agent) default-directory)))
+            (run-hook-with-args 'lispm-tool-call-functions
+                                eff-agent phase tool eff-input
+                                (and (eq phase 'finish) result)
+                                (and (eq phase 'finish) errorp))))))))
+
+(defun lispm-tool-invoke-tracked (table call-id tool input done)
+  "Invoke TOOL on INPUT with DONE, avoiding duplicate hooks recorded in TABLE.
+When CALL-ID is already marked `:started' in TABLE by an outer control
+plane, suppress duplicate `lispm-tool-call-functions' emissions from
+`lispm-tool-invoke'; otherwise record it as emitted so later replays do
+not double-count."
+  (let* ((hooked (and call-id (gethash call-id table)))
+         (already-started (and hooked (plist-get hooked :started)))
+         (lispm-tool-call-hooks-managed already-started)
+         (lispm-current-call (or call-id (bound-and-true-p lispm-current-call))))
+    (when (and call-id (not already-started))
+      (puthash call-id (list :tool tool :input input :started t :finished t) table))
+    (lispm-tool-invoke tool input done)))
 
 (defun lispm-tool-preview-text (tool input &optional callback)
   "What calling TOOL with INPUT would do, as a string, or nil.
