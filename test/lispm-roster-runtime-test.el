@@ -134,6 +134,46 @@
         (should (equal (plist-get (car events) :request-id) id))
         (should (eq (plist-get (car events) :type) 'request-settled))))))
 
+(ert-deftest lispm-test-collab-request-ended-settles-one-request ()
+  "Settling one unanswered peer request leaves sibling requests and peer live."
+  (let* ((lispm-collab--requests nil)
+         (events nil)
+         (a-answers nil)
+         (b-answers nil)
+         (c-answers nil)
+         (peer (lispm-peer-create :name "fixture" :deliver #'ignore))
+         (other (lispm-peer-create :name "other" :deliver #'ignore)))
+    (cl-letf (((symbol-function 'lispm-emit-change)
+               (lambda (_subject _fields &optional event)
+                 (when event (push event events)))))
+      (lispm-ask-peer peer "task A" "caller"
+                      (lambda (&rest args) (push args a-answers)) :id "A")
+      (lispm-ask-peer peer "task B" "caller"
+                      (lambda (&rest args) (push args b-answers)) :id "B")
+      (lispm-ask-peer peer "task C" "caller"
+                      (lambda (&rest args) (push args c-answers)) :id "C")
+      ;; Wrong peer cannot settle B.
+      (should-not (lispm-collab-request-ended other "B"))
+      (should (= (length (lispm-collab-pending-requests)) 3))
+      ;; Settle A without a reply; B and C stay pending.
+      (should (lispm-collab-request-ended peer "A" "turn finished without reply"))
+      (should-not (lispm-collab-request-ended peer "A"))
+      (should (equal a-answers '(("turn finished without reply" t))))
+      (should (= (length (lispm-collab-pending-requests)) 2))
+      (should (equal (plist-get (car events) :request-id) "A"))
+      (should (plist-get (car events) :ended))
+      ;; Late reply for A signals an error and does not touch B.
+      (should-error (lispm-peer-reply peer "A" "late"))
+      (should (null b-answers))
+      ;; Successful reply for C immediately before finalization wins.
+      (lispm-peer-reply peer "C" "done C")
+      (should-not (lispm-collab-request-ended peer "C"))
+      (should (equal c-answers '(("done C"))))
+      ;; B can still be replied to normally while peer stays live.
+      (lispm-peer-reply peer "B" "done B")
+      (should (equal b-answers '(("done B"))))
+      (should-not (lispm-collab-pending-requests)))))
+
 (ert-deftest lispm-test-roster-peer-asks-lispm ()
   "A peer's Rn follows the request into LispM's mailbox and its reply event."
   (lispm-test-with-peers
