@@ -184,5 +184,39 @@
     (should (equal "string" (alist-get 'type property)))
     (should-not (member "request_id" (append (alist-get 'required schema) nil)))))
 
+(ert-deftest lispm-collab-routes-empty-request-id-ignored ()
+  "An empty string request_id is treated as absent, not as a route lookup."
+  (lispm-test-env
+    (let* ((caller (lispm-start 'assistant project))
+           (other (lispm-start 'assistant project))
+           (sent nil))
+      (cl-letf (((symbol-function 'lispm-tell)
+                 (lambda (agent text &rest props)
+                   (push (list agent text props) sent))))
+        (lispm-collab-send caller (lispm-agent-name other) "hello" "")
+        (should (= (length sent) 1))
+        (should (eq (caar sent) other))))))
+
+(ert-deftest lispm-collab-routes-non-agent-caller-signals-clean-error ()
+  "A non-agent caller using request-id routing gets a clear error, not a type crash."
+  (lispm-test-env
+    (let ((err (should-error
+                (lispm-collab-send "external-peer" "q12345678-0000-0000-0000-000000000000" "hi"))))
+      (should (eq (car err) 'error))
+      (should (string-match-p "native agent caller" (cadr err))))))
+
+(ert-deftest lispm-collab-routes-mismatch-does-not-spawn-character ()
+  "A mismatched character name with request_id fails before spawning a character agent."
+  (lispm-test-env
+    (let* ((caller (lispm-start 'assistant project))
+           (helper (lispm-start 'assistant project))
+           (req "q12345678-1111-2222-3333-444444444444")
+           (spawned nil))
+      (lispm-collab-route-record caller req helper)
+      (cl-letf (((symbol-function 'lispm-collab--character-agent)
+                 (lambda (&rest _) (setq spawned t) nil)))
+        (should-error (lispm-collab-send caller "Ada" "hi" req))
+        (should-not spawned)))))
+
 (provide 'lispm-collab-routes-test)
 ;;; lispm-collab-routes-test.el ends here
