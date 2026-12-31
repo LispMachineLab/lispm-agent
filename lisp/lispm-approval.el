@@ -30,6 +30,7 @@
 (require 'lispm-core)
 (require 'lispm-agents)
 (require 'lispm-transcript)
+(require 'lispm-transcript-resume)
 (require 'lispm-tools)
 (require 'lispm-inbox)
 (require 'lispm-session)
@@ -326,7 +327,9 @@ looked up when a call runs."
   (when (and (eq (lispm-agent-state agent) 'idle)
              (zerop (hash-table-count (lispm-agent-pending agent))))
     (pcase-let* ((`(,queued . ,running) (lispm-inbox-take agent))
-                 (parsed (lispm-transcript-parse))
+                 ;; Even a completed turn may owe its reply to a caller.
+                 (parsed (and (or running (lispm-transcript-resume-pending-p))
+                              (lispm-transcript-parse)))
                  (calls (plist-get parsed :pending-calls))
                  (condition (plist-get parsed :condition)))
       (dolist (entry queued)
