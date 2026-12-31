@@ -8,6 +8,10 @@
 (require 'lispm-transcript-page)
 (require 'lispm-session)
 (require 'lispm-util)
+(defvar lispm-chat-open-function)
+(declare-function lispm-session-fork-at-point "lispm-session-fork" (&optional pos isolate))
+(declare-function lispm-review "lispm-approval" ())
+(declare-function lispm-abort "lispm-approval" ())
 (declare-function lispm-context-edit-start "lispm-context-edit"
                   (source beg end &optional agent))
 
@@ -25,6 +29,11 @@ Raw Org editing and review commands remain available."
 (defcustom lispm-transcript-reader-preview-chars 4096
   "Maximum characters read for a requested message preview."
   :type 'natnum :group 'lispm-transcript-reader)
+
+(defface lispm-transcript-reader-link
+  '((t (:box nil :underline t :inherit default)))
+  "Unboxed navigation links, including in monochrome desktops."
+  :group 'lispm-transcript-reader)
 
 (defvar-local lispm-transcript-reader-source nil)
 (defvar-local lispm-transcript-reader-page nil)
@@ -67,12 +76,18 @@ The bounded page scan runs here, not inside source change hooks."
 (defvar lispm-transcript-reader-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
-    (define-key map (kbd "g") #'lispm-transcript-reader-refresh)
-    (define-key map (kbd "p") #'lispm-transcript-reader-older)
-    (define-key map (kbd "l") #'lispm-transcript-reader-latest)
-    (define-key map (kbd "o") #'lispm-transcript-reader-open-source)
-    (define-key map (kbd "e") #'lispm-transcript-reader-edit-context)
     map))
+
+(define-key lispm-transcript-reader-mode-map (kbd "g") #'lispm-transcript-reader-refresh)
+(define-key lispm-transcript-reader-mode-map (kbd "p") #'lispm-transcript-reader-older)
+(define-key lispm-transcript-reader-mode-map (kbd "l") #'lispm-transcript-reader-latest)
+(define-key lispm-transcript-reader-mode-map (kbd "o") #'lispm-transcript-reader-open-source)
+(define-key lispm-transcript-reader-mode-map (kbd "e") #'lispm-transcript-reader-edit-context)
+(define-key lispm-transcript-reader-mode-map (kbd "f") #'lispm-transcript-reader-fork)
+(define-key lispm-transcript-reader-mode-map (kbd "C-c C-f") #'lispm-transcript-reader-fork)
+(define-key lispm-transcript-reader-mode-map (kbd "C-c C-x f") #'lispm-transcript-reader-fork)
+(define-key lispm-transcript-reader-mode-map (kbd "C-c C-y") #'lispm-transcript-reader-review)
+(define-key lispm-transcript-reader-mode-map (kbd "C-c C-k") #'lispm-transcript-reader-abort)
 
 (define-derived-mode lispm-transcript-reader-mode special-mode "Transcript"
   "Read a bounded transcript page.  RET expands a message; o opens raw Org.
@@ -82,6 +97,7 @@ Reading alone never changes source or model context.
 Review/fork/resume remain in the source.  Drafts require explicit apply."
   (add-hook 'kill-buffer-hook #'lispm-transcript-reader--cancel-timer nil t)
   (setq-local truncate-lines nil)
+  (setq-local display-line-numbers nil)
   (setq-local lispm-desktop-conversation-buffer t)
   (setq-local revert-buffer-function
               (lambda (&rest _) (lispm-transcript-reader-refresh))))
@@ -116,8 +132,19 @@ Counts describe change notifications, not messages or tokens."
   (unless (lispm-transcript-page-current-p lispm-transcript-reader-page)
     (user-error "Source changed; press g before using these positions")))
 
+(defconst lispm-transcript-reader-link-map
+  (let ((map (copy-keymap button-map)))
+    ;; Do not enter mouse-drag-region on press: it can consume the release
+    ;; before the link's explicit mouse-1 action gets a chance to run.
+    (define-key map [down-mouse-1] #'ignore)
+    (define-key map [mouse-1] #'push-button)
+    map)
+  "Explicit left-click support for reader links on desktop surfaces.")
+
 (defun lispm-transcript-reader--button (label action &rest properties)
-  (apply #'insert-text-button label 'action action 'follow-link t properties))
+  (apply #'insert-text-button label 'action action 'follow-link t
+         'keymap lispm-transcript-reader-link-map
+         'face 'lispm-transcript-reader-link properties))
 
 (defun lispm-transcript-reader--render (before)
   (unless (buffer-live-p lispm-transcript-reader-source)
@@ -140,7 +167,7 @@ Counts describe change notifications, not messages or tokens."
                     (buffer-name lispm-transcript-reader-source)))
     (insert (if before "[History page — automatic tail-follow paused]\n"
               "[Latest page — tail-follow only when idle at end]\n")
-            "RET preview | p older | l latest | g refresh | e public draft | o raw Org\n\n")
+            "RET preview | p older | l latest | g refresh | f fork | e public draft | o raw Org\n\n")
     (lispm-transcript-reader--button "Refresh" (lambda (_) (lispm-transcript-reader-refresh)))
     (insert "   ")
     (lispm-transcript-reader--button "Latest" (lambda (_) (lispm-transcript-reader-latest)))
@@ -153,21 +180,93 @@ Counts describe change notifications, not messages or tokens."
     (insert "\n\n")
     (when (plist-get page :partial-start)
       (insert "[Page begins inside a long record; older pages continue toward its heading.]\n\n"))
-    (dolist (entry (plist-get page :entries))
-      (lispm-transcript-reader--button
-       (concat "+ " (plist-get entry :title))
-       #'lispm-transcript-reader--expand 'entry entry)
-      (when (eq (plist-get entry :kind) 'assistant)
-        (insert "  ")
-        (lispm-transcript-reader--button "[tools]" #'lispm-transcript-reader--tools
-                                        'tool-entry entry))
-      (insert "  ")
-      (lispm-transcript-reader--button "[source]" #'lispm-transcript-reader--source-button
-                                      'source-position (plist-get entry :start))
-      (insert "\n\n"))
+    (let (pending)
+      (dolist (entry (plist-get page :entries))
+        (let ((text (when (memq (plist-get entry :kind) '(user summary assistant))
+                      (let ((lispm-transcript-reader-preview-chars 4096))
+                        (condition-case nil
+                            (lispm-transcript-reader--public-preview entry)
+                          (user-error nil))))))
+          (if (and (eq (plist-get entry :kind) 'assistant)
+                   (or (null text) (string-empty-p (string-trim text))))
+              (push entry pending)
+            (when pending
+              (lispm-transcript-reader--process-summary (nreverse pending))
+              (setq pending nil))
+            (lispm-transcript-reader--message entry text))))
+      (when pending
+        (lispm-transcript-reader--process-summary (nreverse pending))))
     (unless (plist-get page :entries)
       (insert "No top-level heading in this bounded page. Use Older page or raw Org.\n"))
     (goto-char (point-min))))
+
+(defun lispm-transcript-reader--message (entry text)
+  "Insert public ENTRY with TEXT directly readable and secondary actions."
+  (lispm-transcript-reader--button
+   (concat "+ " (plist-get entry :title))
+   #'lispm-transcript-reader--expand 'entry entry)
+  (when (eq (plist-get entry :kind) 'assistant)
+    (insert "  ")
+    (lispm-transcript-reader--button "[tools]" #'lispm-transcript-reader--tools
+                                     'tool-entry entry))
+  (insert "  ")
+  (lispm-transcript-reader--button "[source]" #'lispm-transcript-reader--source-button
+                                   'source-position (plist-get entry :start))
+  (insert "  ")
+  (lispm-transcript-reader--button
+   "[fork]" #'lispm-transcript-reader--fork-button 'fork-entry entry)
+  (insert "\n")
+  (when text
+    (insert text)
+    (unless (string-suffix-p "\n" text) (insert "\n"))
+    (when (>= (length text) 4096)
+      (insert "[正文较长，按 o 阅读完整原文。]\n")))
+  (insert "\n"))
+
+(defun lispm-transcript-reader--process-summary (entries)
+  "Insert one collapsed navigation summary for execution ENTRIES."
+  (lispm-transcript-reader--button
+   (format "工具执行过程（%d 条记录，点击查看） [tools]" (length entries))
+   #'lispm-transcript-reader--process 'process-entries entries
+   'tool-entry (car entries) 'entry (car entries))
+  (insert "\n\n"))
+
+(defun lispm-transcript-reader--process (button)
+  "Show bounded per-record tool navigation for a collapsed process BUTTON."
+  ;; Tool output or an incoming chat message may have appended since this
+  ;; summary was drawn. Refresh safe append-only pages before using offsets.
+  (unless (lispm-transcript-page-current-p lispm-transcript-reader-page)
+    (unless (and lispm-transcript-reader--dirty
+                 lispm-transcript-reader--append-only)
+      (user-error "历史内容已修改，请按 g 刷新后重新选择执行过程"))
+    (let* ((entry (car (button-get button 'process-entries)))
+           (key (list (plist-get entry :start) (plist-get entry :title))))
+      (lispm-transcript-reader-refresh)
+      (setq button (lispm-transcript-reader--entry-button key))
+      (unless (and button (button-get button 'process-entries))
+        (user-error "页面已更新，请重新选择执行过程"))))
+  (lispm-transcript-reader--check)
+  (let ((entries (button-get button 'process-entries))
+        (inhibit-read-only t))
+    (when lispm-transcript-reader--preview
+      (delete-region (nth 1 lispm-transcript-reader--preview)
+                     (nth 2 lispm-transcript-reader--preview)))
+    (save-excursion
+      (goto-char (button-end button))
+      (forward-line 1)
+      (let ((start (point)))
+        (cl-loop for entry in entries for index from 1 do
+                 (lispm-transcript-reader--button
+                  (format "  执行记录 %d [tools]" index)
+                  #'lispm-transcript-reader--tools 'tool-entry entry
+                  'tool-owner (button-start button))
+                 (insert "  ")
+                 (lispm-transcript-reader--button
+                  "原文" #'lispm-transcript-reader--source-button
+                  'source-position (plist-get entry :start))
+                 (insert "\n"))
+        (setq lispm-transcript-reader--preview
+              (list (button-start button) start (point) 'process))))))
 
 (defun lispm-transcript-reader--public-preview (entry)
   "Read bounded public text for ENTRY, including canonical Reply blocks.
@@ -317,6 +416,66 @@ Use the existing single-preview slot so total rendered detail stays bounded."
 (defun lispm-transcript-reader--source-button (button)
   (lispm-transcript-reader-open-source (button-get button 'source-position)))
 
+(defun lispm-transcript-reader--fork-entry (entry &optional isolate)
+  "Fork `lispm-transcript-reader-source' at ENTRY's source heading.
+With ISOLATE non-nil, materialize an isolated Merkle workspace."
+  (unless (buffer-live-p lispm-transcript-reader-source)
+    (user-error "Transcript source was closed; reopen from Conversation"))
+  (unless (lispm-transcript-page-current-p lispm-transcript-reader-page)
+    (unless (and lispm-transcript-reader--dirty
+                 lispm-transcript-reader--append-only)
+      (user-error "Source changed; press g before forking"))
+    (let ((key (list (plist-get entry :start) (plist-get entry :title))))
+      (lispm-transcript-reader-refresh)
+      (let ((button (lispm-transcript-reader--entry-button key)))
+        (unless button
+          (user-error "Page updated; reselect the message to fork"))
+        (setq entry (button-get button 'entry)))))
+  (lispm-transcript-reader--check)
+  (let ((pos (plist-get entry :start)))
+    (unless (integerp pos)
+      (user-error "Place point on a message entry to fork"))
+    (require 'lispm-session-fork)
+    (let ((forked (with-current-buffer lispm-transcript-reader-source
+                    (lispm-session-fork-at-point pos isolate))))
+      (pop-to-buffer (if (and (boundp 'lispm-chat-open-function)
+                              (functionp lispm-chat-open-function))
+                         (funcall lispm-chat-open-function forked)
+                       (lispm-session-buffer forked)))
+      forked)))
+
+(defun lispm-transcript-reader--fork-button (button)
+  "Fork the session at the message entry associated with BUTTON."
+  (lispm-transcript-reader--fork-entry (button-get button 'fork-entry) current-prefix-arg))
+
+(defun lispm-transcript-reader-fork (&optional isolate)
+  "Fork the conversation at the message entry at point.
+With prefix argument ISOLATE, isolate the fork in a hidden Merkle workspace."
+  (interactive "P")
+  (let* ((anchor (lispm-transcript-reader--anchor (point)))
+         (button (and anchor (lispm-transcript-reader--entry-button (car anchor))))
+         (entry (and button (button-get button 'entry))))
+    (unless entry
+      (user-error "Place point on a message entry to fork"))
+    (lispm-transcript-reader--fork-entry entry isolate)))
+
+(defun lispm-transcript-reader-review ()
+  "Open the source transcript and review any pending tool approval."
+  (interactive)
+  (lispm-transcript-reader-open-source)
+  (when (fboundp 'lispm-review)
+    (lispm-review)))
+
+(defun lispm-transcript-reader-abort ()
+  "Abort the running turn in the source transcript's session."
+  (interactive)
+  (unless (buffer-live-p lispm-transcript-reader-source)
+    (user-error "Transcript source was closed"))
+  (with-current-buffer lispm-transcript-reader-source
+    (if (fboundp 'lispm-abort)
+        (lispm-abort)
+      (user-error "Abort command is not available"))))
+
 (defun lispm-transcript-reader-edit-context ()
   "Draft an edit to the public message at point, not the execution log.
 Only complete bounded User/Summary bodies or canonical Reply blocks qualify.
@@ -404,11 +563,15 @@ sources.  Arbitrary edits deliberately discard anchors and expansion state."
                         (save-restriction (widen) (point-max))))))
     (when-let* ((button (and expanded
                             (lispm-transcript-reader--entry-button expanded))))
-      (if (eq preview-kind 'tools)
-          (let ((tools (next-button (button-end button))))
+      (if (eq preview-kind 'process)
+          (lispm-transcript-reader--process button)
+        (if (eq preview-kind 'tools)
+          (let ((tools (if (button-get button 'tool-entry)
+                           button
+                         (next-button (button-end button)))))
             (when (and tools (button-get tools 'tool-entry))
               (lispm-transcript-reader--tools tools)))
-        (lispm-transcript-reader--expand button)))
+        (lispm-transcript-reader--expand button))))
     (if-let* ((button (and anchor
                           (lispm-transcript-reader--entry-button (car anchor)))))
         (goto-char (min (point-max) (+ (button-start button) (cadr anchor))))

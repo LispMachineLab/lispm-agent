@@ -4,6 +4,38 @@
 (require 'lispm-transcript-reader)
 (require 'lispm-office)
 
+(ert-deftest lispm-transcript-reader-test-collapsed-process-readable-dialogue ()
+  (with-temp-buffer
+    (let ((source (current-buffer)) (view (generate-new-buffer " *process-test*")))
+      (insert "* User\nQuestion\n* Assistant\n** DONE one\n"
+              "* Assistant\n** DONE two\n* Assistant\n** Reply\nAnswer\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (should (string-match-p "Question" (buffer-string)))
+            (should (string-match-p "Answer" (buffer-string)))
+            (should (= 1 (how-many "工具执行过程" (point-min) (point-max))))
+            (search-forward "工具执行过程")
+            (lispm-transcript-reader--process (button-at (1- (point))))
+            (should (string-match-p "执行记录 2" (buffer-string)))
+            (let ((b (lispm-transcript-reader--entry-button
+                      (car (lispm-transcript-reader--anchor (point))))))
+              (should (eq #'ignore
+                          (lookup-key (button-get b 'keymap) [down-mouse-1])))
+              (should (eq #'push-button
+                          (lookup-key (button-get b 'keymap) [mouse-1])))
+              (with-current-buffer source
+                (goto-char (point-max)) (insert "More public text\n"))
+              (setq lispm-transcript-reader--dirty t
+                    lispm-transcript-reader--append-only t)
+              (lispm-transcript-reader--process b)
+              (should (lispm-transcript-page-current-p lispm-transcript-reader-page)))
+            (lispm-transcript-reader-refresh)
+            (should (eq 'process (nth 3 lispm-transcript-reader--preview))))
+        (kill-buffer view)))))
+
 (ert-deftest lispm-transcript-reader-test-navigation-and-preview-boundaries ()
   (with-temp-buffer
     (let ((source (current-buffer))
@@ -14,6 +46,8 @@
             (lispm-transcript-reader-mode)
             (setq lispm-transcript-reader-source source)
             (lispm-transcript-reader--render nil)
+            (should-not display-line-numbers)
+            (should (string-match-p "Public question" (buffer-string)))
             (should (search-forward "[Latest page" nil t))
             (should (search-forward "g refresh" nil t))
             (should (search-forward "Refresh" nil t))
@@ -138,7 +172,7 @@
               (lispm-transcript-reader--drain view)
               (should-not lispm-transcript-reader--dirty)
               (should (= (point) (point-max)))
-              (should (string-match-p "+ Assistant" (buffer-string)))
+              (should (string-match-p "工具执行过程" (buffer-string)))
               ;; A scrolled-back reader keeps its text and point unchanged.
               (goto-char (point-min))
               (let ((text (buffer-string)))
@@ -198,7 +232,9 @@
               (lispm-transcript-reader--expand (button-at (1- (point))))
               (goto-char (point-min)) (search-forward "+ Assistant")
               (lispm-transcript-reader--expand (button-at (1- (point))))
-              (should-not (string-match-p "First public text" (buffer-string)))
+              ;; The first record keeps its default excerpt, but its expanded
+              ;; detail must be gone when the second record is expanded.
+              (should (= 1 (how-many "First public text" (point-min) (point-max))))
               (should (string-match-p "Second public text" (buffer-string)))
               (goto-char (point-min)) (search-forward "Second public")
               (let ((anchor (lispm-transcript-reader--anchor (point))))
@@ -357,5 +393,45 @@
             (let ((text (lispm-transcript-reader--public-preview entry)))
               (should (string-match-p "Public fixture" text))
               (should-not (string-match-p "Hidden\\|nested\\|malformed" text)))))))))
+
+(ert-deftest lispm-transcript-reader-test-fork-and-session-keys ()
+  "Fork buttons and keyboard shortcuts target the selected source heading."
+  (with-temp-buffer
+    (let* ((source (current-buffer))
+           (view (generate-new-buffer " *reader-fork-test*"))
+           (second-start nil)
+           (calls nil)
+           (opened nil)
+           (lispm-chat-open-function (lambda (agent) (setq opened agent) source)))
+      (insert "* User\nFirst turn\n")
+      (setq second-start (point))
+      (insert "* Assistant\n** Reply\nSecond turn\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (should (eq (key-binding (kbd "f")) #'lispm-transcript-reader-fork))
+            (should (eq (key-binding (kbd "C-c C-f")) #'lispm-transcript-reader-fork))
+            (should (eq (key-binding (kbd "C-c C-x f")) #'lispm-transcript-reader-fork))
+            (should (eq (key-binding (kbd "C-c C-y")) #'lispm-transcript-reader-review))
+            (should (eq (key-binding (kbd "C-c C-k")) #'lispm-transcript-reader-abort))
+            (cl-letf (((symbol-function 'lispm-session-fork-at-point)
+                       (lambda (&optional pos isolate)
+                         (push (list (current-buffer) pos isolate) calls)
+                         'forked-agent))
+                      ((symbol-function 'pop-to-buffer) #'ignore))
+              (goto-char (point-min))
+              (search-forward "+ Assistant")
+              (search-forward "[fork]")
+              (lispm-transcript-reader--fork-button (button-at (1- (point))))
+              (should (equal (car calls) (list source second-start nil)))
+              (should (eq opened 'forked-agent))
+              ;; Keyboard `f` with prefix arg isolates the fork at point's entry.
+              (goto-char (point-min))
+              (search-forward "Second turn")
+              (lispm-transcript-reader-fork '(4))
+              (should (equal (car calls) (list source second-start '(4))))))
+        (kill-buffer view)))))
 
 (provide 'lispm-transcript-reader-test)
