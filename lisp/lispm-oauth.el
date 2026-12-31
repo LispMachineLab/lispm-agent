@@ -824,6 +824,32 @@ an asynchronous background refresh runs."
 
 ;;;; Backend Registration & Settings Integration
 
+(defun lispm-oauth-ready-p (provider-id)
+  "Return non-nil when PROVIDER-ID is signed in and has no active auth error."
+  (and (lispm-oauth-get-provider provider-id)
+       (lispm-oauth-authenticated-p provider-id)
+       (not (lispm-oauth-auth-error provider-id))))
+
+(defun lispm-oauth-preset-entries ()
+  "Return `lispm-backend-presets' alist entries for all registered OAuth providers."
+  (mapcar (lambda (p)
+            (cons (lispm-oauth-provider-id p)
+                  (append (list :label (lispm-oauth-provider-label p)
+                                :api (or (lispm-oauth-provider-api p) 'openai)
+                                :url (lispm-oauth-provider-base-url p)
+                                :model (lispm-oauth-provider-model p)
+                                :models (copy-sequence (lispm-oauth-provider-models p))
+                                :features (copy-sequence (lispm-oauth-provider-features p))
+                                :max-tokens nil
+                                :key (lispm-oauth-provider-key-fn p)
+                                :oauth-provider (lispm-oauth-provider-id p)
+                                :key-source 'oauth)
+                          (when-let* ((mp (lispm-oauth-provider-models-path p)))
+                            (list :models-path mp))
+                          (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
+                            (list :headers hdrs)))))
+          (lispm-oauth-list-providers)))
+
 (defun lispm-oauth-backend-spec (provider-id)
   "Return the default `lispm-backends' plist for registered PROVIDER-ID."
   (let ((p (or (lispm-oauth-get-provider provider-id)

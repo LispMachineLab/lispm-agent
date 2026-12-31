@@ -50,8 +50,8 @@
     (openrouter :label "OpenRouter"
                 :api openai
                 :url "https://openrouter.ai/api/v1"
-                :model "anthropic/claude-sonnet-4.5"
-                :models ("openai/gpt-5.4" "google/gemini-2.5-pro" "deepseek/deepseek-v3.2")
+                :model "anthropic/claude-sonnet-5.6"
+                :models ("openai/gpt-6.3-astra" "google/gemini-4-carbon" "deepseek/deepseek-v3.2")
                 :max-tokens nil)
     (deepseek :label "DeepSeek"
               :api openai
@@ -62,33 +62,17 @@
     (gemini :label "Google Gemini"
             :api openai
             :url "https://generativelanguage.googleapis.com/v1beta/openai"
-            :model "gemini-2.5-pro"
-            :models ("gemini-2.5-flash")
+            :model "gemini-4-carbon"
+            :models ("gemini-4-neon" "gemini-helium" "gemini-3.8-flash")
             :max-tokens nil)
     (xai :label ,(lispm-tr-noop "xAI Grok (API Key)")
          :api openai
          :url "https://api.x.ai/v1"
-         :model "grok-4.6"
-         :models ("grok-build-0.1" "grok-4.5" "grok-4.3" "grok-4.20-0309-reasoning")
+         :model "grok-4.7"
+         :models ("grok-4.6" "grok-4.5" "grok-4.3" "grok-4.1-fast")
          :key-env "XAI_API_KEY"
          :max-tokens nil)
-    ,@(mapcar (lambda (p)
-                (cons (lispm-oauth-provider-id p)
-                      (append (list :label (lispm-oauth-provider-label p)
-                                    :api (or (lispm-oauth-provider-api p) 'openai)
-                                    :url (lispm-oauth-provider-base-url p)
-                                    :model (lispm-oauth-provider-model p)
-                                    :models (copy-sequence (lispm-oauth-provider-models p))
-                                    :features (copy-sequence (lispm-oauth-provider-features p))
-                                    :max-tokens nil
-                                    :key (lispm-oauth-provider-key-fn p)
-                                    :oauth-provider (lispm-oauth-provider-id p)
-                                    :key-source 'oauth)
-                              (when-let* ((mp (lispm-oauth-provider-models-path p)))
-                                (list :models-path mp))
-                              (when-let* ((hdrs (lispm-oauth-provider-headers-fn p)))
-                                (list :headers hdrs)))))
-              (lispm-oauth-list-providers))
+    ,@(lispm-oauth-preset-entries)
     (ollama :label ,(lispm-tr-noop "Ollama (local)")
             :api openai
             :url "http://localhost:11434/v1"
@@ -138,7 +122,9 @@
          'key-env (or (plist-get props :key-env) "")
          'probe-status "")
         (lispm-ui-form-set-candidates
-         'models (delete-dups (delq nil (cons (plist-get props :model) preset-models))))))))
+         'models (delete-dups (delq nil (cons (plist-get props :model) preset-models))))
+        (when (lispm-oauth-ready-p preset)
+          (lispm-backend-form-fetch-models))))))
 
 (defun lispm-backend-form--key-source (backend)
   "How BACKEND's key comes, as its form's key-source."
@@ -456,8 +442,9 @@ backend.  Signal an error when the source needs something that is missing."
                          (and oauth (lispm-oauth-provider-models-path oauth)))))
        (list :models-path mp)))))
 
-(defun lispm-backend-form-oauth-login (&optional existing-name)
-  "Start OAuth subscription sign-in for the current form buffer."
+(defun lispm-backend-form-oauth-login (&optional existing-name external-browser)
+  "Start OAuth subscription sign-in for EXISTING-NAME in the current form buffer.
+When EXTERNAL-BROWSER is non-nil, open the login page in the system browser."
   (interactive)
   (let* ((buf (current-buffer))
          (oauth (or (lispm-backend-form--current-oauth-provider existing-name)
@@ -468,16 +455,21 @@ backend.  Signal an error when the source needs something that is missing."
     (lispm-oauth-login
      expected-id
      :register nil
+     :external-browser external-browser
      :on-status (lambda (text)
                   (when (buffer-live-p buf)
                     (with-current-buffer buf
                       (let ((cur (lispm-backend-form--current-oauth-provider existing-name)))
                         (when (and cur (eq (lispm-oauth-provider-id cur) expected-id))
                           (lispm-ui-form-set 'probe-status text))))))
-     :on-complete (lambda (_tokens _err)
+     :on-complete (lambda (tokens err)
                     (when (buffer-live-p buf)
                       (with-current-buffer buf
-                        (setq lispm-backend-form--login-active nil)))))))
+                        (setq lispm-backend-form--login-active nil)
+                        (when (and tokens (not err))
+                          (let ((cur (lispm-backend-form--current-oauth-provider existing-name)))
+                            (when (and cur (eq (lispm-oauth-provider-id cur) expected-id))
+                              (lispm-backend-form-fetch-models existing-name))))))))))
 
 (defun lispm-backend-form-oauth-logout (&optional existing-name)
   "Sign out of the OAuth subscription for the current form buffer."
@@ -602,10 +594,14 @@ says, once it is valid."
              (oauth-auth :type buttons
                          :label ,(lispm-tr "Account")
                          :when ,(lambda (values) (eq (alist-get 'key-source values) 'oauth))
-                         :buttons ((,(lispm-tr "Sign In…") .
-                                    ,(lambda () (lispm-backend-form-oauth-login name)))
-                                   (,(lispm-tr "Sign Out") .
-                                    ,(lambda () (lispm-backend-form-oauth-logout name))))
+                         :buttons ,(append
+                                    `((,(lispm-tr "Sign In…") .
+                                       ,(lambda () (lispm-backend-form-oauth-login name))))
+                                    (when (lispm-oauth-builtin-browser-p)
+                                      `((,(lispm-tr "Sign In with External Browser…") .
+                                         ,(lambda () (lispm-backend-form-oauth-login name t)))))
+                                    `((,(lispm-tr "Sign Out") .
+                                       ,(lambda () (lispm-backend-form-oauth-logout name)))))
                          :help ,(lispm-backend-form--oauth-help name))
              (probe :type buttons
                     :buttons ((,(lispm-tr "Fetch Models") .
