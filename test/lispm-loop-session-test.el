@@ -413,6 +413,36 @@ already running, unless the agent's tools grow on purpose
                                     :title)
                          "Pond poems")))))))
 
+(ert-deftest lispm-test-transcript-body-escapes-nul ()
+  "A NUL in tool output is recorded visibly, keeping the session textual."
+  (let ((body (lispm-transcript-body "before\0after 中文")))
+    (should-not (string-search "\0" body))
+    (should (string-search "before\\0after 中文" body))))
+
+(ert-deftest lispm-test-session-with-nul-reads-as-utf8 ()
+  "Opening a session whose tool output has a NUL still decodes it as UTF-8."
+  (lispm-test-env
+    (let ((file (expand-file-name "sessions/nul.org" lispm-directory)))
+      (make-directory (file-name-directory file) t)
+      (let ((coding-system-for-write 'utf-8-unix))
+        (with-temp-file file
+          (insert "#+lispm_agent: assistant@test\n"
+                  "#+lispm_id: 20261231-143642-dae2\n"
+                  "#+lispm_role: assistant\n"
+                  "#+lispm_root: " project "\n"
+                  "* User\n中文内容\n* Assistant\n"
+                  "*** Result\n#+begin_example\nbefore\0after\n#+end_example\n")))
+      ;; A plain visit detects the NUL and reads the file as binary.
+      (with-current-buffer (let ((coding-system-for-read 'no-conversion))
+                             (find-file-noselect file))
+        (should (eq (coding-system-base buffer-file-coding-system) 'no-conversion)))
+      (let ((buffer (lispm--find-session-file file)))
+        (with-current-buffer buffer
+          (should (eq (coding-system-base buffer-file-coding-system) 'utf-8))
+          (should (string-search "中文内容" (buffer-string)))
+          (should (string-search "before\0after" (buffer-string))))
+        (kill-buffer buffer)))))
+
 (ert-deftest lispm-test-resume-suspended-calls ()
   "A session saved mid-turn resumes its calls from the transcript.
 A call awaiting approval can still be approved; a running call, whose

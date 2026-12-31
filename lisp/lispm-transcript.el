@@ -169,8 +169,8 @@ Keys are strings without the prefix, such as \"id\" or \"root\"."
         (nreverse keywords)))))
 
 (defun lispm-transcript-body (text)
-  "TEXT as a section body that `lispm-transcript--text' reads back exactly."
-  (concat (org-escape-code-in-string text) "\n"))
+  "TEXT as a section body for `lispm-transcript--text', escaping NUL as \\0."
+  (concat (org-escape-code-in-string (string-replace "\0" "\\0" text)) "\n"))
 
 (defun lispm-transcript-section (title text)
   "A top-level section with heading TITLE and body TEXT."
