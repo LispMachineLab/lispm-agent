@@ -90,4 +90,70 @@
               (should (string-match-p "+ User" (buffer-string)))))
         (kill-buffer reader)))))
 
+(ert-deftest lispm-transcript-reader-test-deferred-tail-and-scroll-back ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((source (current-buffer))
+            (view (generate-new-buffer " *tail-reader-test*")))
+        (insert "* User\nInitial\n")
+        (unwind-protect
+            (progn
+              (with-current-buffer view
+                (lispm-transcript-reader-mode)
+                (setq lispm-transcript-reader-source source)
+                (lispm-transcript-reader--render nil))
+              (setq lispm-transcript-reader--views (list view))
+              (add-hook 'after-change-functions #'lispm-transcript-reader--changed nil t)
+              (switch-to-buffer view)
+              (goto-char (point-max))
+              (with-current-buffer source
+                (goto-char (point-max))
+                (insert "* Assistant\nNew reply\n"))
+              (should lispm-transcript-reader--dirty)
+              (lispm-transcript-reader--drain view)
+              (should-not lispm-transcript-reader--dirty)
+              (should (= (point) (point-max)))
+              (should (string-match-p "+ Assistant" (buffer-string)))
+              ;; A scrolled-back reader keeps its text and point unchanged.
+              (goto-char (point-min))
+              (let ((text (buffer-string)))
+                (with-current-buffer source
+                  (goto-char (point-max)) (insert "* User\nNext\n"))
+                (lispm-transcript-reader--drain view)
+                (should lispm-transcript-reader--dirty)
+                (should (equal text (buffer-string)))
+                (should (= (point) (point-min))))
+              ;; Arbitrary history edits never qualify for automatic refresh.
+              (lispm-transcript-reader-latest)
+              (goto-char (point-max))
+              (with-current-buffer source
+                (goto-char (point-min)) (insert "Edited "))
+              (lispm-transcript-reader--drain view)
+              (should lispm-transcript-reader--dirty)
+              (should-not lispm-transcript-reader--append-only)
+              (should-error (lispm-transcript-reader--check) :type 'user-error))
+          (kill-buffer view))))))
+
+(ert-deftest lispm-transcript-reader-test-hidden-change-no-timer ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *hidden-reader-test*")))
+      (insert "* User\nInitial\n")
+      (unwind-protect
+          (progn
+            (with-current-buffer view
+              (lispm-transcript-reader-mode)
+              (setq lispm-transcript-reader-source source)
+              (lispm-transcript-reader--render nil))
+            (setq lispm-transcript-reader--views (list view))
+            (add-hook 'after-change-functions #'lispm-transcript-reader--changed nil t)
+            (cl-letf (((symbol-function 'lispm-transcript-page)
+                       (lambda (&rest _) (ert-fail "Scan in change hook"))))
+              (goto-char (point-max))
+              (dotimes (_ 100) (insert "x")))
+            (with-current-buffer view
+              (should (= lispm-transcript-reader--pending-changes 100))
+              (should-not lispm-transcript-reader--timer)))
+        (kill-buffer view)))))
+
 (provide 'lispm-transcript-reader-test)

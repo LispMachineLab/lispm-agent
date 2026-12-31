@@ -51,10 +51,18 @@ exposing non-public content blocks. Tool details remain available through the
 existing source workflow. Sources, source narrowing and source point are unchanged.
 
 Repeated tab navigation reuses the same view without parsing or rendering. Source
-changes mark it dirty; g or l explicitly refreshes a bounded region. This initial
-slice does NOT yet implement automatic append display, tail-follow/new-item counts,
-per-record tool expansions, stable entry IDs across arbitrary rewrites, or a
-versioned edit/apply/rollback UI. They remain explicit follow-up milestones of #57.
+changes only record dirty state and a change-notification count (not a message
+count). Visible views coalesce append notifications with a 150ms idle timer. A
+bounded latest-page refresh occurs only if every window displaying that view is
+at its end, the view is on the latest page, no preview is open, and all pending
+changes are pure end insertions. Hidden views do not schedule refresh work.
+Historical edits, scrolled-back windows and open previews retain their text and
+point and require explicit g/l refresh. Closing the view cancels pending timers.
+This is bounded page rebuilding, not stable per-entry incremental reconciliation.
+
+This slice does NOT yet implement per-record tool expansions, stable entry IDs
+across arbitrary rewrites, or a versioned edit/apply/rollback UI. They remain
+explicit follow-up milestones of #57.
 
 No HTML export, Org major mode, whole-document fontification or automatic preview
 is used by the reader. The Desktop conversation marker prevents document-preview
@@ -70,8 +78,8 @@ Office and Transcript regression tests are run alongside the new tests.
 
 * Next slices
 1. Add stable bounded subrecord metadata for public tool status/result display.
-2. Add append notifications with fixed visible-page work, tail-follow only at tail,
-   new-item indicator, and preserved expansion state on explicit refresh.
+2. Extend the bounded append/tail notification path with stable entry identity,
+   actual new-message counts and preserved expansion state on explicit refresh.
 3. Design a separate versioned context-change model: draft/diff/apply/discard,
    captured-request semantics, tool-pair validation and recoverable original facts.
    Do not silently redirect raw edits into a new overlay model.

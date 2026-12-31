@@ -29,6 +29,38 @@ Raw Org editing and review commands remain available."
 (defvar-local lispm-transcript-reader--dirty nil)
 (defvar-local lispm-transcript-reader--views nil)
 (defvar-local lispm-transcript-reader--preview nil)
+(defvar-local lispm-transcript-reader--latest nil)
+(defvar-local lispm-transcript-reader--append-only t)
+(defvar-local lispm-transcript-reader--pending-changes 0)
+(defvar-local lispm-transcript-reader--timer nil)
+
+(defun lispm-transcript-reader--cancel-timer ()
+  "Cancel this view's pending refresh, including when it is killed."
+  (when (timerp lispm-transcript-reader--timer)
+    (cancel-timer lispm-transcript-reader--timer))
+  (setq lispm-transcript-reader--timer nil))
+
+(defun lispm-transcript-reader--drain (view)
+  "Refresh VIEW once if it still displays the latest page at its tail.
+Hidden views, historical pages, edits and readers scrolled back never rerender.
+The bounded page scan runs here, not inside source change hooks."
+  (when (buffer-live-p view)
+    (with-current-buffer view
+      (lispm-transcript-reader--cancel-timer)
+      (let ((windows (get-buffer-window-list view nil t)))
+        (when (and lispm-transcript-reader--dirty
+                   lispm-transcript-reader--latest
+                   lispm-transcript-reader--append-only
+                   (not lispm-transcript-reader--preview)
+                   (buffer-live-p lispm-transcript-reader-source)
+                   windows
+                   (seq-every-p (lambda (window)
+                                  (= (window-point window) (point-max)))
+                                windows))
+          (lispm-transcript-reader--render nil)
+          (goto-char (point-max))
+          (dolist (window windows)
+            (set-window-point window (point-max))))))))
 
 (defvar lispm-transcript-reader-mode-map
   (let ((map (make-sparse-keymap)))
@@ -44,18 +76,35 @@ Raw Org editing and review commands remain available."
 p reads an older page; l returns to latest; g refreshes the current page.
 This view never changes the source or model context.  Use raw Org for existing
 context editing, review, fork and resume commands."
+  (add-hook 'kill-buffer-hook #'lispm-transcript-reader--cancel-timer nil t)
   (setq-local truncate-lines nil)
   (setq-local lispm-desktop-conversation-buffer t)
   (setq-local revert-buffer-function
               (lambda (&rest _) (lispm-transcript-reader-refresh))))
 
-(defun lispm-transcript-reader--changed (&rest _)
-  "Mark dependent views dirty without scanning or rebuilding them."
-  (dolist (view lispm-transcript-reader--views)
-    (when (buffer-live-p view)
-      (with-current-buffer view
-        (setq lispm-transcript-reader--dirty t)
-        (setq mode-line-process " [source changed; g refresh]")))))
+(defun lispm-transcript-reader--changed (beg end old-length)
+  "Record a source change without scanning it or rebuilding any view.
+Only insertions at the true source end are eligible for deferred tail-follow.
+Counts describe change notifications, not messages or tokens."
+  (let ((append-p (and (= old-length 0)
+                       (= end (save-restriction (widen) (point-max))))))
+    (dolist (view lispm-transcript-reader--views)
+      (when (buffer-live-p view)
+        (with-current-buffer view
+          (setq lispm-transcript-reader--dirty t
+                lispm-transcript-reader--append-only
+                (and lispm-transcript-reader--append-only append-p)
+                lispm-transcript-reader--pending-changes
+                (1+ lispm-transcript-reader--pending-changes)
+                mode-line-process
+                (format " [%d source changes; l latest / g refresh]"
+                        lispm-transcript-reader--pending-changes))
+          (when (and (< beg end) append-p
+                     (get-buffer-window view t)
+                     (not lispm-transcript-reader--timer))
+            (setq lispm-transcript-reader--timer
+                  (run-with-idle-timer 0.15 nil
+                                       #'lispm-transcript-reader--drain view))))))))
 
 (defun lispm-transcript-reader--check ()
   (unless (buffer-live-p lispm-transcript-reader-source)
@@ -73,8 +122,12 @@ context editing, review, fork and resume commands."
                                     lispm-transcript-reader-page-chars
                                     lispm-transcript-reader-page-entries))
         (inhibit-read-only t))
+    (lispm-transcript-reader--cancel-timer)
     (erase-buffer)
-    (setq lispm-transcript-reader-page page
+    (setq lispm-transcript-reader--latest (null before)
+          lispm-transcript-reader--append-only t
+          lispm-transcript-reader--pending-changes 0
+          lispm-transcript-reader-page page
           lispm-transcript-reader--dirty nil
           lispm-transcript-reader--preview nil
           mode-line-process nil)
