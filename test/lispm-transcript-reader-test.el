@@ -1,0 +1,93 @@
+;;; lispm-transcript-reader-test.el --- Reader regressions -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(require 'lispm-test-helpers)
+(require 'lispm-transcript-reader)
+(require 'lispm-office)
+
+(ert-deftest lispm-transcript-reader-test-reuse-and-tab-identity ()
+  (lispm-test-env
+    (save-window-excursion
+      (let* ((default-directory project)
+             (agent (lispm-start))
+             (chat (lispm-chat agent))
+             (lispm-transcript-reader-enabled t)
+             (window (selected-window))
+             (count (length (window-list)))
+             reader)
+        (switch-to-buffer chat)
+        (set-window-dedicated-p window t)
+        (unwind-protect
+            (progn
+              (setq reader (lispm-office--switch-to-transcript))
+              (should (derived-mode-p 'lispm-transcript-reader-mode))
+              (should-not (derived-mode-p 'org-mode))
+              (should buffer-read-only)
+              (goto-char (point-max))
+              (let ((pos (point)))
+                (lispm-office--switch-to-conversation)
+                (should (eq (current-buffer) chat))
+                (lispm-office--switch-to-office)
+                (should (eq (lispm-office--switch-to-transcript) reader))
+                (should (= pos (point))))
+              (should (eq lispm-session-agent agent))
+              (should (= count (length (window-list))))
+              (should (eq (window-dedicated-p window) t))
+              (lispm-transcript-reader-open-source)
+              (should (eq (current-buffer) (lispm-agent-buffer agent))))
+          (set-window-dedicated-p window nil)
+          (when (buffer-live-p reader) (kill-buffer reader)))))))
+
+(ert-deftest lispm-transcript-reader-test-warm-switch-no-scan ()
+  (lispm-test-env
+    (let* ((default-directory project)
+           (agent (lispm-start))
+           (reader (lispm-transcript-reader-buffer agent)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'lispm-transcript-page)
+                     (lambda (&rest _) (ert-fail "Repeated page scan")))
+                    ((symbol-function 'lispm-transcript-parse)
+                     (lambda (&rest _) (ert-fail "Request parsing"))))
+            (should (eq reader (lispm-transcript-reader-buffer agent)))
+            (lispm-in-session agent (insert "\n* User\nNew input\n"))
+            (should (buffer-local-value 'lispm-transcript-reader--dirty reader))
+            (should (eq reader (lispm-transcript-reader-buffer agent)))
+            (with-current-buffer reader
+              (should-error (lispm-transcript-reader--check) :type 'user-error)))
+        (kill-buffer reader)))))
+
+(ert-deftest lispm-transcript-reader-test-preview-does-not-show-structured-blocks ()
+  (with-temp-buffer
+    (let ((source (current-buffer)))
+      (insert "* Assistant\nPublic answer\n** Thinking\nHidden fixture\n")
+      (let ((view (generate-new-buffer " *reader-test*")))
+        (unwind-protect
+            (with-current-buffer view
+              (lispm-transcript-reader-mode)
+              (setq lispm-transcript-reader-source source)
+              (lispm-transcript-reader--render nil)
+              (goto-char (point-min))
+              (search-forward "+ Assistant")
+              (lispm-transcript-reader--expand (button-at (1- (point))))
+              (should (string-match-p "Public answer" (buffer-string)))
+              (should-not (string-match-p "Hidden fixture" (buffer-string))))
+          (kill-buffer view))))))
+
+(ert-deftest lispm-transcript-reader-test-close-reopen-and-refresh ()
+  (lispm-test-env
+    (let* ((default-directory project)
+           (agent (lispm-start))
+           (reader (lispm-transcript-reader-buffer agent)))
+      (kill-buffer reader)
+      (setq reader (lispm-transcript-reader-buffer agent))
+      (unwind-protect
+          (progn
+            (lispm-in-session agent (insert "\n* User\nLatest input\n"))
+            (with-current-buffer reader
+              (should lispm-transcript-reader--dirty)
+              (lispm-transcript-reader-latest)
+              (should-not lispm-transcript-reader--dirty)
+              (should (lispm-transcript-page-current-p lispm-transcript-reader-page))
+              (should (string-match-p "+ User" (buffer-string)))))
+        (kill-buffer reader)))))
+
+(provide 'lispm-transcript-reader-test)

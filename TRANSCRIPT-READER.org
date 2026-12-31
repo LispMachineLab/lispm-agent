@@ -1,0 +1,77 @@
+#+title: Lightweight Transcript reader — implementation and compatibility
+
+* Scope and enabling
+This is the opt-in reader slice of issue #57, not completion of its versioned
+context editor or automatic incremental rendering milestones.
+
+#+begin_src emacs-lisp
+(require 'lispm-transcript-reader)
+(setq lispm-transcript-reader-enabled t)
+#+end_src
+
+Transcript tabs then open a session-bound special-mode buffer. RET/click expands
+a bounded plain-text preview; p loads one older bounded page, l loads latest,
+g refreshes the displayed page, and o opens the authoritative editable Org.
+Disable the option to restore legacy Transcript navigation. Approval/review
+commands deliberately keep using raw Org regardless of the option.
+
+* Existing data path audit
+- lispm-session-buffer (lispm-session.el) owns the persisted Org source and
+  installs lispm-session-agent. The reader binds the same agent but never replaces
+  lispm-agent-buffer; runtime, approval and persistence retain their source.
+- lispm-in-session appends/changes source text and preserves raw-source followers.
+  The reader adds only an O(number-of-open-readers) dirty notification hook, with
+  no parsing or rendering in after-change-functions.
+- lispm--session-agent reconstructs identity when visiting a persisted session.
+  The reader is keyed by agent id and source identity, not Office desk selection.
+- lispm-session-fork-file / lispm-session-fork-at-point copy a stable raw prefix;
+  these remain accessed via Open raw Org at a source location. Reader buffers
+  are never valid fork or model-request sources.
+- lispm-transcript-parse reads Org and caches previously folded sections, with
+  lispm-transcript--note-change invalidating changed prefixes. It produces system,
+  messages and pending-call structure. lispm-turns-request.el consumes it in the
+  request-building path; lispm-runtime.el and lispm-approval.el also parse source.
+- Raw edits already affect subsequent model requests. :ignore: excludes a section;
+  :cleared: results retain the established replacement semantics. This patch does
+  not reinterpret these operations or introduce a second authoritative context.
+  Editing a historical outcome is not evidence that a command actually reran.
+
+* Reader boundary and performance
+lispm-transcript-page is a public metadata-only API. It searches at most a
+configured character window and returns at most a configured number of headings.
+It neither invokes the request parser nor copies message bodies. A page carries
+source identity, character tick and exclusive older cursor. Any source edit makes
+positions stale; buttons reject them until refresh. A long record may require
+several empty bounded pages to reach its heading, explicitly indicated in the UI.
+This is preferable to hiding an unbounded scan behind the first-open operation.
+
+One bounded message preview is displayed at a time. Structured assistant/tool
+subheadings and their contents are not rendered: this avoids accidentally
+exposing non-public content blocks. Tool details remain available through the
+existing source workflow. Sources, source narrowing and source point are unchanged.
+
+Repeated tab navigation reuses the same view without parsing or rendering. Source
+changes mark it dirty; g or l explicitly refreshes a bounded region. This initial
+slice does NOT yet implement automatic append display, tail-follow/new-item counts,
+per-record tool expansions, stable entry IDs across arbitrary rewrites, or a
+versioned edit/apply/rollback UI. They remain explicit follow-up milestones of #57.
+
+No HTML export, Org major mode, whole-document fontification or automatic preview
+is used by the reader. The Desktop conversation marker prevents document-preview
+routing. Tests enforce work bounds instead of claiming a latency based on synthetic
+wall-clock times. Interactive Genera/TTY performance and mouse smoke checks are
+still required before default enablement.
+
+* Validation
+ERT covers bounded scans on 1,000 records and a 2 MiB output, malformed headings,
+source tick invalidation, narrowing/point preservation, session/dedicated-window
+round trips, warm reuse without scans, and structured-block exclusion. Existing
+Office and Transcript regression tests are run alongside the new tests.
+
+* Next slices
+1. Add stable bounded subrecord metadata for public tool status/result display.
+2. Add append notifications with fixed visible-page work, tail-follow only at tail,
+   new-item indicator, and preserved expansion state on explicit refresh.
+3. Design a separate versioned context-change model: draft/diff/apply/discard,
+   captured-request semantics, tool-pair validation and recoverable original facts.
+   Do not silently redirect raw edits into a new overlay model.

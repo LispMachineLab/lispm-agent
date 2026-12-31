@@ -357,11 +357,15 @@ ARGUMENT edit edits the rules of the level Custom instead."
 When called from a chat buffer with header tabs active, switch in-place
 so Transcript behaves as a peer tab alongside Conversation and Office."
   (interactive (list lispm-chat-agent))
-  (let ((buffer (lispm-session-buffer agent)))
+  (let ((buffer (if (bound-and-true-p lispm-transcript-reader-enabled)
+                    (progn (require 'lispm-transcript-reader)
+                           (lispm-transcript-reader-buffer agent))
+                  (lispm-session-buffer agent))))
     (with-current-buffer buffer
       (when buffer-file-name
         (rename-buffer (file-name-nondirectory buffer-file-name) t))
-      (when (fboundp 'lispm-session-refresh-display)
+      (when (and (not (derived-mode-p 'lispm-transcript-reader-mode))
+                 (fboundp 'lispm-session-refresh-display))
         (lispm-session-refresh-display)))
     (if (and (derived-mode-p 'lispm-chat-mode)
              (bound-and-true-p lispm-office-enabled)
@@ -374,7 +378,8 @@ so Transcript behaves as a peer tab alongside Conversation and Office."
   (interactive)
   (let ((agent lispm-chat-agent)
         (id (lispm-chat-waiting)))
-    (lispm-chat-transcript agent)
+    (let ((lispm-transcript-reader-enabled nil))
+      (lispm-chat-transcript agent))
     (lispm-review-call agent id)))
 
 (defun lispm-chat-inspect (agent argument)

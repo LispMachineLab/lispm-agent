@@ -1,0 +1,198 @@
+;;; lispm-transcript-reader.el --- Lightweight session timeline -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+;;; Commentary:
+;; Opt-in reading UI.  The source remains the authoritative editable transcript.
+;; Only bounded metadata pages and explicitly requested bounded text are read.
+;;; Code:
+(require 'button)
+(require 'lispm-transcript-page)
+(require 'lispm-session)
+(require 'lispm-util)
+
+(defgroup lispm-transcript-reader nil "Lightweight transcript reading." :group 'lispm)
+(defcustom lispm-transcript-reader-enabled nil
+  "Use the lightweight reader for peer Transcript tabs.
+Raw Org editing and review commands remain available."
+  :type 'boolean :group 'lispm-transcript-reader)
+(defcustom lispm-transcript-reader-page-chars 65536
+  "Maximum source characters searched per timeline page."
+  :type 'natnum :group 'lispm-transcript-reader)
+(defcustom lispm-transcript-reader-page-entries 40
+  "Maximum headings shown per timeline page."
+  :type 'natnum :group 'lispm-transcript-reader)
+(defcustom lispm-transcript-reader-preview-chars 4096
+  "Maximum characters read for a requested message preview."
+  :type 'natnum :group 'lispm-transcript-reader)
+
+(defvar-local lispm-transcript-reader-source nil)
+(defvar-local lispm-transcript-reader-page nil)
+(defvar-local lispm-transcript-reader--dirty nil)
+(defvar-local lispm-transcript-reader--views nil)
+(defvar-local lispm-transcript-reader--preview nil)
+
+(defvar lispm-transcript-reader-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map special-mode-map)
+    (define-key map (kbd "g") #'lispm-transcript-reader-refresh)
+    (define-key map (kbd "p") #'lispm-transcript-reader-older)
+    (define-key map (kbd "l") #'lispm-transcript-reader-latest)
+    (define-key map (kbd "o") #'lispm-transcript-reader-open-source)
+    map))
+
+(define-derived-mode lispm-transcript-reader-mode special-mode "Transcript"
+  "Read a bounded transcript page.  RET expands a message; o opens raw Org.
+p reads an older page; l returns to latest; g refreshes the current page.
+This view never changes the source or model context.  Use raw Org for existing
+context editing, review, fork and resume commands."
+  (setq-local truncate-lines nil)
+  (setq-local lispm-desktop-conversation-buffer t)
+  (setq-local revert-buffer-function
+              (lambda (&rest _) (lispm-transcript-reader-refresh))))
+
+(defun lispm-transcript-reader--changed (&rest _)
+  "Mark dependent views dirty without scanning or rebuilding them."
+  (dolist (view lispm-transcript-reader--views)
+    (when (buffer-live-p view)
+      (with-current-buffer view
+        (setq lispm-transcript-reader--dirty t)
+        (setq mode-line-process " [source changed; g refresh]")))))
+
+(defun lispm-transcript-reader--check ()
+  (unless (buffer-live-p lispm-transcript-reader-source)
+    (user-error "Transcript source was closed; reopen from Conversation"))
+  (unless (lispm-transcript-page-current-p lispm-transcript-reader-page)
+    (user-error "Source changed; press g before using these positions")))
+
+(defun lispm-transcript-reader--button (label action &rest properties)
+  (apply #'insert-text-button label 'action action 'follow-link t properties))
+
+(defun lispm-transcript-reader--render (before)
+  (unless (buffer-live-p lispm-transcript-reader-source)
+    (user-error "Transcript source was closed"))
+  (let ((page (lispm-transcript-page lispm-transcript-reader-source before
+                                    lispm-transcript-reader-page-chars
+                                    lispm-transcript-reader-page-entries))
+        (inhibit-read-only t))
+    (erase-buffer)
+    (setq lispm-transcript-reader-page page
+          lispm-transcript-reader--dirty nil
+          lispm-transcript-reader--preview nil
+          mode-line-process nil)
+    (insert (format "Session: %s\nSource: %s\n\n"
+                    (if lispm-session-agent (lispm-agent-id lispm-session-agent) "unbound")
+                    (buffer-name lispm-transcript-reader-source)))
+    (lispm-transcript-reader--button "Latest" (lambda (_) (lispm-transcript-reader-latest)))
+    (insert "   ")
+    (when (plist-get page :older-before)
+      (lispm-transcript-reader--button "Older page" (lambda (_) (lispm-transcript-reader-older)))
+      (insert "   "))
+    (lispm-transcript-reader--button "Open / edit raw Org"
+                                    (lambda (_) (lispm-transcript-reader-open-source)))
+    (insert "\n\n")
+    (when (plist-get page :partial-start)
+      (insert "[Page begins inside a long record; older pages continue toward its heading.]\n\n"))
+    (dolist (entry (plist-get page :entries))
+      (lispm-transcript-reader--button
+       (concat "+ " (plist-get entry :title))
+       #'lispm-transcript-reader--expand 'entry entry)
+      (insert "  ")
+      (lispm-transcript-reader--button "[source]" #'lispm-transcript-reader--source-button
+                                      'source-position (plist-get entry :start))
+      (insert "\n\n"))
+    (unless (plist-get page :entries)
+      (insert "No top-level heading in this bounded page. Use Older page or raw Org.\n"))
+    (goto-char (point-min))))
+
+(defun lispm-transcript-reader--expand (button)
+  "Show bounded public message text, leaving structured blocks unrendered."
+  (lispm-transcript-reader--check)
+  (let* ((entry (button-get button 'entry))
+         (beg (plist-get entry :body))
+         (end (and beg (min (plist-get entry :end)
+                            (+ beg lispm-transcript-reader-preview-chars))))
+         (text (and beg
+                    (with-current-buffer lispm-transcript-reader-source
+                      (save-excursion
+                        (goto-char beg)
+                        ;; Never render structured assistant blocks (including
+                        ;; reasoning) or tool payloads as plain message text.
+                        (when (re-search-forward "^\\*\\* " end t)
+                          (setq end (match-beginning 0)))
+                        (buffer-substring-no-properties beg end)))))
+         (inhibit-read-only t))
+    (if (and lispm-transcript-reader--preview
+             (= (car lispm-transcript-reader--preview) (button-start button)))
+        (progn
+          (delete-region (nth 1 lispm-transcript-reader--preview)
+                         (nth 2 lispm-transcript-reader--preview))
+          (setq lispm-transcript-reader--preview nil))
+      ;; One preview at a time keeps the rendered view bounded.
+      (when lispm-transcript-reader--preview
+        (delete-region (nth 1 lispm-transcript-reader--preview)
+                       (nth 2 lispm-transcript-reader--preview)))
+      (let ((start (save-excursion (goto-char (button-end button))
+                                    (forward-line 1) (point))))
+        (save-excursion
+          (goto-char start)
+          (insert (or text "[Heading exceeds preview budget.]\n"))
+          (insert "\n[Bounded preview; open source for complete record and tools.]\n\n")
+          (setq lispm-transcript-reader--preview
+                (list (button-start button) start (point))))))))
+
+(defun lispm-transcript-reader--source-button (button)
+  (lispm-transcript-reader-open-source (button-get button 'source-position)))
+
+(defun lispm-transcript-reader-open-source (&optional position)
+  "Open the authoritative editable Org transcript at POSITION.
+Edits use the existing context semantics; this is not a detached copy."
+  (interactive)
+  (when position (lispm-transcript-reader--check))
+  (unless (buffer-live-p lispm-transcript-reader-source)
+    (user-error "Transcript source was closed"))
+  (lispm-switch-to-buffer-in-place lispm-transcript-reader-source)
+  (when position (goto-char position)))
+
+(defun lispm-transcript-reader-refresh ()
+  "Refresh only the current bounded page after an edit."
+  (interactive)
+  (let ((position (point))
+        (before (plist-get lispm-transcript-reader-page :end)))
+    (lispm-transcript-reader--render
+     (and (buffer-live-p lispm-transcript-reader-source)
+          (min before (with-current-buffer lispm-transcript-reader-source (point-max)))))
+    (goto-char (min position (point-max)))))
+
+(defun lispm-transcript-reader-older ()
+  "Read one older bounded page."
+  (interactive)
+  (lispm-transcript-reader--check)
+  (if-let* ((before (plist-get lispm-transcript-reader-page :older-before)))
+      (lispm-transcript-reader--render before)
+    (message "Beginning of transcript")))
+
+(defun lispm-transcript-reader-latest ()
+  "Read the latest bounded page."
+  (interactive)
+  (lispm-transcript-reader--render nil))
+
+(defun lispm-transcript-reader-buffer (agent)
+  "Return AGENT's reusable lightweight reader, without displaying it."
+  (let* ((source (lispm-session-buffer agent))
+         (name (format "*Transcript %s*" (lispm-agent-id agent)))
+         (view (get-buffer name)))
+    (unless (and view (with-current-buffer view
+                       (eq lispm-transcript-reader-source source)))
+      (setq view (generate-new-buffer name))
+      (with-current-buffer view
+        (lispm-transcript-reader-mode)
+        (setq-local lispm-session-agent agent
+                    lispm-transcript-reader-source source)
+        (lispm-transcript-reader--render nil))
+      (with-current-buffer source
+        (setq lispm-transcript-reader--views
+              (cons view (seq-filter #'buffer-live-p lispm-transcript-reader--views)))
+        (add-hook 'after-change-functions #'lispm-transcript-reader--changed nil t)))
+    view))
+
+(provide 'lispm-transcript-reader)
+;;; lispm-transcript-reader.el ends here
