@@ -213,6 +213,28 @@ An error if no request ID awaits PEER's reply."
     (with-demoted-errors "lispm request callback: %S"
       (funcall (nth 2 entry) (format "%s ended without replying." name) t))))
 
+(defun lispm-collab-request-ended (peer id &optional reason)
+  "Settle pending request ID for PEER without a reply, keeping PEER alive.
+PEER may be a `lispm-peer' struct or a peer name string.  When ID is
+pending for PEER, remove only ID from `lispm-collab--requests', emit a
+`request-settled' change event, invoke its callback once with REASON (or
+a default message) and non-nil error flag, and return non-nil.  When ID
+is already settled or belongs to a different peer, return nil without
+side effects so a successful reply wins and sibling requests stay live."
+  (let* ((name (if (lispm-peer-p peer) (lispm-peer-name peer) peer))
+         (entry (assoc id lispm-collab--requests)))
+    (when (and entry (equal (nth 1 entry) name))
+      (setq lispm-collab--requests (delq entry lispm-collab--requests))
+      (lispm-emit-change
+       nil '(waits) (list :type 'request-settled :request-id id
+                          :from name :to (plist-get (nth 3 entry) :from)
+                          :ended t))
+      (with-demoted-errors "lispm request callback: %S"
+        (funcall (nth 2 entry)
+                 (or reason (format "%s finished without replying." name))
+                 t))
+      t)))
+
 (defun lispm-collab--name (sender)
   "The name of SENDER, an agent or the name of a peer, as a string."
   (if (lispm-principal-p sender) (symbol-name (lispm-principal-name sender)) sender))
