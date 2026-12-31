@@ -99,7 +99,6 @@ Review/fork/resume remain in the source.  Drafts require explicit apply."
   (add-hook 'context-menu-functions #'lispm-transcript-reader-context-menu nil t)
   (setq-local truncate-lines nil)
   (setq-local display-line-numbers nil)
-  (setq-local lispm-desktop-conversation-buffer t)
   (setq-local revert-buffer-function
               (lambda (&rest _) (lispm-transcript-reader-refresh))))
 
