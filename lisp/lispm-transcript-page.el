@@ -137,9 +137,49 @@ Positions are valid only while `lispm-transcript-page-current-p' holds."
                     (when (< (length (plist-get current :results)) 2)
                       (plist-put current :results
                                  (append (plist-get current :results)
-                                         (list (list :title title :start start))))))))))
+                                         (list (list :title title :start start
+                                                     :body (1+ line-end)
+                                                     :end end
+                                                     :source (current-buffer)
+                                                     :tick (buffer-chars-modified-tick)))))))))))
             (list :tools (nreverse tools)
                   :truncated (or stopped (null beg) (and bound (< bound end))))))))))
+
+(defun lispm-transcript-result-page (result &optional cursor max-chars)
+  "Read one bounded plain-text chunk of RESULT, starting at CURSOR.
+RESULT comes from `lispm-transcript-tool-page'.  Return :text and :next;
+:next is nil at a structural boundary.  Never parse Org or render links.
+The first chunk requires the canonical example wrapper.  Unescaped headings
+and example-end lines stop reading before other structured content.  CURSOR
+must be the :next returned by a previous call for this unchanged source."
+  (unless (lispm-transcript-page-current-p result)
+    (user-error "Tool result is stale; refresh the transcript"))
+  (let ((budget (or max-chars 4096)))
+    (unless (and (integerp budget) (> budget 0))
+      (error "Result budget must be a positive integer"))
+    (with-current-buffer (plist-get result :source)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (let ((beg (plist-get result :body))
+                (end (plist-get result :end)))
+            (goto-char beg)
+            (unless (looking-at "#\\+begin_example\n")
+              (user-error "Result has no canonical example body; open source"))
+            (setq beg (match-end 0))
+            (when cursor
+              (unless (and (integerp cursor) (<= beg cursor) (< cursor end))
+                (user-error "Result cursor out of range"))
+              (setq beg cursor))
+            (goto-char beg)
+            (let* ((bound (min end (+ beg budget)))
+                   (stop (when (re-search-forward
+                                "^\\(?:\\*\\{1,3\\} \\|#\\+end_example\\(?:\n\\|$\\)\\)"
+                                (min end (+ bound 32)) t)
+                           (when (< (match-beginning 0) bound)
+                             (match-beginning 0)))))
+              (list :text (buffer-substring-no-properties beg (or stop bound))
+                    :next (and (not stop) (< bound end) bound)))))))))
 
 (provide 'lispm-transcript-page)
 ;;; lispm-transcript-page.el ends here

@@ -213,4 +213,32 @@
             (should (string-match-p "DONE read_file" (buffer-string))))
         (kill-buffer view)))))
 
+(ert-deftest lispm-transcript-reader-test-result-next-replaces-detail ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *result-reader-test*"))
+          (lispm-transcript-reader-preview-chars 32))
+      (insert "* Assistant\n** DONE run_program\n*** Result\n#+begin_example\n"
+              (make-string 32 ?a) (make-string 32 ?b)
+              "\n#+end_example\n** Thinking: private fixture\nHidden fixture\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (goto-char (point-min)) (search-forward "[tools]")
+            (lispm-transcript-reader--tools (button-at (1- (point))))
+            (goto-char (point-min)) (search-forward "[preview]")
+            (lispm-transcript-reader--result (button-at (1- (point))))
+            (should (string-match-p (make-string 32 ?a) (buffer-string)))
+            (goto-char (point-min)) (search-forward "[next chunk]")
+            (lispm-transcript-reader--result (button-at (1- (point))))
+            (should-not (string-match-p (make-string 32 ?a) (buffer-string)))
+            (should (string-match-p (make-string 32 ?b) (buffer-string)))
+            (should-not (string-match-p "Hidden\\|Thinking" (buffer-string)))
+            (lispm-transcript-reader-refresh)
+            (should (string-match-p "DONE run_program" (buffer-string)))
+            (should (eq (nth 3 lispm-transcript-reader--preview) 'tools)))
+        (kill-buffer view)))))
+
 (provide 'lispm-transcript-reader-test)

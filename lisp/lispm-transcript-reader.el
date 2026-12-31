@@ -228,6 +228,10 @@ Use the existing single-preview slot so total rendered detail stays bounded."
           (dolist (result (plist-get tool :results))
             (insert "  ")
             (lispm-transcript-reader--button
+             "[preview]" #'lispm-transcript-reader--result
+             'result result 'owner (button-start button))
+            (insert " ")
+            (lispm-transcript-reader--button
              (concat "[" (plist-get result :title) " in source]")
              #'lispm-transcript-reader--source-button
              'source-position (plist-get result :start)))
@@ -239,6 +243,40 @@ Use the existing single-preview slot so total rendered detail stays bounded."
         (insert "\n")
         (setq lispm-transcript-reader--preview
               (list (button-start button) start (point) 'tools))))))
+
+(defun lispm-transcript-reader--result (button)
+  "Replace the detail area with one result chunk; do not accumulate pages."
+  (lispm-transcript-reader--check)
+  (let* ((result (button-get button 'result))
+         (cursor (button-get button 'cursor))
+         (owner (button-get button 'owner))
+         (chunk (lispm-transcript-result-page
+                 result cursor lispm-transcript-reader-preview-chars))
+         (inhibit-read-only t))
+    (when lispm-transcript-reader--preview
+      (delete-region (nth 1 lispm-transcript-reader--preview)
+                     (nth 2 lispm-transcript-reader--preview)))
+    (save-excursion
+      (goto-char owner)
+      (forward-line 1)
+      (let ((start (point)))
+        (insert (plist-get chunk :text) "\n")
+        (lispm-transcript-reader--button
+         "[result in source]" #'lispm-transcript-reader--source-button
+         'source-position (plist-get result :start))
+        (insert "  ")
+        (lispm-transcript-reader--button
+         "[first chunk]" #'lispm-transcript-reader--result
+         'result result 'owner owner)
+        (when-let* ((next (plist-get chunk :next)))
+          (insert "  ")
+          (lispm-transcript-reader--button
+           "[next chunk]" #'lispm-transcript-reader--result
+           'result result 'cursor next 'owner owner))
+        (insert "\n\n")
+        ;; Explicit refresh returns to tool metadata, not stale chunk offsets.
+        (setq lispm-transcript-reader--preview
+              (list owner start (point) 'tools))))))
 
 (defun lispm-transcript-reader--source-button (button)
   (lispm-transcript-reader-open-source (button-get button 'source-position)))

@@ -106,4 +106,25 @@
           (should (plist-get data :truncated))
           (should (< (length (prin1-to-string data)) 512)))))))
 
+(ert-deftest lispm-transcript-page-test-result-chunks-and-structural-stop ()
+  (with-temp-buffer
+    (insert "* Assistant\n** DONE run_program\n*** Result\n#+begin_example\n"
+            (make-string 10000 ?x)
+            "\n#+end_example\n** Thinking: hidden fixture\nPrivate fixture\n")
+    (let* ((page (lispm-transcript-page (current-buffer)))
+           (entry (car (plist-get page :entries)))
+           (data (lispm-transcript-tool-page page entry))
+           (result (car (plist-get (car (plist-get data :tools)) :results)))
+           (cursor nil) (total 0) chunk)
+      (while (progn
+               (setq chunk (lispm-transcript-result-page result cursor 127))
+               (should (<= (length (plist-get chunk :text)) 127))
+               (should-not (string-match-p "Thinking\\|Private\\|end_example"
+                                           (plist-get chunk :text)))
+               (setq total (+ total (length (plist-get chunk :text)))
+                     cursor (plist-get chunk :next))))
+      (should (= total 10001))
+      (goto-char (point-max)) (insert "edit")
+      (should-error (lispm-transcript-result-page result) :type 'user-error))))
+
 (provide 'lispm-transcript-page-test)
