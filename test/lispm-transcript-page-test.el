@@ -71,4 +71,39 @@
     (should-error (lispm-transcript-page (current-buffer) nil 0))
     (should-error (lispm-transcript-page (current-buffer) 999))))
 
+(ert-deftest lispm-transcript-page-test-tool-metadata-bounds-and-filter ()
+  (with-temp-buffer
+    (insert "* Assistant\n** Thinking: Private fixture\nSecret fixture\n"
+            "** DONE read_file a.el\n*** Result\nPublic output\n"
+            "** Thinking: More fixture\n*** Result\nNot a tool result\n"
+            "** FAILED write_file b.el\n*** Error\nFailure\n")
+    (let* ((page (lispm-transcript-page (current-buffer)))
+           (entry (car (plist-get page :entries)))
+           (data (lispm-transcript-tool-page page entry)))
+      (should (= (length (plist-get data :tools)) 2))
+      (should (= (length (plist-get (car (plist-get data :tools)) :results)) 1))
+      (should-not (string-match-p "Private\\|Secret\\|Not a tool" (prin1-to-string data)))
+      (should (= (length (plist-get (lispm-transcript-tool-page page entry nil 1) :tools)) 1))
+      (should (plist-get (lispm-transcript-tool-page page entry 16) :truncated))
+      (goto-char (point-max)) (insert "changed")
+      (should-error (lispm-transcript-tool-page page entry) :type 'user-error))))
+
+(ert-deftest lispm-transcript-page-test-tool-megabyte-payload ()
+  (with-temp-buffer
+    (insert "* Assistant\n** DONE run_program\n*** Result\n"
+            (make-string (* 2 1024 1024) ?x))
+    (let* ((page (lispm-transcript-page (current-buffer) nil (* 3 1024 1024)))
+           (entry (car (plist-get page :entries)))
+           (original (symbol-function 're-search-forward)))
+      (cl-letf (((symbol-function 'lispm-transcript-parse)
+                 (lambda (&rest _) (ert-fail "Request parsing")))
+                ((symbol-function 're-search-forward)
+                 (lambda (regexp bound &rest args)
+                   (should (<= (- bound (point)) 1024))
+                   (apply original regexp bound args))))
+        (let ((data (lispm-transcript-tool-page page entry 1024)))
+          (should (= (length (plist-get data :tools)) 1))
+          (should (plist-get data :truncated))
+          (should (< (length (prin1-to-string data)) 512)))))))
+
 (provide 'lispm-transcript-page-test)

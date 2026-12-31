@@ -148,6 +148,10 @@ Counts describe change notifications, not messages or tokens."
       (lispm-transcript-reader--button
        (concat "+ " (plist-get entry :title))
        #'lispm-transcript-reader--expand 'entry entry)
+      (when (eq (plist-get entry :kind) 'assistant)
+        (insert "  ")
+        (lispm-transcript-reader--button "[tools]" #'lispm-transcript-reader--tools
+                                        'tool-entry entry))
       (insert "  ")
       (lispm-transcript-reader--button "[source]" #'lispm-transcript-reader--source-button
                                       'source-position (plist-get entry :start))
@@ -195,6 +199,46 @@ Counts describe change notifications, not messages or tokens."
           (insert "\n[Bounded preview; open source for complete record and tools.]\n\n")
           (setq lispm-transcript-reader--preview
                 (list (button-start button) start (point))))))))
+
+(defun lispm-transcript-reader--tools (button)
+  "Expand a bounded tool-status list, with source links to results.
+Use the existing single-preview slot so total rendered detail stays bounded."
+  (lispm-transcript-reader--check)
+  (let* ((entry (button-get button 'tool-entry))
+         (metadata (lispm-transcript-tool-page
+                    lispm-transcript-reader-page entry
+                    lispm-transcript-reader-page-chars
+                    lispm-transcript-reader-page-entries))
+         (position (copy-marker (button-start button)))
+         (inhibit-read-only t))
+    (when lispm-transcript-reader--preview
+      (delete-region (nth 1 lispm-transcript-reader--preview)
+                     (nth 2 lispm-transcript-reader--preview))
+      (setq lispm-transcript-reader--preview nil))
+    (setq button (button-at position))
+    (save-excursion
+      (goto-char (button-end button))
+      (forward-line 1)
+      (let ((start (point)))
+        (dolist (tool (plist-get metadata :tools))
+          (insert "  ")
+          (lispm-transcript-reader--button
+           (plist-get tool :title) #'lispm-transcript-reader--source-button
+           'source-position (plist-get tool :start))
+          (dolist (result (plist-get tool :results))
+            (insert "  ")
+            (lispm-transcript-reader--button
+             (concat "[" (plist-get result :title) " in source]")
+             #'lispm-transcript-reader--source-button
+             'source-position (plist-get result :start)))
+          (insert "\n"))
+        (unless (plist-get metadata :tools)
+          (insert "[No tool heading found in this bounded region.]\n"))
+        (when (plist-get metadata :truncated)
+          (insert "[Tool scan limit reached; open source for remaining details.]\n"))
+        (insert "\n")
+        (setq lispm-transcript-reader--preview
+              (list (button-start button) start (point) 'tools))))))
 
 (defun lispm-transcript-reader--source-button (button)
   (lispm-transcript-reader-open-source (button-get button 'source-position)))
@@ -245,6 +289,7 @@ sources.  Arbitrary edits deliberately discard anchors and expansion state."
          (expanded (and safe lispm-transcript-reader--preview
                         (car (lispm-transcript-reader--anchor
                               (car lispm-transcript-reader--preview)))))
+         (preview-kind (nth 3 lispm-transcript-reader--preview))
          (before (and (not lispm-transcript-reader--latest)
                       (plist-get lispm-transcript-reader-page :end))))
     (lispm-transcript-reader--render
@@ -253,7 +298,11 @@ sources.  Arbitrary edits deliberately discard anchors and expansion state."
                         (save-restriction (widen) (point-max))))))
     (when-let* ((button (and expanded
                             (lispm-transcript-reader--entry-button expanded))))
-      (lispm-transcript-reader--expand button))
+      (if (eq preview-kind 'tools)
+          (let ((tools (next-button (button-end button))))
+            (when (and tools (button-get tools 'tool-entry))
+              (lispm-transcript-reader--tools tools)))
+        (lispm-transcript-reader--expand button)))
     (if-let* ((button (and anchor
                           (lispm-transcript-reader--entry-button (car anchor)))))
         (goto-char (min (point-max) (+ (button-start button) (cadr anchor))))

@@ -82,5 +82,64 @@ modify the source, initialize Org mode, or call the request parser."
          (with-current-buffer source
            (eql (plist-get page :tick) (buffer-chars-modified-tick))))))
 
+(defun lispm-transcript-tool-page (page entry &optional max-chars max-tools)
+  "Return bounded public tool metadata for ENTRY in current PAGE.
+Scan at most MAX-CHARS (default 65536) and return at most MAX-TOOLS
+(default 40) calls.  Only known state headings and their direct Result/Error
+children are returned; other block titles and all bodies remain unread.
+Return :tools and :truncated.  Result entries carry source positions, not text.
+Positions are valid only while `lispm-transcript-page-current-p' holds."
+  (unless (lispm-transcript-page-current-p page)
+    (user-error "Transcript page is stale"))
+  (unless (memq entry (plist-get page :entries))
+    (error "Entry does not belong to this page"))
+  (let ((budget (or max-chars 65536)) (limit (or max-tools 40)))
+    (unless (and (integerp budget) (> budget 0)
+                 (integerp limit) (> limit 0))
+      (error "Tool page budgets must be positive integers"))
+    (with-current-buffer (plist-get page :source)
+      (save-excursion
+        (save-restriction
+          (widen)
+          (let* ((beg (plist-get entry :body))
+                 (end (plist-get entry :end))
+                 (bound (and beg (min end (+ beg budget))))
+                 tools current (count 0) stopped)
+            (when (and beg (eq (plist-get entry :kind) 'assistant))
+              (goto-char beg)
+              (while (and (not stopped)
+                          (re-search-forward "^\\(\\*\\{1,3\\}\\) " bound t))
+                (let* ((level (length (match-string 1)))
+                       (start (match-beginning 0))
+                       (title-beg (point))
+                       (line-end (save-excursion
+                                   (when (search-forward "\n" (min bound (+ title-beg 256)) t)
+                                     (1- (point)))))
+                       (title (and line-end
+                                   (buffer-substring-no-properties title-beg line-end))))
+                  (cond
+                   ((= level 1) (setq stopped t))
+                   ((= level 2)
+                    (setq current nil)
+                    (when (and title
+                               (string-match
+                                "\\`\\(?:WAITING\\|APPROVED\\|RUNNING\\|DONE\\|DENIED\\|FAILED\\) [[:alnum:]_-]+\\(?: .*\\)?\\'"
+                                title))
+                      (if (>= count limit)
+                          (setq stopped t)
+                        (setq current (list :title title :start start :results nil))
+                        (push current tools)
+                        (setq count (1+ count)))))
+                   ((and current (= level 3)
+                         (member title '("Result" "Error" "Result :cleared:" "Error :cleared:")))
+                    ;; At most one result and one error per call; malformed
+                    ;; repetitions must not grow the rendered view unboundedly.
+                    (when (< (length (plist-get current :results)) 2)
+                      (plist-put current :results
+                                 (append (plist-get current :results)
+                                         (list (list :title title :start start))))))))))
+            (list :tools (nreverse tools)
+                  :truncated (or stopped (null beg) (and bound (< bound end))))))))))
+
 (provide 'lispm-transcript-page)
 ;;; lispm-transcript-page.el ends here

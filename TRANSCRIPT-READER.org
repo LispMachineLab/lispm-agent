@@ -45,10 +45,15 @@ positions stale; buttons reject them until refresh. A long record may require
 several empty bounded pages to reach its heading, explicitly indicated in the UI.
 This is preferable to hiding an unbounded scan behind the first-open operation.
 
-One bounded message preview is displayed at a time. Structured assistant/tool
-subheadings and their contents are not rendered: this avoids accidentally
-exposing non-public content blocks. Tool details remain available through the
-existing source workflow. Sources, source narrowing and source point are unchanged.
+One bounded detail area is displayed at a time: message preview or tool list.
+The [tools] button on assistant records calls lispm-transcript-tool-page only on
+demand. It scans at most the configured character budget and returns at most the
+configured entry count, accepting only known tool-state headings and their direct
+Result/Error children (at most two per call). It returns no bodies or unrelated
+block titles. The reader shows tool status and source-location buttons for results;
+it does not yet embed result payloads or paginate subrecords. Truncated scans are
+explicitly labeled. Tool lists survive safe explicit refresh just like previews.
+Sources, source narrowing and source point are unchanged.
 
 Repeated tab navigation reuses the same view without parsing or rendering. Source
 changes only record dirty state and a change-notification count (not a message
@@ -65,8 +70,8 @@ intentionally discard expansion/anchor state rather than guessing identity. g on
 the latest page remains on latest (and therefore includes new appended text).
 This is bounded page rebuilding, not stable per-entry incremental reconciliation.
 
-This slice does NOT yet implement per-record tool expansions, stable entry IDs
-across arbitrary rewrites, or a versioned edit/apply/rollback UI. They remain
+This slice does NOT yet implement embedded tool-result payload previews, stable
+entry IDs across arbitrary rewrites, or a versioned edit/apply/rollback UI. They remain
 explicit follow-up milestones of #57.
 
 No HTML export, Org major mode, whole-document fontification or automatic preview
@@ -82,7 +87,8 @@ round trips, warm reuse without scans, and structured-block exclusion. Existing
 Office and Transcript regression tests are run alongside the new tests.
 
 * Next slices
-1. Add stable bounded subrecord metadata for public tool status/result display.
+1. Extend bounded tool metadata with subrecord paging and explicitly requested
+   public result payload previews; current result buttons open authoritative source.
 2. Extend the bounded append/tail notification path with stable entry identity
    across arbitrary edits and actual new-message counts. Append-only explicit
    refresh already preserves the visible preview and entry-relative point.

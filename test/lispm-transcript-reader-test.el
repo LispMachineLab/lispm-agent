@@ -191,4 +191,26 @@
               (should-not lispm-transcript-reader--preview)))
         (kill-buffer view)))))
 
+(ert-deftest lispm-transcript-reader-test-tools-public-metadata-only ()
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (view (generate-new-buffer " *tool-reader-test*")))
+      (insert "* Assistant\n** Thinking: Private fixture\nHidden fixture\n"
+              "** DONE read_file a.el\n*** Result\nPayload fixture\n")
+      (unwind-protect
+          (with-current-buffer view
+            (lispm-transcript-reader-mode)
+            (setq lispm-transcript-reader-source source)
+            (lispm-transcript-reader--render nil)
+            (goto-char (point-min)) (search-forward "[tools]")
+            (lispm-transcript-reader--tools (button-at (1- (point))))
+            (should (string-match-p "DONE read_file" (buffer-string)))
+            (should (string-match-p "Result in source" (buffer-string)))
+            (should-not (string-match-p "Private\\|Hidden\\|Payload fixture" (buffer-string)))
+            (should (eq (nth 3 lispm-transcript-reader--preview) 'tools))
+            (lispm-transcript-reader-refresh)
+            (should (eq (nth 3 lispm-transcript-reader--preview) 'tools))
+            (should (string-match-p "DONE read_file" (buffer-string))))
+        (kill-buffer view)))))
+
 (provide 'lispm-transcript-reader-test)
