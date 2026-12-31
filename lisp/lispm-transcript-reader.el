@@ -10,8 +10,6 @@
 (require 'lispm-util)
 (defvar lispm-chat-open-function)
 (declare-function lispm-session-fork-at-point "lispm-session-fork" (&optional pos isolate))
-(declare-function lispm-review "lispm-approval" ())
-(declare-function lispm-abort "lispm-approval" ())
 (declare-function lispm-context-edit-start "lispm-context-edit"
                   (source beg end &optional agent))
 
@@ -485,7 +483,7 @@ With prefix argument ISOLATE, isolate the fork in a hidden Merkle workspace."
   (interactive)
   (lispm-transcript-reader-open-source)
   (when (fboundp 'lispm-review)
-    (lispm-review)))
+    (funcall 'lispm-review)))
 
 (defun lispm-transcript-reader-abort ()
   "Abort the running turn in the source transcript's session."
@@ -494,7 +492,7 @@ With prefix argument ISOLATE, isolate the fork in a hidden Merkle workspace."
     (user-error "Transcript source was closed"))
   (with-current-buffer lispm-transcript-reader-source
     (if (fboundp 'lispm-abort)
-        (lispm-abort)
+        (funcall 'lispm-abort)
       (user-error "Abort command is not available"))))
 
 (defun lispm-transcript-reader-edit-context ()
