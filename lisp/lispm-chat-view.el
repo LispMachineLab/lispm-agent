@@ -32,9 +32,7 @@
 (require 'lispm-inspect)
 (require 'lispm-sandbox)
 (require 'lispm-chat-items)
-
-(defvar-local lispm-chat-drawn nil
-  "The strings shown before the prompt, in order.")
+(require 'lispm-chat-history)
 
 (defvar-local lispm-chat-prompt-start nil
   "Marker where the input prompt starts; everything before it is drawn.")
@@ -51,15 +49,6 @@
           (marker-position marker))))))
 
 (setq lispm-stage-prompt-position-function #'lispm-chat-prompt-position)
-
-(defvar-local lispm-chat-input-start nil
-  "Marker where the text being written starts.")
-
-
-(defvar-local lispm-chat--parsed nil
-  "The items last read from the session, as a plist: :buffer and its :tick,
-where the response streaming in started, :live, the :stable items before
-it, and all the :items.")
 
 (defvar-local lispm-chat--dirty 1
   "The first position of the session changed since it was last read.")
@@ -247,7 +236,7 @@ unless it was edited."
   (let ((buffer (lispm-agent-buffer agent)))
     (when (buffer-live-p buffer)
       (let* ((tick (buffer-modified-tick buffer))
-             (old lispm-chat--parsed))
+             (old lispm-chat-parsed))
         (if (and (eq (plist-get old :buffer) buffer) (eql (plist-get old :tick) tick))
             (plist-get old :items)
           (let* ((live-start (car (lispm-live-region buffer)))
@@ -256,7 +245,7 @@ unless it was edited."
                              (>= lispm-chat--dirty live-start)))
                  (read (lispm-chat--read buffer (and reuse (plist-get old :stable))))
                  (items (append (nth 1 read) (nth 2 read))))
-            (setq lispm-chat--parsed (list :buffer buffer :tick tick :live (nth 0 read)
+            (setq lispm-chat-parsed (list :buffer buffer :tick tick :live (nth 0 read)
                                            :stable (nth 1 read) :items items)
                   lispm-chat--dirty most-positive-fixnum)
             items))))))
@@ -536,10 +525,10 @@ ITEMS are the session's items, where the call's preview is."
   "A rule across the chat."
   (propertize (make-string (lispm-chat-width) ?─) 'face 'lispm-chat-dim))
 
-(defun lispm-chat--strings (agent items)
-  "Render AGENT's transcript ITEMS and controls above the prompt."
+(defun lispm-chat--strings (agent items visible)
+  "Render VISIBLE messages using all of AGENT's ITEMS for approval previews."
   (append (list (lispm-chat-read-only (lispm-chat-header agent)))
-          (lispm-chat-item-strings items)
+          (lispm-chat-item-strings visible)
           (mapcar #'lispm-chat-read-only
                   (delq nil (list (lispm-chat--queued agent)
                                   (or (lispm-chat--approval agent items)
@@ -554,44 +543,6 @@ ITEMS are the session's items, where the call's preview is."
 (defvar-local lispm-chat-unseen-output nil
   "Non-nil when new output arrived while the chat window was scrolled up.")
 
-
-(defun lispm-chat--shift-entry (entry delta threshold)
-  "Move draft undo ENTRY at or past THRESHOLD by DELTA characters."
-  (pcase entry
-    ((pred integerp)
-     (and (>= entry threshold) (+ entry delta)))
-    (`(,(and beg (pred integerp)) . ,(and end (pred integerp)))
-     (and (>= beg threshold) (cons (+ beg delta) (+ end delta))))
-    (`(,(and text (pred stringp)) . ,(and pos (pred integerp)))
-     (and (>= (abs pos) threshold)
-          (cons text (if (< pos 0) (- pos delta) (+ pos delta)))))
-    (`(nil ,property ,value ,beg . ,end)
-     (and (>= beg threshold)
-          (cl-list* nil property value (+ beg delta) (+ end delta))))
-    (`(apply ,(and n (pred integerp)) ,beg ,end . ,rest)
-     (and (>= beg threshold)
-          (append (list 'apply n (+ beg delta) (+ end delta)) rest)))
-    (_ entry)))
-
-(defun lispm-chat--shift-undo (undo-list delta threshold &optional in-place)
-  "Move draft edits in UNDO-LIST at or past THRESHOLD by DELTA.
-With IN-PLACE, update the buffer's own list cells.  Emacs keys redo
-records by cell identity and keeps pending undos as tails of that list.
-Keep leading undo boundaries, including one just before a new edit."
-  (if (or (not (consp undo-list)) (zerop delta))
-      undo-list
-    (let ((result (if in-place undo-list (copy-sequence undo-list)))
-          previous)
-      (cl-loop for cell on result
-               for entry = (car cell)
-               for shifted = (lispm-chat--shift-entry entry delta threshold)
-               do (cond
-                   ((or shifted (null entry))
-                    (setcar cell shifted)
-                    (setq previous cell))
-                   (previous (setcdr previous (cdr cell)))
-                   (t (setq result (cdr cell)))))
-      result)))
 
 (defun lispm-chat--replace-output (pos new)
   "Replace the drawn suffix from POS with NEW, leaving draft history intact."
@@ -610,18 +561,7 @@ Keep leading undo boundaries, including one just before a new edit."
     ;; the changing reply collapsed to POS when its old text was deleted.
     (when (and old-mark (<= pos old-mark) (< old-mark old-prompt))
       (set-marker (mark-marker) (min old-mark lispm-chat-prompt-start)))
-    (let ((delta (- lispm-chat-input-start old-input)))
-      ;; Ordinary pending undo shares the buffer list's tail.  Selective
-      ;; undo can use a separate list.  Shift a copy before changing the
-      ;; original in place so that even a shared tail moves only once.
-      (when (and undo-in-region (consp pending-undo-list))
-        (setq pending-undo-list
-              (lispm-chat--shift-undo pending-undo-list delta old-input)))
-      (setq buffer-undo-list
-            (lispm-chat--shift-undo buffer-undo-list delta old-input t)))))
-
-(defvar-local lispm-chat--drawn-items nil
-  "Transcript items in the last render, excluding controls and status.")
+    (lispm-chat-shift-draft old-input)))
 
 (defun lispm-chat-window-scrolled-up-p (window)
   "Return non-nil if chat WINDOW is scrolled above its bottom prompt."
@@ -708,13 +648,15 @@ OLD and NEW are the changed strings at POS."
 (defun lispm-chat-redraw-now ()
   "Bring the current chat up to date, from the first string that changed."
   (setq lispm-chat--needs-redraw nil)
-  (let* ((items (lispm-chat--items lispm-chat-agent))
+  (let* ((all (lispm-chat--items lispm-chat-agent))
+         (plan (lispm-chat-history-plan all))
+         (items (cdr plan))
          (prompt (lispm-chat--prompt-id))
-         (strings (lispm-chat--strings lispm-chat-agent items))
+         (strings (lispm-chat--strings lispm-chat-agent all items))
          (old lispm-chat-drawn)
          ;; There is one string per item after the header.  Use the old
          ;; item's identity even if the new reply is already finalized.
-         (previous (cons nil lispm-chat--drawn-items))
+         (previous (cons nil lispm-chat-drawn-items))
          (new strings)
          (pos (point-min)))
     (while (and old new (equal-including-properties (car old) (car new)))
@@ -724,7 +666,7 @@ OLD and NEW are the changed strings at POS."
       (let ((windows (mapcar #'lispm-chat--window-state
                              (get-buffer-window-list (current-buffer) nil t)))
             (output-changed (or (and prompt (not (equal prompt lispm-chat--asked)))
-                                (not (equal items lispm-chat--drawn-items))))
+                                (not (equal items lispm-chat-drawn-items))))
             (selection (and (plist-get (car previous) :live)
                             (lispm-chat--streaming-selection pos (car old) (car new))))
             (in-input (>= (point) lispm-chat-input-start))
@@ -737,13 +679,13 @@ OLD and NEW are the changed strings at POS."
         (when selection
           (goto-char (car selection))
           (set-marker (mark-marker) (cdr selection)))))
-    (setq lispm-chat-drawn strings
-          lispm-chat--drawn-items items)
+    (lispm-chat-history-commit all plan strings)
     (when lispm-chat-update-footer-function
       (funcall lispm-chat-update-footer-function))
     (when lispm-chat-refresh-jump-bars-function
       (funcall lispm-chat-refresh-jump-bars-function))
-    (lispm-chat--maybe-ask prompt)))
+    (lispm-chat--maybe-ask prompt)
+    (lispm-chat-history-schedule #'lispm-chat-schedule)))
 
 (defun lispm-chat-follow (window &optional lines)
   "Scroll WINDOW so that the input, and the LINES (3) below it, are in sight:
@@ -828,6 +770,7 @@ the hints, or the menu of / commands."
                (lispm-control-plane-set-viewport lispm-chat-agent t)
                (when lispm-chat--needs-redraw
                  (lispm-chat-redraw buf))
+               (lispm-chat-history-schedule #'lispm-chat-schedule)
                (when (lispm-agent-working-p lispm-chat-agent)
                  (setq any-busy t)))))))
      'no-minibuf
@@ -896,7 +839,7 @@ checked or not as `lispm-ground-code' now says."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (and (derived-mode-p 'lispm-chat-mode) lispm-chat-agent)
-        (setq lispm-chat--parsed nil
+        (setq lispm-chat-parsed nil
               lispm-chat-streamed nil)
         (when (hash-table-p lispm-chat-rendered)
           (clrhash lispm-chat-rendered))
@@ -909,7 +852,7 @@ checked or not as `lispm-ground-code' now says."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (and (derived-mode-p 'lispm-chat-mode) lispm-chat-agent)
-        (setq lispm-chat--parsed nil
+        (setq lispm-chat-parsed nil
               lispm-chat-streamed nil)
         (when (hash-table-p lispm-chat-rendered)
           (clrhash lispm-chat-rendered))

@@ -776,9 +776,9 @@ else nil.  See `lispm-transcript-media-link'."
   "STRING, made part of the drawn region the user cannot edit."
   (propertize string 'read-only t 'front-sticky '(read-only) 'rear-nonsticky '(read-only)))
 
-(defun lispm-chat--item-string (item drawn)
-  "Text of ITEM as drawn, reused from the last draw while ITEM stays the
-same, and put in the hash table DRAWN."
+(defun lispm-chat-item-string (item drawn)
+  "Return the rendered text of ITEM and cache it in the hash table DRAWN.
+Reuse the previous rendering while content, expansion and width agree."
   (let ((item (append item
                       (and (gethash (plist-get item :key) lispm-chat-expanded) '(:expanded t))
                       ;; Images shown are as wide as the chat lets them be.
@@ -798,7 +798,7 @@ same, and put in the hash table DRAWN."
 Only these items are remembered afterwards: a response streaming in is a
 new item at each step, and the old steps are not kept."
   (let ((drawn (make-hash-table :test #'equal)))
-    (prog1 (mapcar (lambda (item) (lispm-chat--item-string item drawn)) items)
+    (prog1 (mapcar (lambda (item) (lispm-chat-item-string item drawn)) items)
       (setq lispm-chat-rendered drawn))))
 
 (defun lispm-chat--wrap-line (line width)

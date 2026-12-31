@@ -417,8 +417,7 @@ of `lispm-merkle-orphan-ttl-days'."
   (let* ((file (plist-get session :file))
          (kw (and file (file-readable-p file)
                   (with-temp-buffer
-                    (let ((coding-system-for-read 'utf-8-unix))
-                      (insert-file-contents file nil 0 8192))
+                    (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file nil 0 8192))
                     (lispm-transcript-keywords))))
          (raw-store (cdr (assoc "merkle_store" kw)))
          (origin (or (cdr (assoc "merkle_origin" kw))

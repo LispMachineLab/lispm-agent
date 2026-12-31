@@ -136,6 +136,18 @@ Use this short diagnostic checklist to verify your setup without changing global
 | ~C-c C-c~          | interrupt                                                |
 | ~C-c C-a~          | attach a file: an image or a video the agent sees        |
 | ~C-c C-t~          | open the org transcript                                  |
+| ~C-c C-l~          | load all earlier messages immediately                     |
+
+When you resume a long chat, the latest 32 items appear first.  Older messages
+fill in above them while the chat is visible.  Incremental search, jumping to
+the beginning and selecting the whole buffer finish loading the history first.
+Set ~lispm-chat-initial-items~ to ~nil~ to format every item on opening.
+This is the default for batch callers.
+
+The transcript still restores approvals, restarts and skills before you can
+answer a request.  Opening its Org view loads the optional Gnus, DocView and
+Eww link handlers and draws snapshot badges.  If your ~org-mode-hook~ uses
+those handlers in hidden chats, set ~lispm-session-defer-link-modules~ to ~nil~.
 
 With [[https://www.gnu.org/software/hyperbole/][GNU Hyperbole]]'s mode on, its Action Key (~M-RET~) acts on an object as ~RET~ does,
 and ~RET~ on other text activates what Hyperbole recognizes there: a commit, a bug, an Info

@@ -170,7 +170,8 @@ a model signals a user error instead."
                                              (when model
                                                (funcall (plist-get props :model-arguments) model)))
                                      id
-                                     (plist-get session :title)))))))))
+                                     (plist-get session :title)))))
+       session))))
 
 (defvar lispm-agents-model-history nil
   "Model names entered when resuming agent sessions.")
@@ -333,7 +334,7 @@ running or idle, see `lispm-agents-session-buffer'."
     (when (string-empty-p title)
       (user-error (lispm-tr "Title must not be empty")))
     (lispm-agents--rename session title)
-    (run-hooks 'lispm-agents-sessions-changed-hook)))
+    (lispm-agents-notify-sessions-changed)))
 
 (defvar lispm-agents-archive-functions nil
   "Hook run when a session's archive state is toggled.
@@ -352,7 +353,7 @@ A session inheriting its archive state must be restored through its parent."
       (user-error (lispm-tr "This session is archived with its parent; unarchive the parent first")))
     (lispm-agents-set-archived session (not explicit))
     (run-hook-with-args 'lispm-agents-archive-functions session (not explicit)))
-  (run-hooks 'lispm-agents-sessions-changed-hook))
+  (lispm-agents-notify-sessions-changed))
 
 (defun lispm-agents-user-wrote (agent id)
   "Say the user wrote to the session ID of AGENT.
@@ -365,7 +366,7 @@ Return non-nil when archive choices changed."
                 (keys (lispm-agents-archived-ancestors session)))
       (lispm-agents-save-archived
        (seq-difference (lispm-agents-archived-keys) keys #'equal))
-      (run-hooks 'lispm-agents-sessions-changed-hook)
+      (lispm-agents-notify-sessions-changed)
       t)))
 
 (defun lispm-agents-delete-session (session)
@@ -397,7 +398,7 @@ cannot be deleted.  `lispm-agents-confirm-function' asks."
           (remhash file lispm-agents-session-cache)))
       (lispm-agents-set-archived session nil)
       (run-hook-with-args 'lispm-agents-delete-functions session)
-      (run-hooks 'lispm-agents-sessions-changed-hook))))
+      (lispm-agents-notify-sessions-changed))))
 
 (defun lispm-agents--in-main-window (function &rest args)
   "Call FUNCTION with ARGS in the main window, see

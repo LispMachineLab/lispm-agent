@@ -243,19 +243,22 @@ does not call this.  No desktop or background reader is needed."
 Session files are UTF-8, but a NUL byte in old tool output can make
 Emacs's automatic coding detection choose `no-conversion' for the whole
 file.  Read it as UTF-8 instead, and re-read an already-open buffer that
-was decoded as something else."
+was decoded as something other than UTF-8 or undecided."
   (let ((buffer (find-buffer-visiting file)))
     (if buffer
         (progn
           (when (and (not (buffer-modified-p buffer))
                      (with-current-buffer buffer
-                       (not (eq (coding-system-base buffer-file-coding-system) 'utf-8))))
+                       (and (buffer-file-name)
+                            (file-readable-p (buffer-file-name))
+                            (not (memq (coding-system-base buffer-file-coding-system)
+                                       '(utf-8 undecided))))))
             (with-current-buffer buffer
               (let ((revert-without-query (list (regexp-quote (buffer-file-name buffer)))))
                 (revert-buffer-with-coding-system 'utf-8-unix))))
           buffer)
       (let ((coding-system-for-read 'utf-8-unix))
-        (find-file-noselect file)))))
+        (lispm-session-find-transcript-file file)))))
 
 (defun lispm--file-keywords (file)
   "The #+lispm_ keywords of session FILE, read without visiting it."
@@ -462,7 +465,8 @@ Tool calls awaiting approval are WAITING headings: review them with
         (add-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query nil t)
         (add-hook 'kill-buffer-hook #'lispm--session-killed nil t)
         (add-hook 'after-change-functions #'lispm--update-placeholder nil t)
-        (add-hook 'after-save-hook #'lispm-session-refresh-merkle-badges nil t)
+        (add-hook 'after-save-hook #'lispm-session-refresh-visible-badges nil t)
+        (add-hook 'window-buffer-change-functions #'lispm-session-refresh-visible-badges nil t)
         (add-hook 'context-menu-functions #'lispm-session--context-menu-dispatch nil t)
         (lispm--update-placeholder)
         (lispm-session-configure-org-display)
@@ -480,7 +484,8 @@ Tool calls awaiting approval are WAITING headings: review them with
     (remove-hook 'kill-buffer-query-functions #'lispm-session-kill-buffer-query t)
     (remove-hook 'kill-buffer-hook #'lispm--session-killed t)
     (remove-hook 'after-change-functions #'lispm--update-placeholder t)
-    (remove-hook 'after-save-hook #'lispm-session-refresh-merkle-badges t)
+    (remove-hook 'after-save-hook #'lispm-session-refresh-visible-badges t)
+    (remove-hook 'window-buffer-change-functions #'lispm-session-refresh-visible-badges t)
     (remove-hook 'context-menu-functions #'lispm-session--context-menu-dispatch t)
     (lispm-session-clear-merkle-badges)
     (when (overlayp lispm--placeholder) (delete-overlay lispm--placeholder))

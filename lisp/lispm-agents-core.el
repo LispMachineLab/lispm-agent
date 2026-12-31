@@ -356,11 +356,24 @@ session.  A nil value means to reconsider the whole list.")
 agent was defined or removed, or an agent changed its sessions, as a LispM
 agent does.  A list of the agents shows them anew once Emacs is idle.")
 
+(defvar lispm-agents-resumed-session nil
+  "The (SESSION . BUFFER) just resumed during a session list notification.
+SESSION is the description used to open BUFFER, not a new reader snapshot.
+A list that still knows this session can update its live row in place.
+Nil outside the notification or for a change requiring a new snapshot.")
+
 (defvar lispm-agents-sessions-changed-hook nil
   "Hook run once a session was opened, renamed, archived or deleted.
 Selecting an open session with `lispm-agents-show-live' skips this hook.
-A list of the sessions reads them anew and shows them at once, see
-`lispm-agents-reread-sessions-hook'.")
+A list can apply `lispm-agents-resumed-session' to its snapshot or read
+the sessions anew, see `lispm-agents-reread-sessions-hook'.")
+
+(defun lispm-agents-notify-sessions-changed (&optional resumed)
+  "Notify session lists of a structural change or a confirmed RESUMED pair.
+RESUMED is (SESSION . BUFFER) as in `lispm-agents-resumed-session'.
+It defaults to nil so nested changes never inherit an outer resume."
+  (let ((lispm-agents-resumed-session resumed))
+    (run-hooks 'lispm-agents-sessions-changed-hook)))
 
 (defun lispm-agents--changed ()
   "Forget what was worked out from the agents, and tell who shows them."

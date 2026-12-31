@@ -247,6 +247,15 @@ newer sessions.  This is on `lispm-agents-sessions-arrived-hook'."
 
 (add-hook 'lispm-agents-sessions-arrived-hook #'lispm-agents--claim-again)
 
+(defun lispm-agents--describe-buffer (buffer session)
+  "Attach the matching SESSION description and title to BUFFER."
+  (with-current-buffer buffer
+    (when-let* ((title (plist-get session :title)))
+      (setq lispm-agents-buffer-title title))
+    (unless (equal session lispm-agents-buffer-session)
+      (setq lispm-agents-buffer-session session)
+      (lispm-emit-change buffer '(name parent root)))))
+
 (defun lispm-agents-refresh-buffer-titles (sessions)
   "Update the titles of running agent terminals from SESSIONS.
 Terminals first claim their sessions, see
@@ -261,11 +270,7 @@ once its first prompt is recorded, and a renamed session follows its new name."
         (when-let* ((session (and lispm-agents-buffer-session-id
                                   (gethash (list (lispm-agents-of-buffer buffer)
                                                  lispm-agents-buffer-session-id) known))))
-          (unless (equal session lispm-agents-buffer-session)
-            (setq lispm-agents-buffer-session session)
-            (lispm-emit-change buffer '(name parent root)))
-          (when-let* ((title (plist-get session :title)))
-            (setq lispm-agents-buffer-title title)))))))
+          (lispm-agents--describe-buffer buffer session))))))
 
 (defun lispm-agents-show-live (buffer)
   "Select an already open agent BUFFER and return it.
@@ -274,11 +279,31 @@ their sources.  A newly opened session needs `lispm-agents-show' instead."
   (funcall lispm-agents-show-function buffer)
   buffer)
 
-(defun lispm-agents-show (buffer)
+(defun lispm-agents--resume-current-p (session buffer)
+  "Whether BUFFER confirms SESSION and its recorded file is still current.
+A resume callback may have read a newer title or parent.  Keep those
+tags if a file changed or disappeared after the list was drawn."
+  (let ((file (plist-get session :file)))
+    (and (plist-get session :agent) (plist-get session :id) (buffer-live-p buffer)
+         (equal (plist-get session :id)
+                (buffer-local-value 'lispm-agents-buffer-session-id buffer))
+         (eq (plist-get session :agent) (lispm-agents-of-buffer buffer))
+         (or (null file)
+             (and (not (file-remote-p file))
+                  (when-let* ((attrs (ignore-error file-error (file-attributes file))))
+                    (equal (plist-get session :time)
+                           (float-time (file-attribute-modification-time attrs)))))))))
+
+(defun lispm-agents-show (buffer &optional session)
   "Select agent BUFFER, notify session lists of the opening and return BUFFER.
+For a resumed SESSION, attach the known description when BUFFER confirms
+both agent and session ID.  Other openings still require a new snapshot.
 Use `lispm-agents-show-live' to switch to an already open session."
   (lispm-agents-show-live buffer)
-  (run-hooks 'lispm-agents-sessions-changed-hook)
+  (lispm-agents-notify-sessions-changed
+   (when (lispm-agents--resume-current-p session buffer)
+     (lispm-agents--describe-buffer buffer session)
+     (cons session buffer)))
   buffer)
 
 (defun lispm-agents-splash-buffer-p (&optional buffer)
