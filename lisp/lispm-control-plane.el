@@ -216,37 +216,25 @@ Rebinds an existing session to the current live agent for its ID."
         (funcall lispm-control-plane-send-function runtime wire-form)
       (let ((rt (or runtime (lispm-control-plane-runtime))))
         (unless (and rt (fboundp 'lispm-kernel-send-control))
-          (signal 'lispm-control-protocol-error
-                  '("No live kernel runtime for control-plane command")))
+          (signal 'lispm-control-protocol-error '("No live kernel runtime for control-plane command")))
         (lispm-kernel-send-control rt wire-form)))))
-
-;;;; Policy Derivation & Host Pre-flight
 
 (defun lispm-control-plane--tool-policy (agent tool root)
   "Compute `(NAME :host HOST :approval APPROVAL)' for AGENT's TOOL in ROOT."
   (let* ((name (lispm-tool-name tool))
          (perm (lispm-tool-permission tool))
          (action (lispm-policy-action agent perm))
-         (sandboxed (not (eq lispm-sandbox-level 'none)))
-         (remote (and (stringp root) (file-remote-p root)))
-         (host (cond
-                ((and (string= name "run_shell") sandboxed) 'editor)
-                (remote 'editor)
-                (t (lispm-control-protocol-tool-host name))))
+         (host (if (or (and (string= name "run_shell") (not (eq lispm-sandbox-level 'none)))
+                       (and (stringp root) (file-remote-p root)))
+                   'editor
+                 (lispm-control-protocol-tool-host name)))
          (approval
-          (cond
-           ((eq action 'deny) :deny)
-           ;; Defer to full `lispm-tool-decision' on Emacs whenever argument inspection,
-           ;; action hooks, sandbox/write rules, or `ask' policy apply.
-           ((or (eq action 'ask)
-                lispm-tool-action-functions
-                (lispm-tool-always-ask tool)
-                (eq perm 'write)
-                (eq perm 'shell)
-                (eq perm 'exec))
-            :ask)
-           ((eq action 'auto) :auto)
-           (t :ask))))
+          (cond ((eq action 'deny) :deny)
+                ;; Defer to full `lispm-tool-decision' on Emacs for hooks/write/shell/exec.
+                ((or (eq action 'ask) lispm-tool-action-functions
+                     (lispm-tool-always-ask tool) (memq perm '(write shell exec))) :ask)
+                ((eq action 'auto) :auto)
+                (t :ask))))
     (list name :host (if (eq host 'kernel) :kernel :editor) :approval approval)))
 
 (defun lispm-control-plane--agent-policies (agent)
@@ -406,6 +394,28 @@ Return non-nil when handled by the kernel control plane, else nil."
                  (setq handled t)))))
           handled)))))
 
+(defvar lispm-control-plane--replaying-snapshot nil
+  "Non-nil while replaying a reconnect snapshot's events.")
+
+(defun lispm-control-plane--settle-open-calls (sess &optional reason)
+  "Record every open call in SESS without a result as FAILED with REASON."
+  (let ((agent (lispm-control-session-agent sess))
+        (reason (or reason "Interrupted: the user aborted the turn."))
+        (markers (lispm-control-session-call-markers sess)))
+    (when (> (hash-table-count markers) 0)
+      (dolist (id (hash-table-keys markers))
+        (let ((marker (gethash id markers)))
+          (remhash id markers)
+          (when (and (lispm-control-plane--agent-live-p agent) marker (marker-buffer marker))
+            (lispm-in-session agent
+              (lispm-transcript-set-state marker "FAILED")
+              (goto-char (lispm-transcript-subtree-end marker 2))
+              (insert (lispm-transcript-result
+                       reason t nil (and buffer-file-name (file-name-directory buffer-file-name))))
+              (set-marker marker nil)))))
+      (when (lispm-control-plane--agent-live-p agent)
+        (lispm-save-session agent)))))
+
 (defun lispm-control-plane-cancel (agent-or-session)
   "Cancel active kernel turn and local editor effects for AGENT-OR-SESSION."
   (when-let* ((sess (lispm-control-plane-session agent-or-session nil)))
@@ -416,7 +426,9 @@ Return non-nil when handled by the kernel control plane, else nil."
         (lispm-control-plane--send
          rt (lispm-control-protocol-agent-cancel (lispm-control-session-id sess))))
       (lispm-control-plane--clear-local-effects sess nil)
+      (lispm-control-plane--settle-open-calls sess "Interrupted: the user aborted the turn.")
       (clrhash (lispm-control-session-pending-approvals sess))
+      (lispm-control-plane--clear-kernel-pending (lispm-control-session-agent sess))
       (clrhash (lispm-control-session-call-markers sess))
       (setf (lispm-control-session-turns-owned sess) nil
             (lispm-control-session-state sess) :idle
@@ -709,37 +721,41 @@ alist and REASONS lists kernel-supplied policy explanations."
     (setf (lispm-control-session-state sess) :idle
           (lispm-control-session-turn-id sess) nil
           (lispm-control-session-turns-owned sess) nil)
+    (unless lispm-control-plane--replaying-snapshot
+      (lispm-control-plane--settle-open-calls
+       sess
+       (pcase kind
+         (:turn-cancelled (or (plist-get event :reason) "Interrupted: the turn was cancelled."))
+         (:turn-error (or (plist-get event :message)
+                          "Interrupted: the turn failed before this call produced a result."))
+         (_ "Interrupted: the turn ended before this call produced a result.")))
+      (clrhash (lispm-control-session-call-markers sess)))
     (clrhash (lispm-control-session-pending-approvals sess))
-    (clrhash (lispm-control-session-call-markers sess))
     (lispm-control-plane--clear-kernel-pending agent)
     (unless (gethash key (lispm-control-session-applied-turns sess))
       (puthash key t (lispm-control-session-applied-turns sess))
       (setf (lispm-control-session-turn-results sess)
             (append (lispm-control-session-turn-results sess) (list event))))
-    (when (and (lispm-agent-p agent) (buffer-live-p (lispm-agent-buffer agent)))
+    (when (lispm-control-plane--agent-live-p agent)
       (lispm-turns-live-delete agent)
       (if (not turns-owned)
           (lispm-set-state agent 'idle)
         (pcase kind
           (:turn-done
-           (let* ((stop (or (plist-get event :stop-reason) "end_turn"))
-                  (outcome (lispm-turns-stop-outcome stop nil))
-                  (note (car outcome))
-                  (cond-type (cdr outcome)))
+           (pcase-let* ((`(,note . ,cond-type)
+                         (lispm-turns-stop-outcome (or (plist-get event :stop-reason) "end_turn") nil)))
              (if (and cond-type lispm-runtime-signal-function)
                  (funcall lispm-runtime-signal-function agent cond-type note)
                (lispm-turns-finish agent note))))
           (:step-limit
            (if lispm-runtime-signal-function
-               (funcall lispm-runtime-signal-function
-                        agent 'step-limit
+               (funcall lispm-runtime-signal-function agent 'step-limit
                         (format "Stopped after %d kernel steps." (or (plist-get event :step) 1)))
              (lispm-turns-finish agent "Step limit reached.")))
           (:turn-error
            (let ((msg (format "The request failed%s: %s: %s"
                               (if (and (plist-get event :status) (> (plist-get event :status) 0))
-                                  (format " (HTTP %s)" (plist-get event :status))
-                                "")
+                                  (format " (HTTP %s)" (plist-get event :status)) "")
                               (or (plist-get event :error-type) "error")
                               (or (plist-get event :message) "Request failed"))))
              (if lispm-runtime-signal-function
@@ -859,17 +875,14 @@ alist and REASONS lists kernel-supplied policy explanations."
     (setf (lispm-control-session-snapshot sess) snap)
     (lispm-control-plane--sync-epoch sess (plist-get snap :epoch))
     (unless (eq (plist-get snap :state) :missing)
-      (dolist (ev (plist-get snap :events))
-        (lispm-control-plane--apply-event sess ev))
-      (dolist (tool-ev (plist-get snap :completed-tools))
-        (lispm-control-plane--apply-tool-result sess tool-ev))
+      (let ((lispm-control-plane--replaying-snapshot t))
+        (dolist (ev (plist-get snap :events)) (lispm-control-plane--apply-event sess ev))
+        (dolist (tool-ev (plist-get snap :completed-tools))
+          (lispm-control-plane--apply-tool-result sess tool-ev)))
       (dolist (turn-ev (plist-get snap :completed-turns))
         (let* ((status-kw (pcase (plist-get turn-ev :status)
-                            (:done :turn-done)
-                            (:cancelled :turn-cancelled)
-                            (:error :turn-error)
-                            (:step-limit :step-limit)
-                            (other other)))
+                            (:done :turn-done) (:cancelled :turn-cancelled)
+                            (:error :turn-error) (:step-limit :step-limit) (other other)))
                (key (format "%s:%s" (plist-get turn-ev :turn-id) status-kw)))
           (unless (gethash key (lispm-control-session-applied-turns sess))
             (puthash key t (lispm-control-session-applied-turns sess))
@@ -885,32 +898,32 @@ alist and REASONS lists kernel-supplied policy explanations."
               (lispm-control-session-stream-text sess) (or (plist-get stream :text) "")
               (lispm-control-session-stream-thinking sess) (or (plist-get stream :thinking) "")
               (lispm-control-session-stream-tools sess) (plist-get stream :tools)))
+      (unless (or (eq (plist-get snap :state) :streaming)
+                  (plist-get snap :pending-approvals) (plist-get snap :pending-effects))
+        (lispm-control-plane--settle-open-calls
+         sess "Interrupted: the turn ended before this call produced a result."))
       (lispm-control-plane--restore-live-buffer sess snap)
       (lispm-control-plane--replay-snapshot-pending runtime sess snap))
     (let ((waiters (nreverse (lispm-control-session-resync-waiters sess))))
       (setf (lispm-control-session-resync-waiters sess) nil)
-      (dolist (fn waiters)
-        (funcall fn sess snap)))))
+      (dolist (fn waiters) (funcall fn sess snap)))))
 
 (defun lispm-control-plane-handle-frame (runtime frame)
   "Handle an inbound `lispm-kernel' control-plane FRAME over RUNTIME."
   (let ((parsed (lispm-control-protocol-parse-frame frame)))
     (pcase (plist-get parsed :frame)
       ('turn-event
-       (let ((sess (lispm-control-plane-session (plist-get parsed :session) t runtime)))
-         (lispm-control-plane--apply-event sess (plist-get parsed :event))))
-      ('editor-effect-request
-       (lispm-control-plane--handle-effect-request runtime parsed))
-      ('approval-request
-       (lispm-control-plane--handle-approval-request runtime parsed))
-      ('agent-snapshot
-       (lispm-control-plane--handle-snapshot runtime parsed))
+       (lispm-control-plane--apply-event
+        (lispm-control-plane-session (plist-get parsed :session) t runtime)
+        (plist-get parsed :event)))
+      ('editor-effect-request (lispm-control-plane--handle-effect-request runtime parsed))
+      ('approval-request (lispm-control-plane--handle-approval-request runtime parsed))
+      ('agent-snapshot (lispm-control-plane--handle-snapshot runtime parsed))
       ('agent-list
        (let ((sessions (plist-get parsed :sessions))
              (waiters (nreverse lispm-control-plane--list-waiters)))
          (setq lispm-control-plane--list-waiters nil)
-         (dolist (fn waiters)
-           (funcall fn sessions)))))))
+         (dolist (fn waiters) (funcall fn sessions)))))))
 
 ;;;; Reconnect and Resync API
 
@@ -920,10 +933,8 @@ alist and REASONS lists kernel-supplied policy explanations."
     (cond
      ((or lispm-control-plane-send-function
           (and runtime (fboundp 'lispm-kernel-runtime-hello) (lispm-kernel-runtime-hello runtime)))
-      (when (lispm-control-plane-active-p runtime)
-        (funcall fn)))
-     ((and runtime (fboundp 'lispm-kernel-live-p) (lispm-kernel-live-p runtime)
-           (< (float-time) dl))
+      (when (lispm-control-plane-active-p runtime) (funcall fn)))
+     ((and runtime (fboundp 'lispm-kernel-live-p) (lispm-kernel-live-p runtime) (< (float-time) dl))
       (run-at-time 0.01 nil #'lispm-control-plane--when-ready runtime fn dl)))))
 
 (defun lispm-control-plane-connect (socket-path &optional host)
@@ -934,8 +945,7 @@ alist and REASONS lists kernel-supplied policy explanations."
 
 (defun lispm-control-plane-detach (runtime)
   "Detach from persistent socket RUNTIME while keeping kernel actors running."
-  (when (fboundp 'lispm-kernel-detach)
-    (lispm-kernel-detach runtime)))
+  (when (fboundp 'lispm-kernel-detach) (lispm-kernel-detach runtime)))
 
 (defun lispm-control-plane-resync (agent-or-session &optional callback runtime)
   "Request live snapshot and missed events for AGENT-OR-SESSION over RUNTIME.
@@ -943,14 +953,11 @@ Optional CALLBACK is invoked with `(SESSION SNAPSHOT)' when arrived."
   (let* ((rt (or runtime (lispm-control-plane-runtime)))
          (sess (lispm-control-plane-session agent-or-session t rt)))
     (lispm-control-plane--when-ready
-     rt
-     (lambda ()
-       (when callback
-         (push callback (lispm-control-session-resync-waiters sess)))
-       (lispm-control-plane--send
-        rt (lispm-control-protocol-agent-resync
-            (lispm-control-session-id sess)
-            (lispm-control-session-last-seq sess)))))
+     rt (lambda ()
+          (when callback (push callback (lispm-control-session-resync-waiters sess)))
+          (lispm-control-plane--send
+           rt (lispm-control-protocol-agent-resync
+               (lispm-control-session-id sess) (lispm-control-session-last-seq sess)))))
     sess))
 
 (defun lispm-control-plane-reconnect (runtime &optional sessions callback)
@@ -960,15 +967,13 @@ CALLBACK, when non-nil, receives each `(SESSION SNAPSHOT)' as it resyncs."
     (maphash (lambda (id sess)
                (setf (lispm-control-session-runtime sess) runtime)
                (unless (lispm-control-session-agent sess)
-                 (setf (lispm-control-session-agent sess)
-                       (lispm-control-plane--find-live-agent id))))
+                 (setf (lispm-control-session-agent sess) (lispm-control-plane--find-live-agent id))))
              lispm-control-plane--sessions)
     (lispm-control-plane--when-ready
      runtime
      (lambda ()
        (if known
-           (dolist (id known)
-             (lispm-control-plane-resync id callback runtime))
+           (dolist (id known) (lispm-control-plane-resync id callback runtime))
          (push (lambda (items)
                  (dolist (item items)
                    (lispm-control-plane-resync (plist-get item :session) callback runtime)))

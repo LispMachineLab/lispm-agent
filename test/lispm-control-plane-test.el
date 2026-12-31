@@ -558,5 +558,101 @@
             (should (string-match-p "In-flight reply\\." (lispm-test--transcript agent)))))
       (lispm-control-plane-reset))))
 
+(ert-deftest lispm-control-plane-cancel-settles-running-calls ()
+  "Cancelling a kernel turn marks open RUNNING tool calls FAILED in the transcript."
+  (lispm-test-env
+    (unwind-protect
+        (let* ((lispm-control-plane-mode 'kernel)
+               (lispm-api-function #'lispm-api-stream)
+               (sent nil)
+               (lispm-control-plane-send-function (lambda (_rt form) (push form sent)))
+               (agent (lispm-start 'assistant project))
+               (id (lispm-agent-id agent)))
+          (lispm-tell agent "search please")
+          (should (lispm-test--wait (lambda () (cl-some (lambda (f) (eq (car f) 'agent-turn)) sent))))
+          (lispm-control-plane-handle-frame
+           nil
+           `(turn-event ,id
+                        (:seq 1 :epoch 1 :turn-id "t1" :step 1 :type :step-response
+                              :stop-reason "tool_use"
+                              :usage (:input-tokens 1 :output-tokens 1)
+                              :blocks ((:type :tool-use :id "call-1" :name "search_files"
+                                              :input ((pattern . "foo")))))))
+          (should (string-match-p "\\*\\* RUNNING search_files" (lispm-test--transcript agent)))
+          (lispm-control-plane-cancel agent)
+          (let ((text (lispm-test--transcript agent)))
+            (should-not (string-match-p "\\*\\* RUNNING search_files" text))
+            (should (string-match-p "\\*\\* FAILED search_files" text))
+            (should (string-match-p "\\*\\*\\* Error" text)))
+          (should (zerop (hash-table-count (lispm-agent-pending agent))))
+          (should (lispm-request-body agent)))
+      (lispm-control-plane-reset))))
+
+(ert-deftest lispm-control-plane-terminal-cancel-event-settles-running-calls ()
+  "A kernel :turn-cancelled event settles open RUNNING tool calls as FAILED."
+  (lispm-test-env
+    (unwind-protect
+        (let* ((lispm-control-plane-mode 'kernel)
+               (lispm-api-function #'lispm-api-stream)
+               (sent nil)
+               (lispm-control-plane-send-function (lambda (_rt form) (push form sent)))
+               (agent (lispm-start 'assistant project))
+               (id (lispm-agent-id agent)))
+          (lispm-tell agent "search please")
+          (should (lispm-test--wait (lambda () (cl-some (lambda (f) (eq (car f) 'agent-turn)) sent))))
+          (lispm-control-plane-handle-frame
+           nil
+           `(turn-event ,id
+                        (:seq 1 :epoch 1 :turn-id "t1" :step 1 :type :step-response
+                              :stop-reason "tool_use"
+                              :usage (:input-tokens 1 :output-tokens 1)
+                              :blocks ((:type :tool-use :id "call-2" :name "search_files"
+                                              :input ((pattern . "bar")))))))
+          (lispm-control-plane-handle-frame
+           nil
+           `(turn-event ,id
+                        (:seq 2 :epoch 1 :turn-id "t1" :step 1 :type :turn-cancelled
+                              :reason "Cancelled by supervisor.")))
+          (let ((text (lispm-test--transcript agent)))
+            (should (string-match-p "\\*\\* FAILED search_files" text))
+            (should (string-match-p "Cancelled by supervisor\\." text)))
+          (should (zerop (hash-table-count (lispm-agent-pending agent))))
+          (should (lispm-request-body agent)))
+      (lispm-control-plane-reset))))
+
+(ert-deftest lispm-control-plane-snapshot-replay-settles-only-stale-calls ()
+  "Reconnect snapshot replay applies completed tools before settling stale calls."
+  (lispm-test-env
+    (unwind-protect
+        (let* ((lispm-control-plane-mode 'kernel)
+               (lispm-api-function #'lispm-api-stream)
+               (lispm-control-plane-send-function (lambda (_rt _form) nil))
+               (agent (lispm-start 'assistant project))
+               (id (lispm-agent-id agent)))
+          (lispm-control-plane-session agent t nil)
+          (lispm-control-plane-handle-frame
+           nil
+           `(agent-snapshot
+             ,id
+             (:epoch 2 :state :idle :event-seq 3
+                     :events
+                     ((:seq 1 :epoch 2 :turn-id "t1" :step 1 :type :step-response
+                            :stop-reason "tool_use"
+                            :usage (:input-tokens 1 :output-tokens 1)
+                            :blocks ((:type :tool-use :id "call-done" :name "read_file"
+                                            :input ((path . "a.txt")))
+                                     (:type :tool-use :id "call-stale" :name "search_files"
+                                            :input ((pattern . "x")))))
+                      (:seq 2 :epoch 2 :turn-id "t1" :step 1 :type :turn-cancelled
+                            :reason "Kernel restarted."))
+                     :completed-tools
+                     ((:turn-id "t1" :step 1 :call-id "call-done" :tool "read_file"
+                                :result "ok" :is-error nil)))))
+          (let ((text (lispm-test--transcript agent)))
+            (should (string-match-p "\\*\\* DONE read_file" text))
+            (should (string-match-p "\\*\\* FAILED search_files" text)))
+          (should (lispm-request-body agent)))
+      (lispm-control-plane-reset))))
+
 (provide 'lispm-control-plane-test)
 ;;; lispm-control-plane-test.el ends here
