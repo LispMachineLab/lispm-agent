@@ -255,15 +255,15 @@ was decoded as something other than UTF-8 or undecided."
                                        '(utf-8 undecided))))))
             (with-current-buffer buffer
               (let ((revert-without-query (list (regexp-quote (buffer-file-name buffer)))))
-                (revert-buffer-with-coding-system 'utf-8-unix))))
+                (revert-buffer-with-coding-system 'utf-8))))
           buffer)
-      (let ((coding-system-for-read 'utf-8-unix))
+      (let ((coding-system-for-read 'utf-8))
         (lispm-session-find-transcript-file file)))))
 
 (defun lispm--file-keywords (file)
   "The #+lispm_ keywords of session FILE, read without visiting it."
   (with-temp-buffer
-    (let ((coding-system-for-read 'utf-8-unix))
+    (let ((coding-system-for-read 'utf-8))
       (insert-file-contents file nil 0 8192))
     (lispm-transcript-keywords)))
 
@@ -864,7 +864,7 @@ Descriptions are remembered until FILE changes."
         (cdr cached)
       (let ((description
              (with-temp-buffer
-               (let ((coding-system-for-read 'utf-8-unix))
+               (let ((coding-system-for-read 'utf-8))
                  (insert-file-contents file nil 0 65536))
                (let* ((keywords (lispm-transcript-keywords))
                       (title (or (cdr (assoc "title" keywords)) (lispm--first-prompt))))

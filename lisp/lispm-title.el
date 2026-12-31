@@ -90,7 +90,7 @@ topic, in %s. No quotes, no final punctuation."
   "The #+lispm_title on disk in FILE, or nil."
   (when (file-readable-p file)
     (with-temp-buffer
-      (let ((coding-system-for-read 'utf-8-unix))
+      (let ((coding-system-for-read 'utf-8))
         (insert-file-contents file nil 0 4096))
       (cdr (assoc "title" (lispm-transcript-keywords))))))
 

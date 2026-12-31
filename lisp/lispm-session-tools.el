@@ -231,7 +231,7 @@ section or JSON line is omitted.  Invalid JSON lines are counted."
                       (let ((byte (1+ start)))
                         (while (not (byte-to-position byte)) (cl-incf byte))
                         (buffer-substring-no-properties (byte-to-position byte) (point-max))))))
-        (let ((coding-system-for-read (and (eq provider 'lispm) 'utf-8-unix)))
+        (let ((coding-system-for-read (and (eq provider 'lispm) 'utf-8)))
           (insert-file-contents file nil start size)))
       (goto-char (point-min))
       (when (> start 0)
