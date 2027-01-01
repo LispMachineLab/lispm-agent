@@ -54,7 +54,7 @@
           "lispm-process-tools"))
     (4 . ("lispm-stage" "lispm-edits" "lispm-spotlight" "lispm-stage-runner"
           "lispm-shell-stage" "lispm-eval-stage" "lispm-chat-items" "lispm-chat-history"
-          "lispm-chat-view" "lispm-chat-commands" "lispm-chat" "lispm-agents-work"
+          "lispm-chat-view" "lispm-chat-commands" "lispm-chat-jump" "lispm-chat" "lispm-agents-work"
           "lispm-office-scope" "lispm-office-actions"
           "lispm-office-inspect" "lispm-office-selection" "lispm-office" "lispm-hyperbole"
           "lispm-bar-core" "lispm-bar" "lispm-batch" "lispm-agent" "lispm" "lispm-terminal")))
