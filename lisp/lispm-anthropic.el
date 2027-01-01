@@ -87,9 +87,9 @@ of alists in Messages shape.  Returns a `lispm-api-envelope'."
          (tools (if (memq 'eager-input features)
                     (mapcar (lambda (tool) (append tool '((eager_input_streaming . t)))) tools)
                   tools))
-         (messages (if (memq 'adaptive-thinking features)
-                       messages
-                     (lispm-anthropic--strip-thinking messages)))
+         (messages (if (memq 'strip-thinking features)
+                       (lispm-anthropic--strip-thinking messages)
+                     messages))
          (messages (if (memq 'tool-errors features)
                        messages
                      (lispm-anthropic--plain-tool-errors messages)))

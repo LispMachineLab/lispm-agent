@@ -297,11 +297,14 @@
                    (env (lispm-api-request no-feat "m1" "medium" "sys" nil nil))
                    (body (lispm-api-envelope-body env)))
               (should (equal (alist-get 'reasoning_effort body) "low")))
-            ;; Anthropic without adaptive-thinking strips historical thinking blocks.
-            (let* ((msgs '(((role . "assistant")
+            ;; Anthropic backend with `strip-thinking' strips historical thinking blocks.
+            (let* ((proxy '(:api anthropic :url "http://example.invalid"
+                                 :model "claude-sonnet" :key "sk-p"
+                                 :features (streaming strip-thinking)))
+                   (msgs '(((role . "assistant")
                             (content . [((type . "thinking") (thinking . "secret") (signature . "sig"))
                                         ((type . "text") (text . "done"))]))))
-                   (env (lispm-api-request (lispm-backend 'anth) "claude-sonnet" "high" "sys" nil msgs))
+                   (env (lispm-api-request proxy "claude-sonnet" "high" "sys" nil msgs))
                    (sent-blocks (alist-get 'content (aref (alist-get 'messages (lispm-api-envelope-body env)) 0))))
               (should (= (length sent-blocks) 1))
               (should (equal (alist-get 'type (aref sent-blocks 0)) "text"))))
