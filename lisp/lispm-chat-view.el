@@ -569,7 +569,8 @@ ITEMS are the session's items, where the call's preview is."
        (markerp lispm-chat-prompt-start)
        (let ((prompt (marker-position lispm-chat-prompt-start)))
          (and (> prompt (point-min))
-              (< (window-point window) prompt)
+              ;; Wheel and scroll-bar gestures may leave point in the draft.
+              ;; Following depends on the viewport, not the cursor position.
               (if noninteractive
                   (> (count-lines (window-start window) prompt)
                      (max 1 (- (window-body-height window) 2)))
@@ -579,21 +580,37 @@ ITEMS are the session's items, where the call's preview is."
   "Capture WINDOW's prompt offset or reading position before rebuilding."
   (let ((pos (window-point window)))
     (cond
+     ;; A manually scrolled viewport always stays put, even if point was left in
+     ;; the off-screen draft by a wheel or scroll-bar gesture.
+     ((lispm-chat-window-scrolled-up-p window)
+      (list window 'reading pos (window-start window)
+            (window-vscroll window t)))
      ((>= pos lispm-chat-input-start)
       (list window 'draft (- (point-max) pos)))
-     ((or (and (eq window (selected-window)) (region-active-p))
-          (lispm-chat-window-scrolled-up-p window))
-      (list window 'reading pos (window-start window)))
+     ((and (eq window (selected-window)) (region-active-p))
+      (list window 'reading pos (window-start window)
+            (window-vscroll window t)))
      (t (list window 'follow)))))
 
 (defun lispm-chat--restore-window (state output-changed)
   "Restore window STATE and flag OUTPUT-CHANGED while reading history."
   (pcase state
-    (`(,window reading ,pos ,start)
+    (`(,window reading ,pos ,start ,vscroll)
      (when output-changed (setq lispm-chat-unseen-output t))
-     (set-window-point window (min pos lispm-chat-prompt-start))
-     (unless (= (window-start window) start)
-       (set-window-start window (min start lispm-chat-prompt-start) t)))
+     (let* ((safe-start (min start lispm-chat-prompt-start))
+            ;; Keep point inside visible history: leaving point in an off-screen
+            ;; draft causes Emacs redisplay to snap the viewport back to bottom.
+            (keep-region (and (eq window (selected-window)) (region-active-p)))
+            (safe-point (if (or (>= pos lispm-chat-prompt-start)
+                                (and (< pos safe-start) (not keep-region)))
+                            safe-start
+                          (min pos lispm-chat-prompt-start))))
+       (set-window-point window safe-point)
+       (unless (= (window-start window) safe-start)
+         (set-window-start window safe-start t))
+       ;; Restore partial first-line visibility after restoring the text anchor.
+       (unless (= (window-vscroll window t) vscroll)
+         (set-window-vscroll window vscroll t))))
     (`(,window ,mode . ,offset)
      (let ((target (if (eq mode 'draft) (- (point-max) (car offset)) (point-max))))
        (set-window-point window target)

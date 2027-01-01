@@ -66,6 +66,7 @@
 (require 'lispm-chat-items)
 (require 'lispm-chat-view)
 (require 'lispm-chat-commands)
+(require 'lispm-chat-jump)
 (require 'project)
 (require 'isearch)
 (require 'yank-media)
@@ -103,12 +104,6 @@
 
 (defvar-local lispm-chat--menu-choice 0
   "Index of the command chosen in the menu of / commands.")
-
-(defvar-local lispm-chat--jump-overlays nil
-  "Window-specific jump-to-bottom button overlays in this chat buffer.")
-
-(defvar-local lispm-chat--jump-timer nil
-  "Idle timer debouncing `lispm-chat--refresh-jump-bars' after commands.")
 
 ;;;; Input
 
@@ -604,91 +599,6 @@ Reanchor them before Isearch pushes its initial search state."
       ;; Restoring an iconified frame may not change its window buffers.
       (lispm-chat-history-schedule #'lispm-chat-schedule))))
 
-(defun lispm-chat-scroll-to-bottom (&optional event)
-  "Scroll the chat window to the bottom input prompt and focus it.
-When invoked by mouse EVENT, select the clicked window first."
-  (interactive (list last-input-event))
-  (when (and event (mouse-event-p event))
-    (when-let* ((win (posn-window (event-start event))))
-      (when (window-live-p win)
-        (select-window win))))
-  (let ((win (get-buffer-window (current-buffer) t)))
-    (setq lispm-chat-unseen-output nil)
-    (goto-char (point-max))
-    (when (window-live-p win)
-      (set-window-point win (point-max))
-      (lispm-chat-follow win))
-    (lispm-chat--refresh-jump-bars)))
-
-(defvar-keymap lispm-chat-jump-button-map
-  :doc "Keymap on the floating jump-to-bottom pill in `lispm-chat-mode'."
-  "<mouse-1>" #'lispm-chat-scroll-to-bottom
-  "RET" #'lispm-chat-scroll-to-bottom)
-
-(defun lispm-chat--jump-pill-string ()
-  "Build the clickable jump-to-bottom pill shown when scrolled up."
-  (let* ((keys "C-c C-b")
-         (label (if lispm-chat-unseen-output
-                    (lispm-tr "● New output · ↓ Jump to bottom (%s)" keys)
-                  (lispm-tr "↓ Jump to bottom (%s)" keys))))
-    (concat "  "
-            (propertize (concat " " label " ")
-                        'face (if lispm-chat-unseen-output
-                                  '(:inherit lispm-chat-accent :inverse-video t :weight bold)
-                                '(:inherit region :weight bold))
-                        'mouse-face 'highlight
-                        'pointer 'hand
-                        'keymap lispm-chat-jump-button-map)
-            "\n")))
-
-(defun lispm-chat--jump-pill-anchor (window)
-  "Return a visible line-start position near the bottom of chat WINDOW."
-  (with-current-buffer (window-buffer window)
-    (save-excursion
-      (if noninteractive
-          (progn
-            (goto-char (window-start window))
-            (forward-line (max 0 (- (window-body-height window) 3)))
-            (line-beginning-position))
-        (let ((wend (or (window-end window) (window-point window))))
-          (goto-char (max (point-min) (1- wend)))
-          (line-beginning-position))))))
-
-(defun lispm-chat--refresh-jump-bars (&optional _win _start)
-  "Show or hide the floating jump-to-bottom button across windows of this chat."
-  (setq lispm-chat--jump-timer nil)
-  (when (eq major-mode 'lispm-chat-mode)
-    (mapc #'delete-overlay lispm-chat--jump-overlays)
-    (setq lispm-chat--jump-overlays nil)
-    (let ((any-up nil))
-      (dolist (win (get-buffer-window-list (current-buffer) nil t))
-        (when (lispm-chat-window-scrolled-up-p win)
-          (setq any-up t)
-          (let* ((end-pos (lispm-chat--jump-pill-anchor win))
-                 (ov (make-overlay end-pos end-pos (current-buffer) t nil)))
-            (overlay-put ov 'window win)
-            (overlay-put ov 'priority 90)
-            (overlay-put ov 'before-string (lispm-chat--jump-pill-string))
-            (push ov lispm-chat--jump-overlays))))
-      (unless any-up
-        (setq lispm-chat-unseen-output nil)))))
-
-(defun lispm-chat--schedule-jump-bars (&optional win _start)
-  "Debounce jump-to-bottom overlay updates without forcing synchronous redisplay."
-  (let ((buf (if (window-live-p win) (window-buffer win) (current-buffer))))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        (when (and (eq major-mode 'lispm-chat-mode)
-                   (not (timerp lispm-chat--jump-timer)))
-          (setq lispm-chat--jump-timer
-                (run-with-idle-timer
-                 0.04 nil
-                 (lambda (b)
-                   (when (buffer-live-p b)
-                     (with-current-buffer b
-                       (lispm-chat--refresh-jump-bars))))
-                 buf)))))))
-
 (defvar-keymap lispm-chat-mode-map
   :doc "Keymap of `lispm-chat-mode'."
   "<remap> <self-insert-command>" #'lispm-chat-self-insert
@@ -770,6 +680,8 @@ Write at the bottom and press RET; / starts a command (/help lists them).
               lispm-chat-expanded (make-hash-table :test #'equal)
               lispm-chat-rendered (make-hash-table :test #'equal))
   (visual-line-mode 1)
+  ;; Reserve non-GUI status line without touching host tab/title bars.
+  (lispm-chat-jump-install-status-line)
   ;; An image pasted or a file dropped is attached to the message.
   (yank-media-handler "image/.*" #'lispm-chat--yank-image)
   (setq-local dnd-protocol-alist (cons '("\\`file:" . lispm-chat--drop) dnd-protocol-alist))
@@ -781,9 +693,11 @@ Write at the bottom and press RET; / starts a command (/help lists them).
   (add-hook 'isearch-mode-hook #'lispm-chat--isearch-history nil t)
   (add-hook 'kill-buffer-hook #'lispm-chat-history-cancel nil t)
   (add-hook 'change-major-mode-hook #'lispm-chat-history-cancel nil t)
+  (add-hook 'kill-buffer-hook #'lispm-chat-jump-cleanup nil t)
+  (add-hook 'change-major-mode-hook #'lispm-chat-jump-cleanup nil t)
   (add-hook 'post-command-hook #'lispm-chat--show-menu nil t)
-  (add-hook 'post-command-hook #'lispm-chat--schedule-jump-bars nil t)
-  (add-hook 'window-scroll-functions #'lispm-chat--schedule-jump-bars nil t)
+  (add-hook 'post-command-hook #'lispm-chat-jump-schedule nil t)
+  (add-hook 'window-scroll-functions #'lispm-chat-jump-schedule nil t)
   (add-hook 'kill-buffer-query-functions #'lispm-chat-kill-buffer-query nil t)
   (add-hook 'kill-buffer-hook #'lispm-chat--killed nil t)
   (add-hook 'window-size-change-functions #'lispm-chat--resized nil t)
@@ -848,7 +762,7 @@ numbers come or go."
 (add-hook 'lispm-model-change-functions #'lispm-chat--on-model-change)
 (setq lispm-open-transcript-function #'lispm-chat-transcript)
 
-(setq lispm-chat-refresh-jump-bars-function #'lispm-chat--refresh-jump-bars
+(setq lispm-chat-refresh-jump-bars-function #'lispm-chat-jump-refresh
       lispm-chat-update-footer-function #'lispm-chat--update-footer)
 
 (setq lispm-chat-open-function #'lispm-chat)
