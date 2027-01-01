@@ -80,7 +80,7 @@ test: deps test-launcher
 	  -l test/lispm-chat-edits-test.el -l test/lispm-chat-jump-test.el -l test/lispm-presentations-test.el \
 	  -l test/lispm-transcript-page-test.el -l test/lispm-transcript-reader-test.el \
 	  -l test/lispm-context-edit-test.el \
-	  -l test/lispm-policy-settings-test.el -l test/lispm-i18n-test.el \
+	  -l test/lispm-policy-settings-test.el -l test/lispm-session-settings-test.el -l test/lispm-i18n-test.el \
 	  -l test/lispm-agents-test.el -l test/lispm-peers-test.el \
 	  -l test/lispm-mcp-server-bar-test.el -l test/lispm-terminal-test.el \
 	  -l test/lispm-test.el -l test/lispm-documents-test.el -l test/lispm-elisp-test.el \

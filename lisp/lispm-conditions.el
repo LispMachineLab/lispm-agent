@@ -443,29 +443,82 @@ If the restart needs a value, ask the user for it."
   (run-hook-with-args 'lispm-model-change-functions agent)
   (lispm-turns-request agent))
 
+(defun lispm-conditions--save-session-if-safe (agent)
+  "Save AGENT's session unless a live streamed response region is open."
+  (let ((buf (lispm-agent-buffer agent)))
+    (when (and (buffer-live-p buf) (not (lispm-live-region buf)))
+      (lispm-save-session agent))))
+
 (defun lispm-use-model (agent backend model)
   "Have AGENT use BACKEND (a key of `lispm-backends', nil for the default)
-and MODEL (nil for the backend's), for the rest of its session."
+and MODEL (nil for the backend's), for the rest of its session.
+Persists `#+lispm_backend' and `#+lispm_model' to AGENT's session file."
   (when (and backend (not (lispm-backend backend)))
     (user-error "%s" (lispm-tr "Unknown backend %s (see `lispm-backends')" backend)))
-  (setf (lispm-agent-backend agent) backend
-        (lispm-agent-model agent) model))
+  (when (and (stringp model) (string-match-p "[\r\n]" model))
+    (user-error "%s" (lispm-tr "Model name must be a single line")))
+  (lispm-set-agent-session-model agent backend model)
+  (when (buffer-live-p (lispm-agent-buffer agent))
+    (with-current-buffer (lispm-agent-buffer agent)
+      (lispm-session-delete-keyword "model_reset")
+      (if backend
+          (lispm-session-set-keyword "backend" (symbol-name backend))
+        (lispm-session-delete-keyword "backend"))
+      (if model
+          (lispm-session-set-keyword "model" model)
+        (lispm-session-delete-keyword "model")))
+    (lispm-conditions--save-session-if-safe agent)))
+
+(defun lispm-clear-session-model (agent)
+  "Clear AGENT's session-scoped backend/model override and remove its keywords."
+  (lispm-set-agent-session-model agent nil nil t)
+  (when (buffer-live-p (lispm-agent-buffer agent))
+    (with-current-buffer (lispm-agent-buffer agent)
+      (lispm-session-delete-keyword "backend")
+      (lispm-session-delete-keyword "model")
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char (point-min))
+          (when (re-search-forward "^:RESTART: use-model$" nil t)
+            (lispm-session-set-keyword "model_reset" "t")))))
+    (lispm-conditions--save-session-if-safe agent))
+  (run-hook-with-args 'lispm-model-change-functions agent))
+
+(defun lispm-use-effort (agent effort)
+  "Set AGENT's session-scoped thinking EFFORT (nil clears) and persist it."
+  (when (and effort (not (lispm-valid-effort-p effort)))
+    (user-error "%s"
+                (lispm-tr "Unknown effort %s (expected one of: %s)"
+                          effort (string-join lispm-effort-levels ", "))))
+  (lispm-set-agent-session-effort agent effort)
+  (when (buffer-live-p (lispm-agent-buffer agent))
+    (with-current-buffer (lispm-agent-buffer agent)
+      (if effort
+          (lispm-session-set-keyword "effort" effort)
+        (lispm-session-delete-keyword "effort")))
+    (lispm-conditions--save-session-if-safe agent))
+  (run-hook-with-args 'lispm-model-change-functions agent)
+  effort)
 
 (defun lispm-conditions-restore-model (agent)
   "Have AGENT use the model its session last switched to with `use-model'.
-The condition's heading records it, so it outlives a restart of Emacs."
-  (save-excursion
-    (save-restriction
-      (widen)
-      (goto-char (point-max))
-      (when (re-search-backward "^:RESTART: use-model\n:VALUE: \\(.*\\)$" nil t)
-        (when-let* ((value (condition-case nil
-                               (car (read-from-string (match-string 1)))
-                             ((invalid-read-syntax end-of-file) nil)))
-                    ((consp value))
-                    ((or (null (car value)) (lispm-backend (car value)))))
-          (setf (lispm-agent-backend agent) (car value)
-                (lispm-agent-model agent) (cdr value)))))))
+The condition's heading records it, so it outlives a restart of Emacs.
+Skipped when the session already restored an explicit header override
+or recorded an explicit reset."
+  (unless (or (lispm-agent-session-model-p agent)
+              (equal (cdr (assoc "model_reset" (lispm-transcript-keywords))) "t"))
+    (save-excursion
+      (save-restriction
+        (widen)
+        (goto-char (point-max))
+        (when (re-search-backward "^:RESTART: use-model\n:VALUE: \\(.*\\)$" nil t)
+          (when-let* ((value (condition-case nil
+                                 (car (read-from-string (match-string 1)))
+                               ((invalid-read-syntax end-of-file) nil)))
+                      ((consp value))
+                      ((or (null (car value)) (lispm-backend (car value)))))
+            (lispm-set-agent-session-model agent (car value) (cdr value))))))))
 
 (defun lispm--restart-abort (agent condition _value)
   "End AGENT's turn at CONDITION, as a turn stopped early used to end."

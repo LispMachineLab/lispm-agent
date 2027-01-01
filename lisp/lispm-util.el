@@ -560,5 +560,12 @@ FIELDS is a list of changed field symbols; EVENT is an optional plist.")
 
 (defalias 'lispm--reply-text #'lispm-content-text)
 
+(defconst lispm-effort-levels '("low" "medium" "high" "xhigh" "max")
+  "Canonical reasoning effort level names, ordered from lowest to highest.")
+
+(defun lispm-valid-effort-p (effort)
+  "Non-nil when EFFORT is a recognized canonical effort level string."
+  (and (stringp effort) (member effort lispm-effort-levels) t))
+
 (provide 'lispm-util)
 ;;; lispm-util.el ends here

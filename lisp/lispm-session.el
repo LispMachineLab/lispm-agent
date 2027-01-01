@@ -267,19 +267,11 @@ was decoded as something other than UTF-8 or undecided."
       (insert-file-contents file nil 0 8192))
     (lispm-transcript-keywords)))
 
-(defun lispm--restore-session-workspace (agent keywords)
-  "Re-attach any persisted `#+lispm_workspace' from KEYWORDS onto AGENT."
-  (when-let* ((ws-id (cdr (assoc "workspace" keywords)))
-              (ws (lispm-workspace-get ws-id))
-              (path (lispm-workspace-path ws))
-              ((file-directory-p path)))
-    (lispm-workspace-attach agent ws)
-    (setf (lispm-agent-root agent) (lispm-workspace-effective-root ws))))
-
 (defun lispm--adopt-session-id (agent id)
-  "Assign session ID to AGENT, clearing session-scoped effort unless ID matches."
+  "Assign session ID to AGENT, clearing session overrides unless ID matches."
   (unless (and id (equal (lispm-agent-id agent) id))
-    (lispm-set-agent-session-effort agent nil))
+    (lispm-set-agent-session-effort agent nil)
+    (lispm-set-agent-session-model agent nil nil t))
   (when id
     (setf (lispm-agent-id agent) id)))
 
@@ -299,7 +291,7 @@ the session's agent is started again from its role."
              (not (lispm-agent-character standing))
              (not (buffer-live-p (lispm-agent-buffer standing))))
         (lispm--adopt-session-id standing id)
-        (lispm--restore-session-workspace standing keywords)
+        (lispm-session-restore-state standing keywords)
         standing)
        ;; A character's conversation goes on in the agent it has there.
        ((when-let* ((character (lispm-get-character (or (cdr (assoc "character" keywords)) "") t))
@@ -310,10 +302,10 @@ the session's agent is started again from its role."
               (let (( resumed (lispm-make-agent (lispm-agent-role agent) root
                                                 :name (lispm-free-name name) :id id
                                                 :character (lispm-character-name character))))
-                (lispm--restore-session-workspace resumed keywords)
+                (lispm-session-restore-state resumed keywords)
                 resumed)
             (lispm--adopt-session-id agent id)
-            (lispm--restore-session-workspace agent keywords)
+            (lispm-session-restore-state agent keywords)
             agent)))
        ((lispm-get-role (intern (or (cdr (assoc "role" keywords)) "")) t)
         (let ((agent (lispm-make-agent (intern (cdr (assoc "role" keywords)))
@@ -324,7 +316,7 @@ the session's agent is started again from its role."
           (when-let* ((ceiling (assoc "ceiling" keywords)))
             (setf (lispm-agent-ceiling agent) (lispm--read-ceiling (cdr ceiling))))
           (setf (lispm-agent-parent agent) (cdr (assoc "parent" keywords)))
-          (lispm--restore-session-workspace agent keywords)
+          (lispm-session-restore-state agent keywords)
           agent))
        (t (message "%s" (lispm-tr "LispM: no role %s to resume this session with"
                                   (cdr (assoc "role" keywords))))
@@ -605,6 +597,7 @@ the continuation keeps the title the conversation is listed under."
                       `(("parent" . ,parent)))
                   ,@(when-let* ((ws (lispm-agent-workspace agent)))
                       `(("workspace" . ,(lispm-workspace-id ws))))
+                  ,@(lispm-session-override-keywords agent)
                   ,@(when-let* ((mb (cdr (assoc "merkle_base" prev-kw)))
                                 (mo (cdr (assoc "merkle_origin" prev-kw)))
                                 (ms (cdr (assoc "merkle_store" prev-kw))))
@@ -688,9 +681,10 @@ is none, a fresh session starts."
         ;; A standing agent goes on with its session: its id is the session's.
         (when-let* ((kw (and file (lispm--file-keywords file))))
           (lispm--adopt-session-id agent (cdr (assoc "id" kw)))
-          (lispm--restore-session-workspace agent kw))
+          (lispm-session-restore-state agent kw))
         (unless file
           (lispm-set-agent-session-effort agent nil)
+          (lispm-set-agent-session-model agent nil nil t)
           (when new
             ;; What waits for the agent waits for it in the new session.
             (lispm-inbox-forget agent)

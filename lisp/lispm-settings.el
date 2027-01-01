@@ -362,6 +362,17 @@ without asking anyone for its key: a plist of :state and :message, see
            (t (list 'no-key (lispm-tr "Bad :key in backend: %S" key))))))
       (list :state state :message message))))
 
+(defun lispm-backend-configured-p (name &optional backend)
+  "Non-nil when BACKEND named NAME is configured and ready to use.
+Queries `lispm-backend-status-functions' and falls back to
+`lispm-settings--backend-status'; only `:state ready' counts."
+  (when-let* ((backend (or backend (alist-get name lispm-backends))))
+    (let ((status (or (run-hook-wrapped 'lispm-backend-status-functions
+                                        (lambda (function)
+                                          (lispm-settings--call function name backend)))
+                      (lispm-settings--backend-status name backend))))
+      (eq (plist-get status :state) 'ready))))
+
 (defun lispm-model-status ()
   "How the model agents that name none use stands, as a plist:
   :backend  the backend's name, nil when there is none

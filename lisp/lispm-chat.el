@@ -200,9 +200,14 @@ place of the hints."
              (empty-p (and lispm-chat-input-start (= lispm-chat-input-start (point-max))))
              (draft-prompt-p (and (not empty-p) (lispm-chat-prompting-p)))
              (base-hint (if (display-graphic-p)
-                            (lispm-tr "/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt")
+                            (lispm-tr "/ for commands · RET send · S-RET newline · C-c m model · C-c e effort")
                           ;; A text terminal sends Return alike with Shift held.
-                          (lispm-tr "/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt")))
+                          (lispm-tr "/ for commands · RET send · C-j newline · C-c m model · C-c e effort")))
+             (controls (when lispm-chat-agent
+                         (let ((items (delq nil (list (lispm-session-model-control lispm-chat-agent)
+                                                      (lispm-session-effort-control lispm-chat-agent)))))
+                           (when items
+                             (concat "  " (string-join items "  ") "\n")))))
              (footer
               (concat (if empty-p
                           (propertize (cond ((not (lispm-chat-prompting-p))
@@ -215,12 +220,13 @@ place of the hints."
                       "\n" (lispm-chat-rule) "\n"
                       (if menu
                           (lispm-chat--menu-lines menu)
-                        (propertize (concat "  "
-                                            (if draft-prompt-p
-                                                (concat (lispm-tr "M-1, M-2 or M-3 answers above") " · ")
-                                              "")
-                                            base-hint)
-                                    'face 'lispm-chat-dim)))))
+                        (concat (or controls "")
+                                (propertize (concat "  "
+                                                    (if draft-prompt-p
+                                                        (concat (lispm-tr "M-1, M-2 or M-3 answers above") " · ")
+                                                      "")
+                                                    base-hint)
+                                            'face 'lispm-chat-dim))))))
         ;; The footer is drawn at the end of the input, where point usually
         ;; is, and Emacs would draw the cursor after it, below the hints.
         ;; Put it on the footer's first character instead: the placeholder,
@@ -310,9 +316,14 @@ or show the item at point in full, or act as one of
     forked))
 
 (defun lispm-chat-context-menu (menu click)
-  "Add attachment and message-fork commands to the chat's context MENU."
+  "Add attachment, session settings, and fork items to MENU at CLICK."
   (define-key-after menu [lispm-chat-attach]
     `(menu-item ,(lispm-tr "Attach file…") lispm-chat-attach))
+  (when lispm-chat-agent
+    (define-key-after menu [lispm-chat-session-model]
+      `(menu-item ,(lispm-tr "Set session model…") lispm-session-set-model))
+    (define-key-after menu [lispm-chat-session-effort]
+      `(menu-item ,(lispm-tr "Set session thinking effort…") lispm-session-set-effort)))
   (when (and lispm-chat-agent
              (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
     (let* ((pos (or (and (consp click) (posn-point (event-start click))) (point)))
@@ -631,6 +642,8 @@ Reanchor them before Isearch pushes its initial search state."
   "C-c C-f" #'lispm-chat-fork-command
   "C-c C-y" #'lispm-chat-review
   "C-c C-a" #'lispm-chat-attach
+  "C-c m" #'lispm-session-set-model
+  "C-c e" #'lispm-session-set-effort
   "C-c M-w" #'lispm-chat-copy-code-block)
 
 (dotimes (i 5)
@@ -754,10 +767,11 @@ numbers come or go."
     chat))
 
 (defun lispm-chat--on-model-change (agent)
-  "Redraw AGENT's chat view if open after AGENT switches model."
+  "Redraw AGENT's chat view if open after AGENT switches model or effort."
   (when (buffer-live-p (lispm-agent-view agent))
     (with-current-buffer (lispm-agent-view agent)
-      (lispm-chat-redraw-now))))
+      (lispm-chat-redraw-now)
+      (lispm-chat--update-footer))))
 
 (add-hook 'lispm-model-change-functions #'lispm-chat--on-model-change)
 (setq lispm-open-transcript-function #'lispm-chat-transcript)

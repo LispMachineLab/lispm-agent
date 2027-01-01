@@ -44,6 +44,12 @@
   "Face of secondary text: results, hints, rules."
   :group 'lispm-chat)
 
+(defface lispm-chat-control
+  '((((type graphic)) :inherit default :box (:line-width (-1 . -1)))
+    (t :inverse-video t))
+  "Face of clickable session controls (model, thinking effort) in the chat bar."
+  :group 'lispm-chat)
+
 (defface lispm-chat-thought '((t :inherit shadow :slant italic))
   "Face of the agent's reasoning."
   :group 'lispm-chat)
@@ -858,6 +864,22 @@ Nil too where pictures are not shown."
   "What a reply of AGENT's starts with: its character's picture, or ⏺."
   (or (lispm-chat--picture agent (default-line-height)) "⏺"))
 
+(defun lispm-chat--model-summary (agent)
+  "Return the model, effective effort, and role summary string for AGENT."
+  (if-let* ((bname (lispm-backend-name agent)))
+      (let* ((model (or (lispm-agent-model* agent) "?"))
+             (eff (and (fboundp 'lispm-api-effective-effort)
+                       (lispm-api-effective-effort
+                        (lispm-backend bname)
+                        (lispm-agent-effort* agent) model))))
+        (if eff
+            (lispm-tr "model: %s via %s · effort: %s · role: %s"
+                      model bname eff (lispm-agent-role agent))
+          (lispm-tr "model: %s via %s · role: %s"
+                    model bname (lispm-agent-role agent))))
+    (lispm-tr "no model backend (see `lispm-backend') · role: %s"
+              (lispm-agent-role agent))))
+
 (defun lispm-chat--character-header (agent character)
   "The top of the chat of AGENT, a conversation of CHARACTER: who it is."
   (let* ((size (* 3 (default-line-height)))
@@ -875,14 +897,8 @@ Nil too where pictures are not shown."
                                      (lispm-tr "At home")
                                    (lispm-tr "In %s" (abbreviate-file-name (lispm-agent-root agent))))
                                  " · "
-                                 (if (lispm-backend-name agent)
-                                     (lispm-tr "model: %s via %s · role: %s"
-                                               (or (lispm-agent-model* agent) "?")
-                                               (lispm-backend-name agent)
-                                               (lispm-agent-role agent))
-                                   (lispm-tr "no model backend (see `lispm-backend') · role: %s"
-                                             (lispm-agent-role agent)))))
-            (funcall dim (lispm-tr "/help for help, /model to switch models")))))
+                                 (lispm-chat--model-summary agent)))
+            (funcall dim (lispm-tr "/help for help, /model and /effort for this session")))))
 
 (defun lispm-chat-header (agent)
   "The welcome box at the top of AGENT's chat.
@@ -898,18 +914,11 @@ A character's says who it is instead."
                  (lispm-tr "Welcome to %s!" (propertize "LispM" 'face 'bold)) "  "
                  (propertize (symbol-name (lispm-agent-name agent)) 'face 'lispm-chat-dim))
          ""
-         (propertize (concat "  " (lispm-tr "/help for help, /model to switch models")) 'face 'lispm-chat-dim)
+         (propertize (concat "  " (lispm-tr "/help for help, /model and /effort for this session")) 'face 'lispm-chat-dim)
          ""
          (propertize (concat "  " (lispm-tr "cwd: %s" (abbreviate-file-name (lispm-agent-root agent))))
                      'face 'lispm-chat-dim)
-         (propertize (concat "  "
-                             (if (lispm-backend-name agent)
-                                 (lispm-tr "model: %s via %s · role: %s"
-                                           (or (lispm-agent-model* agent) "?")
-                                           (lispm-backend-name agent)
-                                           (lispm-agent-role agent))
-                               (lispm-tr "no model backend (see `lispm-backend') · role: %s"
-                                         (lispm-agent-role agent))))
+         (propertize (concat "  " (lispm-chat--model-summary agent))
                      'face 'lispm-chat-dim)
          (unless (eq lispm-sandbox-level 'none)
            (propertize (concat "  " (lispm-tr "sandbox: %s (/sandbox to change)"
