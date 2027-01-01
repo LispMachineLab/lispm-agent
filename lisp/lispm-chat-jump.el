@@ -124,7 +124,9 @@ When invoked by mouse EVENT, select the clicked window first."
 (defun lispm-chat-jump-install-status-line ()
   "Install cached status header only on non-GUI frames with no host header."
   (when (and (not (display-graphic-p))
-             (null header-line-format))
+             (null header-line-format)
+             (not (and (bound-and-true-p lispm-office-enabled)
+                       (bound-and-true-p lispm-office-show-tabs))))
     (setq-local header-line-format '((:eval (lispm-chat-jump-status-line))))))
 
 (defun lispm-chat--jump-frame-live-p (frame parent)
@@ -220,7 +222,10 @@ When UP is non-nil, ensure the pill is visible at WINDOW's top-right edge."
              (y (+ top 6))
              (key (list text x y pill-w pill-h)))
         (unless (and (frame-visible-p frame)
-                     (equal (frame-parameter frame 'lispm-chat-jump-key) key))
+                     (equal (frame-parameter frame 'lispm-chat-jump-key) key)
+                     (= (frame-pixel-width frame) pill-w)
+                     (= (frame-pixel-height frame) pill-h)
+                     (equal (frame-position frame) (cons x y)))
           (let* ((root (frame-root-window frame))
                  (bg (if lispm-chat-unseen-output
                          (face-foreground 'lispm-chat-accent parent t)
@@ -240,9 +245,13 @@ When UP is non-nil, ensure the pill is visible at WINDOW's top-right edge."
             (set-window-hscroll root 0)
             (set-frame-size frame pill-w pill-h t)
             (set-frame-position frame x y)
-            (set-frame-parameter frame 'lispm-chat-jump-key key)
             (unless (frame-visible-p frame)
-              (make-frame-visible frame))))))))
+              (make-frame-visible frame)
+              ;; macOS AppKit can defer/clamp resizes on unmapped child-frames;
+              ;; enforce the target pixel geometry immediately after mapping.
+              (set-frame-size frame pill-w pill-h t)
+              (set-frame-position frame x y))
+            (set-frame-parameter frame 'lispm-chat-jump-key key)))))))
 
 (defun lispm-chat--prune-jump-frames (&optional active-windows)
   "Delete floating jump frames for windows not in ACTIVE-WINDOWS or this chat."
