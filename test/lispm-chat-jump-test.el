@@ -213,6 +213,48 @@
           (should (equal (lispm-chat--input) "keep draft"))
           (lispm-chat-set-input ""))))))
 
+(ert-deftest lispm-test-chat-forming-group-keeps-the-result-being-read ()
+  "Completing a third tool must preserve a reader's viewport and selection."
+  (lispm-test-env
+    (let* ((agent (lispm-defagent tester "Test agent." :root project))
+           (chat (lispm-chat agent))
+           (transient-mark-mode t)
+           (state "RUNNING")
+           (result (mapconcat (lambda (n) (format "%6d\tresult-%d" n n))
+                              (number-sequence 1 100) "\n")))
+      (save-window-excursion
+        (switch-to-buffer chat)
+        (cl-letf (((symbol-function 'lispm-chat--section-items)
+                   (lambda (_beg _end)
+                     (list '(:kind tool :name "run_shell" :key "first" :state "DONE")
+                           (list :kind 'tool :name "read_file" :key "second" :state "DONE"
+                                 :input '((path . "sample.txt")) :result result)
+                           (list :kind 'tool :name "run_shell" :key "third" :state state)))))
+          (setq lispm-chat-parsed nil)
+          (lispm-chat-redraw chat)
+          (goto-char (point-min))
+          (search-forward "sample.txt")
+          (lispm-chat-toggle)
+          (search-forward "result-90")
+          (push-mark (- (point) (length "result-90")) t t)
+          (set-window-start nil (line-beginning-position -4))
+          (let ((offset (- (point) (window-start))))
+            (setq state "DONE" lispm-chat-parsed nil)
+            (lispm-chat-redraw chat)
+            (should (string-search "3 tools completed" (buffer-string)))
+            (should (equal (get-text-property (point) 'lispm-chat-key) "second"))
+            (should (equal (buffer-substring-no-properties (region-beginning) (region-end))
+                           "result-90"))
+            (should (= offset (- (point) (window-start)))))
+          ;; Explicitly folding the group must win over its expanded child.
+          (deactivate-mark)
+          (goto-char (point-min))
+          (search-forward "3 tools completed")
+          (lispm-chat-toggle)
+          (setq lispm-chat-parsed nil)
+          (lispm-chat-redraw chat)
+          (should-not (string-search "sample.txt" (buffer-string))))))))
+
 (ert-deftest lispm-test-chat-history-anchor-tracks-shifted-group ()
   "A recreated group with an equal key keeps its row even if earlier text grew."
   (with-temp-buffer

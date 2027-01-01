@@ -206,6 +206,26 @@ items, already known."
   "The conversation in the org session BUFFER, as display items."
   (apply #'append (cdr (lispm-chat--read buffer))))
 
+(defun lispm-chat--preserve-tool-groups (items)
+  "Keep expanded calls and calls under a reader visible in new groups in ITEMS."
+  (when lispm-chat-drawn-items
+    (let (reading)
+      (dolist (window (get-buffer-window-list (current-buffer) nil t))
+        (let ((pos (window-point window)))
+          (when (or (< pos lispm-chat-prompt-start) (lispm-chat-window-scrolled-up-p window))
+            (push (get-text-property pos 'lispm-chat-key) reading)
+            (push (get-text-property (window-start window) 'lispm-chat-key) reading))))
+      (dolist (item items)
+        (when-let* ((calls (plist-get item :calls))
+                    (key (plist-get item :key))
+                    ;; A stored nil means the user explicitly folded this group.
+                    ((eq (gethash key lispm-chat-expanded 'unset) 'unset))
+                    ((seq-some (lambda (call)
+                                 (let ((id (plist-get call :key)))
+                                   (or (gethash id lispm-chat-expanded) (member id reading))))
+                               calls)))
+          (puthash key t lispm-chat-expanded))))))
+
 (defun lispm-chat--items (agent)
   "The items of AGENT's session, read again only as far as it changed.
 While a response streams in, what precedes it is not read again
@@ -223,6 +243,7 @@ unless it was edited."
                  (read (lispm-chat--read buffer (and reuse (plist-get old :stable))))
                  (stable (if reuse (nth 1 read) (lispm-chat-group-tools (nth 1 read))))
                  (items (append stable (nth 2 read))))
+            (unless reuse (lispm-chat--preserve-tool-groups stable))
             (setq lispm-chat-parsed (list :buffer buffer :tick tick :live (nth 0 read)
                                            :stable stable :items items)
                   lispm-chat--dirty most-positive-fixnum)
@@ -299,9 +320,10 @@ unless it was edited."
 
 (defun lispm-chat--replace-output (pos new)
   "Replace the drawn suffix from POS with NEW, leaving draft history intact."
-  (let ((old-input (marker-position lispm-chat-input-start))
-        (old-mark (mark t))
-        (old-prompt (marker-position lispm-chat-prompt-start)))
+  (let* ((old-input (marker-position lispm-chat-input-start))
+         (old-mark (mark t))
+         (anchor (when (and old-mark (<= pos old-mark) (< old-mark lispm-chat-prompt-start))
+                   (if (region-active-p) (lispm-chat-history-anchor old-mark) old-mark))))
     (let ((buffer-undo-list t)
           (deactivate-mark nil)
           (inhibit-read-only t)
@@ -310,10 +332,10 @@ unless it was edited."
         (delete-region pos lispm-chat-prompt-start)
         (goto-char pos)
         (apply #'insert new)))
-    ;; A mark in the draft tracks the insertion automatically.  A mark in
-    ;; the changing reply collapsed to POS when its old text was deleted.
-    (when (and old-mark (<= pos old-mark) (< old-mark old-prompt))
-      (set-marker (mark-marker) (min old-mark lispm-chat-prompt-start)))
+    ;; Draft marks move automatically.  A selected result may have gained
+    ;; a group heading above it, shifting both endpoints of the selection.
+    (when anchor
+      (set-marker (mark-marker) (lispm-chat-history-position anchor lispm-chat-prompt-start)))
     (lispm-chat-shift-draft old-input)))
 
 (defun lispm-chat-window-scrolled-up-p (window)

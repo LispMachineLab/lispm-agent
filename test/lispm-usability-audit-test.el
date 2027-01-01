@@ -355,6 +355,49 @@
         (lispm-chat-set-input ""))
       (should (lispm-test--wait (lispm-test--idle-p agent))))))
 
+(ert-deftest lispm-usability-audit-test-direct-keys-pause-between-requests ()
+  "Allow the first shortcut immediately and stop repeats across redraws."
+  (lispm-test-env
+    (let* ((agent (lispm-start 'assistant project))
+           (chat (lispm-chat agent))
+           (pending (lispm-agent-pending agent))
+           (lispm-chat-approval-grace-seconds 0.25)
+           (now 100.0)
+           approved)
+      (with-current-buffer chat
+        (lispm-chat-set-input "keep draft")
+        (backward-char 2)
+        (cl-letf (((symbol-function 'float-time) (lambda (&optional _) now))
+                  ((symbol-function 'lispm-chat-answer-visible-p) #'always)
+                  ((symbol-function 'lispm-approve-for)
+                   (lambda (_agent id) (push id approved) (remhash id pending))))
+          (cl-labels ((show (id)
+                        (puthash id (list :name "run_shell" :status 'ask
+                                          :input '((command . "example"))) pending)
+                        (lispm-chat-redraw-now))
+                      (press (key time)
+                        (setq now time)
+                        (let ((noninteractive nil)
+                              (executing-kbd-macro nil)
+                              (this-command (keymap-lookup lispm-chat-mode-map key)))
+                          (funcall this-command))))
+            (show "a")
+            (press "M-1" 100.0)
+            (show "b")
+            (should-error (press "M-1" 100.2) :type 'user-error)
+            ;; The held key keeps repeating past the first grace interval.
+            (should-error (press "M-1" 100.4) :type 'user-error)
+            (should (equal approved '("a")))
+            (press "C-c 1" 100.8)
+            (show "c")
+            (should-error (press "C-c 1" 100.9) :type 'user-error)
+            (should (equal approved '("b" "a")))
+            (press "C-c 1" 101.3)
+            (should (equal approved '("c" "b" "a")))
+            (should (equal (lispm-chat--input) "keep draft"))
+            (should (= (point) (- (point-max) 2)))
+            (lispm-chat-set-input "")))))))
+
 (ert-deftest lispm-usability-audit-test-approval-requires-visible-selection ()
   "Digits type in history and the draft, and a click only selects its own row."
   (lispm-test-env

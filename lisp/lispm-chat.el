@@ -337,9 +337,14 @@ or show the item at point in full, or act as one of
     forked))
 
 (defun lispm-chat-context-menu (menu click)
-  "Add attachment and message-fork commands to the chat's context MENU."
+  "Add attachment, session settings, and fork items to MENU at CLICK."
   (define-key-after menu [lispm-chat-attach]
     `(menu-item ,(lispm-tr "Attach file…") lispm-chat-attach))
+  (when lispm-chat-agent
+    (define-key-after menu [lispm-chat-session-model]
+      `(menu-item ,(lispm-tr "Set session model…") lispm-session-set-model))
+    (define-key-after menu [lispm-chat-session-effort]
+      `(menu-item ,(lispm-tr "Set session thinking effort…") lispm-session-set-effort)))
   (when (and lispm-chat-agent
              (buffer-live-p (lispm-agent-buffer lispm-chat-agent)))
     (let* ((pos (or (and (consp click) (posn-point (event-start click))) (point)))
@@ -653,8 +658,8 @@ Reanchor them before Isearch pushes its initial search state."
   "C-c C-f" #'lispm-chat-fork-command
   "C-c C-y" #'lispm-chat-review
   "C-c C-a" #'lispm-chat-attach
-  "C-c m" #'lispm-chat-select-model
-  "C-c e" #'lispm-chat-select-effort
+  "C-c m" #'lispm-session-set-model
+  "C-c e" #'lispm-session-set-effort
   "C-c M-w" #'lispm-chat-copy-code-block)
 
 (dotimes (i 5)
@@ -778,10 +783,11 @@ numbers come or go."
     chat))
 
 (defun lispm-chat--on-model-change (agent)
-  "Redraw AGENT's chat view if open after AGENT switches model."
+  "Redraw AGENT's chat view if open after AGENT switches model or effort."
   (when (buffer-live-p (lispm-agent-view agent))
     (with-current-buffer (lispm-agent-view agent)
-      (lispm-chat-redraw-now))))
+      (lispm-chat-redraw-now)
+      (lispm-chat--update-footer))))
 
 (add-hook 'lispm-model-change-functions #'lispm-chat--on-model-change)
 (setq lispm-open-transcript-function #'lispm-chat-transcript)

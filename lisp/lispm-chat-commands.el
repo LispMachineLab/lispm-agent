@@ -57,8 +57,8 @@
     ("compact" lispm-chat-compact ,(lispm-tr-noop "Summarize the conversation and continue from the summary"))
     ("fork" lispm-chat-fork ,(lispm-tr-noop "Fork this conversation into a new session"))
     ("resume" lispm-chat-resume ,(lispm-tr-noop "Resume a recorded conversation here"))
-    ("model" lispm-chat-model ,(lispm-tr-noop "Show the model, or switch with /model NAME"))
-    ("effort" lispm-chat-effort ,(lispm-tr-noop "Show the effort level, or switch with /effort LEVEL"))
+    ("model" lispm-chat-model ,(lispm-tr-noop "Show the model, or switch with /model [BACKEND/]NAME or /model default"))
+    ("effort" lispm-chat-effort ,(lispm-tr-noop "Show thinking effort, or switch with /effort LEVEL or /effort default"))
     ("sandbox" lispm-chat-sandbox ,(lispm-tr-noop "Choose the sandbox level; /sandbox edit, the Custom one's rules"))
     ("permissions" lispm-chat-permissions ,(lispm-tr-noop "Choose permission preset (read-only, auto, full-access), or /permissions status"))
     ("diff" lispm-chat-diff ,(lispm-tr-noop "Show what the agent changed in its last turn"))
@@ -234,43 +234,99 @@ With a prefix argument, isolate the fork in a hidden Merkle workspace."
 
 (declare-function lispm-setup-model "lispm-backend-form" ())
 
+(defun lispm-chat--parse-model-argument (agent argument)
+  "Resolve `/model' ARGUMENT for AGENT to `reset' or `(BACKEND . MODEL)'."
+  (let ((arg (string-trim argument)))
+    (if (member (downcase arg) '("default" "reset"))
+        'reset
+      (let* ((current-backend (lispm-backend-name agent))
+             (choices (lispm-chat--configured-model-choices agent))
+             (matching (seq-filter (lambda (c) (equal (plist-get c :model) arg)) choices))
+             (on-current (and current-backend
+                              (seq-find (lambda (c) (eq (plist-get c :backend) current-backend))
+                                        matching))))
+        (if on-current
+            (cons (or (lispm-agent-backend agent) current-backend) arg)
+          (let* ((sep (string-match "\\`\\([[:alnum:]_.-]+\\)[/:]\\(.*\\)\\'" arg))
+                 (prefix (and sep (intern (match-string 1 arg))))
+                 (rest (and sep (string-trim (match-string 2 arg)))))
+            (if (and prefix (lispm-backend prefix))
+                (cons prefix (unless (string-empty-p rest) rest))
+              (let* ((unique-other (and (= (length matching) 1)
+                                        (plist-get (car matching) :backend)))
+                     (inferred (or unique-other
+                                   (unless current-backend
+                                     (or (plist-get (car matching) :backend)
+                                         (car (car lispm-backends)))))))
+                (cons (or unique-other (lispm-agent-backend agent) inferred) arg)))))))))
+
 (defun lispm-chat-model (agent argument)
-  "Show AGENT's model, or switch it to ARGUMENT."
-  (if (string-empty-p argument)
-      (if (lispm-backend-name agent)
-          (message "%s" (lispm-tr "%s uses %s via %s" (lispm-agent-name agent)
-                                  (lispm-agent-model* agent) (lispm-backend-name agent)))
-        (if (and (not noninteractive) (not (bound-and-true-p ert--running-tests)))
-            (progn
-              (require 'lispm-backend-form)
-              (lispm-setup-model))
-          (pcase-let ((`(,backend . ,model) (lispm-read-model agent)))
-            (lispm-use-model agent backend model)
-            (when (buffer-live-p (lispm-agent-view agent))
-              (with-current-buffer (lispm-agent-view agent)
-                (lispm-chat-redraw-now)))
-            (message "%s" (lispm-tr "%s uses %s via %s" (lispm-agent-name agent)
-                                    (lispm-agent-model* agent) (lispm-backend-name agent))))))
-    (let* ((inferred (unless (lispm-backend-name agent)
-                       (or (plist-get (seq-find (lambda (choice)
-                                                  (equal (plist-get choice :model) argument))
-                                                (and (fboundp 'lispm-model-choices)
-                                                     (lispm-model-choices)))
-                                      :backend)
-                           (car (car lispm-backends))))))
-      (lispm-use-model agent (or (lispm-agent-backend agent) inferred) argument)
-      (when (buffer-live-p (lispm-agent-view agent))
-        (with-current-buffer (lispm-agent-view agent)
-          (lispm-chat-redraw-now)))
-      (message "%s" (lispm-tr "%s now uses %s" (lispm-agent-name agent) argument)))))
+  "Show AGENT's model, or switch it for this session to ARGUMENT.
+ARGUMENT may be a model name, `BACKEND/MODEL', `BACKEND:MODEL', or
+`default'/`reset' to clear the session override."
+  (let ((arg (string-trim argument)))
+    (if (string-empty-p arg)
+        (if (lispm-backend-name agent)
+            (let ((msg (if (lispm-agent-session-model-p agent)
+                           (lispm-tr "%s uses %s via %s (session)"
+                                     (lispm-agent-name agent)
+                                     (lispm-agent-model* agent)
+                                     (lispm-backend-name agent))
+                         (lispm-tr "%s uses %s via %s (default)"
+                                   (lispm-agent-name agent)
+                                   (lispm-agent-model* agent)
+                                   (lispm-backend-name agent)))))
+              (message "%s" msg)
+              msg)
+          (if (and (not noninteractive) (not (bound-and-true-p ert--running-tests)))
+              (progn
+                (require 'lispm-backend-form)
+                (lispm-setup-model))
+            (pcase-let ((`(,backend . ,model) (lispm-read-model agent)))
+              (lispm-session-buffer agent)
+              (lispm-use-model agent backend model)
+              (run-hook-with-args 'lispm-model-change-functions agent)
+              (message "%s" (lispm-tr "%s uses %s via %s" (lispm-agent-name agent)
+                                      (lispm-agent-model* agent) (lispm-backend-name agent))))))
+      (pcase (lispm-chat--parse-model-argument agent arg)
+        ('reset
+         (lispm-session-buffer agent)
+         (lispm-clear-session-model agent)
+         (let* ((b (lispm-backend-name agent))
+                (m (and b (lispm-agent-model* agent)))
+                (msg (lispm-tr "%s model reset to default (%s via %s)"
+                               (lispm-agent-name agent)
+                               (or m "?")
+                               (or b "?"))))
+           (message "%s" msg)
+           msg))
+        (`(,backend . ,model)
+         (if (and (lispm-agent-session-model-p agent)
+                  (eq backend (lispm-agent-backend agent))
+                  (equal model (lispm-agent-model agent)))
+             (let ((msg (lispm-tr "%s uses %s via %s (session)"
+                                  (lispm-agent-name agent)
+                                  (or (and (lispm-backend-name agent) (lispm-agent-model* agent)) "?")
+                                  (or (lispm-backend-name agent) "?"))))
+               (message "%s" msg)
+               msg)
+           (lispm-session-buffer agent)
+           (lispm-use-model agent backend model)
+           (run-hook-with-args 'lispm-model-change-functions agent)
+           (let* ((b (lispm-backend-name agent))
+                  (msg (lispm-tr "%s now uses %s via %s for this session"
+                                 (lispm-agent-name agent)
+                                 (or (and b (lispm-agent-model* agent)) "?")
+                                 (or b "?"))))
+             (message "%s" msg)
+             msg)))))))
 
 (defun lispm-chat--effort-support (agent)
   "Return `sent', `omitted', or `unknown' for AGENT's backend effort field."
   (let ((backend (lispm-backend (lispm-backend-name agent))))
     (cond
      ((null backend) 'unknown)
-     ((eq (or (plist-get backend :api) 'anthropic) 'anthropic) 'sent)
-     ((memq 'reasoning-effort (plist-get backend :features)) 'sent)
+     ((lispm-api-supported-efforts backend (lispm-agent-model* agent)) 'sent)
      (t 'omitted))))
 
 (defun lispm-chat--effort-status-note (support)
@@ -280,100 +336,241 @@ With a prefix argument, isolate the fork in a hidden Merkle workspace."
     ('omitted (lispm-tr "not sent; omitted from requests"))
     (_ (lispm-tr "no backend configured"))))
 
+(defun lispm-chat--effort-detail (agent requested)
+  "Return translated backend send-status detail for AGENT and REQUESTED effort."
+  (let* ((backend-name (lispm-backend-name agent))
+         (backend (and backend-name (lispm-backend backend-name)))
+         (effective (and backend
+                         (lispm-api-effective-effort backend requested (lispm-agent-model* agent))))
+         (note (if (and effective (not (equal effective requested)))
+                   (lispm-tr "sent as %s in requests; provider may not confirm effective effort"
+                             effective)
+                 (lispm-chat--effort-status-note (lispm-chat--effort-support agent)))))
+    (if backend-name (format "%s: %s" backend-name note) note)))
+
 (defun lispm-chat-effort (agent argument)
   "Show AGENT's requested reasoning effort, or set it for this session to ARGUMENT.
-Validates ARGUMENT against `lispm-efforts' and updates only AGENT's
-`lispm-agent-session-effort', leaving role/character defaults, other
-agents, and `lispm-effort' unchanged."
-  (let* ((arg (string-trim argument))
-         (support (lispm-chat--effort-support agent))
-         (note (lispm-chat--effort-status-note support))
-         (backend-name (lispm-backend-name agent))
-         (detail (if backend-name (format "%s: %s" backend-name note) note)))
-    (if (string-empty-p arg)
-        (let* ((requested (lispm-agent-effort* agent))
-               (msg (if (lispm-agent-session-effort agent)
-                        (lispm-tr "%s effort: %s (session; %s)"
-                                  (lispm-agent-name agent) requested detail)
-                      (lispm-tr "%s effort: %s (default; %s)"
-                                (lispm-agent-name agent) requested detail))))
-          (message "%s" msg)
-          msg)
+Validates ARGUMENT against `lispm-efforts' (or `default'/`reset' to
+clear) and persists it in the session transcript, leaving role/character
+defaults, other agents, and `lispm-effort' unchanged."
+  (let ((arg (string-trim argument)))
+    (cond
+     ((string-empty-p arg)
+      (let* ((requested (lispm-agent-effort* agent))
+             (detail (lispm-chat--effort-detail agent requested))
+             (msg (if (lispm-agent-session-effort agent)
+                      (lispm-tr "%s effort: %s (session; %s)"
+                                (lispm-agent-name agent) requested detail)
+                    (lispm-tr "%s effort: %s (default; %s)"
+                              (lispm-agent-name agent) requested detail))))
+        (message "%s" msg)
+        msg))
+     ((member (downcase arg) '("default" "reset"))
+      (lispm-session-buffer agent)
+      (lispm-use-effort agent nil)
+      (let* ((requested (lispm-agent-effort* agent))
+             (detail (lispm-chat--effort-detail agent requested))
+             (msg (lispm-tr "%s effort reset to default (%s; %s)"
+                            (lispm-agent-name agent) requested detail)))
+        (message "%s" msg)
+        msg))
+     (t
       (let ((level (downcase arg)))
         (unless (assoc level lispm-efforts)
           (user-error "%s"
                       (lispm-tr "Unknown effort %s (expected one of: %s)"
                                 arg (mapconcat #'car lispm-efforts ", "))))
         (lispm-session-buffer agent)
-        (lispm-set-agent-session-effort agent level)
-        (when (buffer-live-p (lispm-agent-view agent))
-          (with-current-buffer (lispm-agent-view agent)
-            (lispm-chat-redraw-now)))
-        (let ((msg (lispm-tr "%s effort set to %s for this session (%s)"
-                             (lispm-agent-name agent) level detail)))
+        (lispm-use-effort agent level)
+        (let* ((detail (lispm-chat--effort-detail agent level))
+               (msg (lispm-tr "%s effort set to %s for this session (%s)"
+                              (lispm-agent-name agent) level detail)))
           (message "%s" msg)
-          msg)))))
+          msg))))))
 
-(defun lispm-chat-select-model (&optional event)
-  "Choose the model for this chat from the keyboard or mouse EVENT."
+(defun lispm-chat--current-agent (&optional agent)
+  "Return AGENT or the agent of the current chat or session buffer."
+  (or agent
+      (and (boundp 'lispm-chat-agent) lispm-chat-agent)
+      (and (boundp 'lispm-session-agent) lispm-session-agent)
+      (user-error "%s" (lispm-tr "Not in an agent session (or its agent is not defined)"))))
+
+(defun lispm-chat--configured-model-choices (&optional agent)
+  "Return `lispm-model-choices' filtered to configured backends (plus AGENT's)."
+  (let ((cur-b (and agent (lispm-backend-name agent))))
+    (seq-filter (lambda (c)
+                  (let ((b (plist-get c :backend)))
+                    (or (eq b cur-b)
+                        (lispm-backend-configured-p b))))
+                (lispm-model-choices))))
+
+(defun lispm-chat--model-choices-alist (agent)
+  "Return `lispm-ui-choose' alist of `((BACKEND . MODEL) . LABEL)' for AGENT."
+  (let* ((choices (lispm-chat--configured-model-choices agent))
+         (entries (mapcar (lambda (c)
+                            (let ((b (plist-get c :backend))
+                                  (m (plist-get c :model)))
+                              (cons (cons b m) (format "%s  (%s)" m b))))
+                          choices))
+         (cur-b (lispm-backend-name agent))
+         (cur-m (and cur-b (lispm-agent-model* agent))))
+    (when (and cur-b cur-m (not (assoc (cons cur-b cur-m) entries)))
+      (setq entries (cons (cons (cons cur-b cur-m) (format "%s  (%s)" cur-m cur-b)) entries)))
+    (append entries (list (cons 'reset (lispm-tr "Default (reset override)"))))))
+
+(defun lispm-chat--effort-choices-alist (&optional agent)
+  "Return `lispm-ui-choose' alist of `(LEVEL . LABEL)' supported by AGENT."
+  (let* ((backend (and agent (lispm-backend (lispm-backend-name agent))))
+         (model (and agent backend (lispm-agent-model* agent)))
+         (supported (if backend
+                        (lispm-api-supported-efforts backend model)
+                      (mapcar #'car lispm-efforts))))
+    (when supported
+      (append (delq nil
+                    (mapcar (pcase-lambda (`(,key . ,name))
+                              (when (member key supported)
+                                (cons key (format "%s (%s)" (lispm-tr name) key))))
+                            lispm-efforts))
+              (list (cons 'reset (lispm-tr "Default (reset override)")))))))
+
+(defun lispm-chat--apply-session-model (agent backend model)
+  "Apply BACKEND and MODEL to AGENT's session, emit hooks, and notify."
+  (lispm-session-buffer agent)
+  (lispm-use-model agent backend model)
+  (run-hook-with-args 'lispm-model-change-functions agent)
+  (message "%s" (lispm-tr "%s now uses %s via %s for this session"
+                          (lispm-agent-name agent)
+                          (lispm-agent-model* agent)
+                          (lispm-backend-name agent))))
+
+(defun lispm-session-set-model (&optional agent position)
+  "Interactively choose the backend and model for AGENT's current session.
+Uses `lispm-ui-choose' at POSITION when a graphical popup menu is
+available, falling back to `completing-read'.  Works in both chat and
+org session transcript buffers."
   (interactive)
-  (let* ((agent lispm-chat-agent)
-         (backend (lispm-backend-name agent))
-         (current (and backend (cons backend (lispm-agent-model* agent))))
-         (choices (when backend
-                    (mapcar (lambda (choice)
-                              (let ((name (plist-get choice :backend))
-                                    (model (plist-get choice :model)))
-                                (cons (cons name model) (lispm-tr "%s via %s" model name))))
-                            (lispm-model-choices)))))
-    (if (null choices)
-        (progn
-          (require 'lispm-backend-form)
-          (lispm-setup-model))
-      (when-let* ((picked (car (lispm-ui-choose choices current event (lispm-tr "Model")))))
-        (lispm-use-model agent (car picked) (cdr picked))
-        (run-hook-with-args 'lispm-model-change-functions agent)))))
+  (let* ((agent (lispm-chat--current-agent agent))
+         (current-backend (lispm-backend-name agent))
+         (current-model (and current-backend (lispm-agent-model* agent))))
+    (cond
+     ((and (not current-backend) (not (lispm-chat--configured-model-choices agent)))
+      (require 'lispm-backend-form)
+      (lispm-setup-model))
+     ((and (fboundp 'lispm-ui-popup-available-p) (lispm-ui-popup-available-p))
+      (when-let* ((picked (lispm-ui-choose (lispm-chat--model-choices-alist agent)
+                                           (and current-backend current-model
+                                                (cons current-backend current-model))
+                                           position
+                                           (lispm-tr "Session model"))))
+        (let ((val (car picked)))
+          (if (eq val 'reset)
+              (lispm-chat-model agent "default")
+            (lispm-chat--apply-session-model agent (car val) (cdr val))))))
+     (t
+      (let* ((choices (lispm-chat--configured-model-choices agent))
+             (entries (append
+                       (mapcar (lambda (c)
+                                 (let ((b (plist-get c :backend))
+                                       (m (plist-get c :model)))
+                                   (cons (format "%s/%s" b m) (cons b m))))
+                               choices)
+                       (list (cons "default" 'reset))))
+             (default-label (and current-backend current-model
+                                 (format "%s/%s" current-backend current-model)))
+             (picked (completing-read
+                      (format-prompt (lispm-tr "Session model") default-label)
+                      (mapcar #'car entries) nil nil nil nil default-label)))
+        (unless (string-empty-p (string-trim picked))
+          (let ((match (assoc picked entries)))
+            (cond
+             ((eq (cdr match) 'reset)
+              (lispm-chat-model agent "default"))
+             ((consp (cdr match))
+              (lispm-chat--apply-session-model agent (cadr match) (cddr match)))
+             (t
+              (lispm-chat-model agent picked))))))))))
 
-(defun lispm-chat-select-effort (&optional event)
-  "Choose this chat's reasoning effort from the keyboard or mouse EVENT."
+(defun lispm-session-set-effort (&optional agent position)
+  "Interactively choose the thinking effort level for AGENT's current session.
+Uses `lispm-ui-choose' at POSITION when a graphical popup menu is
+available, falling back to `completing-read'.  Works in both chat and
+org session transcript buffers."
   (interactive)
-  (let ((agent lispm-chat-agent))
-    (if (eq (lispm-chat--effort-support agent) 'sent)
-        (when-let* ((level (car (lispm-ui-choose
-                                 (mapcar (lambda (entry)
-                                           (cons (car entry) (lispm-tr (cdr entry))))
-                                         lispm-efforts)
-                                 (lispm-agent-effort* agent) event (lispm-tr "Reasoning effort")))))
-          (lispm-chat-effort agent level))
-      (lispm-chat-effort agent ""))))
+  (let* ((agent (lispm-chat--current-agent agent))
+         (backend-name (lispm-backend-name agent))
+         (backend (and backend-name (lispm-backend backend-name)))
+         (model (and backend (lispm-agent-model* agent)))
+         (supported (and backend (lispm-api-supported-efforts backend model)))
+         (current (or (and backend (lispm-api-effective-effort backend (lispm-agent-effort* agent) model))
+                      (lispm-agent-effort* agent))))
+    (if (and backend (not supported))
+        (message "%s" (lispm-tr "%s (%s) does not send thinking effort in requests"
+                                (lispm-agent-name agent) backend-name))
+      (if (and (fboundp 'lispm-ui-popup-available-p) (lispm-ui-popup-available-p))
+          (when-let* ((picked (lispm-ui-choose (lispm-chat--effort-choices-alist agent)
+                                               current
+                                               position
+                                               (lispm-tr "Thinking effort"))))
+            (lispm-chat-effort agent (if (eq (car picked) 'reset) "default" (car picked))))
+        (let* ((candidates (append (or supported (mapcar #'car lispm-efforts)) '("default")))
+               (picked (completing-read
+                        (format-prompt (lispm-tr "Session thinking effort") current)
+                        candidates nil t nil nil current)))
+          (unless (string-empty-p (string-trim picked))
+            (lispm-chat-effort agent picked)))))))
 
-(defun lispm-chat--selector (label help command)
-  "Make LABEL a chat control invoking COMMAND, with tooltip HELP."
+(defun lispm-session-control-button (label fn agent help &optional face)
+  "Return a clickable control string LABEL invoking FN on AGENT with click event.
+HELP is the tooltip string; FACE overrides the default button face."
   (let ((map (make-sparse-keymap)))
     (define-key map [down-mouse-1] #'ignore)
     (define-key map [mouse-1]
-                (lambda (event)
-                  (interactive "e")
-                  (with-selected-window (posn-window (event-start event))
-                    (funcall command event))))
-    (propertize (concat label " ▾") 'face 'lispm-chat-accent 'mouse-face 'highlight
-                'pointer 'hand 'help-echo help 'keymap map)))
+      (lambda (event)
+        (interactive "e")
+        (funcall fn agent event)))
+    (propertize label
+                'face (or face 'lispm-chat-control)
+                'mouse-face 'highlight
+                'pointer 'hand
+                'help-echo help
+                'keymap map)))
 
-(defun lispm-chat-session-controls (agent width)
-  "Fit AGENT's model and effort controls into WIDTH display columns."
+(defun lispm-session-model-control (agent &optional face width)
+  "Return a clickable model selector for AGENT using FACE.
+When WIDTH is given, fit the label and keep the full model in the tooltip."
   (let* ((backend (lispm-backend-name agent))
          (model (if backend (or (lispm-agent-model* agent) "?") (lispm-tr "Set up a model…")))
-         (help (if backend (lispm-tr "%s via %s" model backend) model))
-         (effort (when (eq (lispm-chat--effort-support agent) 'sent)
-                   (lispm-chat--selector
-                    (lispm-effort-name (lispm-agent-effort* agent))
-                    (concat (lispm-tr "Reasoning effort") "  (C-c e)")
-                    #'lispm-chat-select-effort)))
-         (space (if (and effort (<= (+ 10 (string-width effort)) width))
-                    (concat "  " effort) "")))
-    (concat (lispm-chat--selector (lispm-oneline model (max 1 (- width 2 (string-width space))))
-                                  (concat help "  (C-c m)") #'lispm-chat-select-model)
-            space)))
+         (full (if backend (lispm-tr "%s via %s" model backend) model))
+         (room (and width (max 1 (- width 4))))
+         (label (if (and room (> (string-width full) room))
+                    (lispm-oneline model room)
+                  full)))
+    (lispm-session-control-button
+     (format " %s ▾ " label) #'lispm-session-set-model agent
+     (concat full "  " (lispm-tr "Click to switch model for this session (C-c m)"))
+     face)))
+
+(defun lispm-session-effort-control (agent &optional face)
+  "Return a clickable thinking effort selector string for AGENT using FACE.
+Returns nil when AGENT's backend does not send thinking effort."
+  (when-let* ((backend-name (lispm-backend-name agent))
+              (backend (lispm-backend backend-name))
+              (effective (lispm-api-effective-effort backend
+                                                     (or (lispm-agent-effort* agent) "medium")
+                                                     (lispm-agent-model* agent))))
+    (lispm-session-control-button
+     (format " %s: %s ▾ " (lispm-tr "effort") effective)
+     #'lispm-session-set-effort agent
+     (lispm-tr "Click to switch thinking effort for this session (C-c e)")
+     face)))
+
+(defun lispm-chat-session-controls (agent width)
+  "Fit AGENT's model and supported effort controls into WIDTH columns."
+  (let* ((effort (lispm-session-effort-control agent))
+         (suffix (if (and effort (<= (+ 11 (string-width effort)) width))
+                     (concat " " effort) "")))
+    (concat (lispm-session-model-control agent nil (- width (string-width suffix)))
+            suffix)))
 
 (defun lispm-chat-sandbox (_agent argument)
   "Choose the sandbox level of shell commands and MCP servers, or set ARGUMENT.
@@ -492,10 +689,20 @@ so Transcript behaves as a peer tab alongside Conversation and Office."
        ((and arg-info (>= (point) (cdr arg-info)))
         (pcase (car arg-info)
           ("model"
-           (list (cdr arg-info) (point)
-                 (delete-dups (delq nil (mapcar (lambda (c) (plist-get c :model))
-                                                (lispm-model-choices))))
-                 :exclusive 'no))
+           (let* ((choices (lispm-chat--configured-model-choices
+                            (and (boundp 'lispm-chat-agent) lispm-chat-agent)))
+                  (multi-backend (> (length (delete-dups (mapcar (lambda (c) (plist-get c :backend))
+                                                                 choices)))
+                                    1)))
+             (list (cdr arg-info) (point)
+                   (delete-dups
+                    (append (delq nil (mapcar (lambda (c) (plist-get c :model)) choices))
+                            (when multi-backend
+                              (mapcar (lambda (c)
+                                        (format "%s/%s" (plist-get c :backend) (plist-get c :model)))
+                                      choices))
+                            '("default")))
+                   :exclusive 'no)))
           ("effort"
            (list (cdr arg-info) (point)
                  (mapcar #'car lispm-efforts)

@@ -42,20 +42,35 @@
 (defvar-local lispm-chat--prompt-shown-at nil
   "Float timestamp when the current approval or condition prompt first appeared.")
 
+(defvar-local lispm-chat--last-answer-key nil
+  "Pair of the last answered request's token and the last key time.")
+
 (defcustom lispm-chat-approval-grace-seconds 0.25
-  "Seconds after a prompt appears during which bare answer keys pause."
+  "Seconds to pause bare answers on display and repeated keys between requests."
   :type 'number
   :group 'lispm-chat)
 
+(defun lispm-chat--interactive-answer-p ()
+  "Return non-nil for commands outside batch mode and keyboard macros."
+  (and (not noninteractive) (not executing-kbd-macro) this-command))
+
 (defun lispm-chat-prompt-in-grace-p ()
   "Return non-nil if a newly shown prompt is within its interactive grace window."
-  (and (not noninteractive)
-       (not executing-kbd-macro)
-       this-command
+  (and (lispm-chat--interactive-answer-p)
        (numberp lispm-chat--prompt-shown-at)
        (> lispm-chat-approval-grace-seconds 0)
        (< (- (float-time) lispm-chat--prompt-shown-at)
           lispm-chat-approval-grace-seconds)))
+
+(defun lispm-chat--check-answer-repeat (token)
+  "Reject a key carried over from the previous request to TOKEN."
+  (when-let* ((previous lispm-chat--last-answer-key)
+              ((not (eq token (car previous))))
+              (now (float-time))
+              ((< (- now (cdr previous)) lispm-chat-approval-grace-seconds)))
+    ;; Require a quiet interval so holding the key cannot outlast the guard.
+    (setq lispm-chat--last-answer-key (cons (car previous) now))
+    (user-error "%s" (lispm-tr "Prompt just appeared — press again to answer"))))
 
 (defun lispm-chat-condition (&optional agent)
   "Return the condition the prompt asks about, AGENT's or a call's, if any."
@@ -223,10 +238,15 @@
   "Choose the displayed answer N, counting from 1, if offered."
   (when-let* ((action (car (nth (1- n) (plist-get lispm-chat--asked :options)))))
     (let ((from-end (and (>= (point) lispm-chat-input-start) (- (point-max) (point))))
+          (token (and (lispm-chat--interactive-answer-p) (plist-get lispm-chat--asked :token)))
           (chat (current-buffer)))
+      (when token (lispm-chat--check-answer-repeat token))
       (if (lispm-chat-shown-condition)
           (lispm-chat-restart action)
         (funcall action))
+      (when (and token (buffer-live-p chat))
+        (with-current-buffer chat
+          (setq lispm-chat--last-answer-key (cons token (float-time)))))
       (when (eq chat (current-buffer))
         (goto-char (max lispm-chat-input-start (- (point-max) (or from-end 0)))))
       t)))

@@ -137,5 +137,41 @@ needs nothing more."
      (mapcar (lambda (f) (funcall f agent)) lispm-system-prompt-functions)))
    "\n\n"))
 
+(defun lispm-session-restore-overrides (agent keywords)
+  "Restore persisted backend, model, and effort on AGENT from KEYWORDS.
+If `#+lispm_backend' names a backend that is no longer defined, keep the
+unresolved symbol on AGENT rather than silently rerouting to another
+provider; sending will then fail closed until a valid backend is chosen."
+  (let* ((backend-str (cdr (assoc "backend" keywords)))
+         (backend-sym (and (stringp backend-str) (not (string-empty-p backend-str))
+                           (intern backend-str)))
+         (model-str (cdr (assoc "model" keywords)))
+         (model (and (stringp model-str) (not (string-empty-p model-str)) model-str))
+         (effort (cdr (assoc "effort" keywords))))
+    (when (or backend-sym model)
+      (lispm-set-agent-session-model agent (or backend-sym (lispm-agent-backend agent)) model))
+    (when (lispm-valid-effort-p effort)
+      (lispm-set-agent-session-effort agent effort))))
+
+(defun lispm-session-override-keywords (agent)
+  "Return Org header keyword pairs for AGENT's active session overrides."
+  (append (when (lispm-agent-session-model-p agent)
+            `(,@(when-let* ((b (lispm-agent-backend agent)))
+                  `(("backend" . ,(symbol-name b))))
+              ,@(when-let* ((m (lispm-agent-model agent)))
+                  `(("model" . ,m)))))
+          (when-let* ((eff (lispm-agent-session-effort agent)))
+            `(("effort" . ,eff)))))
+
+(defun lispm-session-restore-state (agent keywords)
+  "Restore workspace, backend, model, and effort on AGENT from KEYWORDS."
+  (when-let* ((ws-id (cdr (assoc "workspace" keywords)))
+              (ws (lispm-workspace-get ws-id))
+              (path (lispm-workspace-path ws))
+              ((file-directory-p path)))
+    (lispm-workspace-attach agent ws)
+    (setf (lispm-agent-root agent) (lispm-workspace-effective-root ws)))
+  (lispm-session-restore-overrides agent keywords))
+
 (provide 'lispm-session-prompt)
 ;;; lispm-session-prompt.el ends here

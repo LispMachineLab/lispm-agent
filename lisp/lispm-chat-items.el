@@ -45,6 +45,12 @@
   "Face of secondary text: results, hints, rules."
   :group 'lispm-chat)
 
+(defface lispm-chat-control
+  '((((type graphic)) :inherit default :box (:line-width (-1 . -1)))
+    (t :inverse-video t))
+  "Face of clickable session controls (model, thinking effort) in the chat bar."
+  :group 'lispm-chat)
+
 (defface lispm-chat-thought '((t :inherit shadow :slant italic))
   "Face of the agent's reasoning."
   :group 'lispm-chat)

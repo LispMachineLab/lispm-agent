@@ -823,6 +823,7 @@ change to the listener on such a line wrote a space over it."
     (lispm-title-change-functions . lispm-terminal--changed)
     (lispm-agent-declared-functions . lispm-terminal--changed)
     (lispm-sandbox-change-hook . lispm-terminal--changed)
+    (lispm-model-change-functions . lispm-terminal--changed)
     (lispm-settings-change-hook . lispm-terminal--changed)
     (lispm-agents-sessions-changed-hook . lispm-terminal--changed)
     (lispm-language-changed-hook . lispm-terminal--changed)
