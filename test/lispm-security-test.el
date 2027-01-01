@@ -192,7 +192,7 @@ broad roots, and shell/deny bypasses, and auto-approve sibling waiting calls."
       (should (eq (lispm-tool-action agent write-tool `((path . ,f1) (content . "6"))) 'deny)))))
 
 (ert-deftest lispm-security-test-allow-directory-and-chat-options ()
-  "Approving option 3 (`lispm-allow-directory') auto-approves sibling calls
+  "Approving option 4 (`lispm-allow-directory') auto-approves sibling calls
 under the same directory, and chat offers 4 options for outside writes."
   (lispm-test-env
     (let* ((ext-dir (file-name-as-directory (expand-file-name "ext-chat/" tmp)))
@@ -216,11 +216,31 @@ under the same directory, and chat offers 4 options for outside writes."
                  ,(lispm-test--msg "end_turn" (lispm-test--text "Done.")))))
         (lispm-tell ag "write outside files")
         (should (lispm-test--wait (lambda () (eq (lispm-agent-state ag) 'waiting)) 10))
-        ;; 4 options offered for d1 (yes, exact, directory, no).
-        (should (equal (lispm-chat--approval-commands ag "d1")
-                       '(lispm-chat-yes lispm-chat-yes-always lispm-chat-yes-directory lispm-chat-no)))
+        ;; Option 3 always denies.  The fourth choice names the directory
+        ;; and the other pending write it can settle.
+        (with-current-buffer (lispm-chat ag)
+          (lispm-chat-redraw-now)
+          (should (= 4 (lispm-chat-answer-count)))
+          (should (equal (mapcar #'car (plist-get lispm-chat--asked :options))
+                         '(lispm-chat-yes lispm-chat-yes-always lispm-chat-no lispm-chat-yes-directory)))
+          (let ((label (cdr (assq 'lispm-chat-yes-directory (plist-get lispm-chat--asked :options)))))
+            (should (string-search (lispm-call-directory-allowance ag "d1") label))
+            (should (string-search "1 other write waiting here" label)))
+          (lispm-chat-set-input "draft")
+          (let ((footer (overlay-get lispm-chat--footer 'after-string)))
+            (should (string-search "M-4" footer))
+            (should (string-search "M-3" footer)))
+          (let (denied)
+            (cl-letf (((symbol-function 'lispm-chat-answer-visible-p) #'always)
+                      ((symbol-function 'read-string) (lambda (&rest _) "later"))
+                      ((symbol-function 'lispm-deny-for)
+                       (lambda (_agent reason id) (setq denied (list reason id)))))
+              (funcall (keymap-lookup lispm-chat-mode-map "M-3"))
+              (should (equal denied '("later" "d1")))
+              (should-not (lispm-agent-allowed ag))
+              (funcall (keymap-lookup lispm-chat-mode-map "M-4"))
+              (should (equal (lispm-chat--input) "draft")))))
         ;; Granting directory allowance on d1 runs both d1 and d2, while d3 still waits.
-        (lispm-allow-directory ag "d1")
         (should (lispm-test--wait
                  (lambda () (and (file-exists-p f1) (file-exists-p f2)))
                  10))

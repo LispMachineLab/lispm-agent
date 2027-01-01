@@ -33,6 +33,7 @@
 (require 'lispm-sandbox)
 (require 'lispm-chat-items)
 (require 'lispm-chat-history)
+(require 'lispm-chat-approval)
 
 (defvar-local lispm-chat-prompt-start nil
   "Marker where the input prompt starts; everything before it is drawn.")
@@ -53,35 +54,11 @@
 (defvar-local lispm-chat--dirty 1
   "The first position of the session changed since it was last read.")
 
-(defvar-local lispm-chat--choice 0
-  "Answer selected in the approval prompt: 0, 1 or 2.")
-
 (defvar-local lispm-chat--render-timer nil
   "Pending redraw.")
 
 (defvar-local lispm-chat-busy-since nil
   "When the agent started working, or nil while it is idle.")
-
-(defvar-local lispm-chat--asked nil
-  "Id of the call the approval prompt was last shown for.")
-
-(defvar-local lispm-chat--prompt-shown-at nil
-  "Float timestamp when the current approval or condition prompt first appeared.")
-
-(defcustom lispm-chat-approval-grace-seconds 0.25
-  "Seconds after a prompt appears during which bare empty-input keys pause."
-  :type 'number
-  :group 'lispm-chat)
-
-(defun lispm-chat-prompt-in-grace-p ()
-  "Return non-nil if a newly shown prompt is within its interactive grace window."
-  (and (not noninteractive)
-       (not executing-kbd-macro)
-       this-command
-       (numberp lispm-chat--prompt-shown-at)
-       (> lispm-chat-approval-grace-seconds 0)
-       (< (- (float-time) lispm-chat--prompt-shown-at)
-          lispm-chat-approval-grace-seconds)))
 
 (defvar-local lispm-chat-closing nil
   "Non-nil while this chat is being closed.")
@@ -244,237 +221,13 @@ unless it was edited."
                              (eql (plist-get old :live) live-start)
                              (>= lispm-chat--dirty live-start)))
                  (read (lispm-chat--read buffer (and reuse (plist-get old :stable))))
-                 (items (append (nth 1 read) (nth 2 read))))
+                 (stable (if reuse (nth 1 read) (lispm-chat-group-tools (nth 1 read))))
+                 (items (append stable (nth 2 read))))
             (setq lispm-chat-parsed (list :buffer buffer :tick tick :live (nth 0 read)
-                                           :stable (nth 1 read) :items items)
+                                           :stable stable :items items)
                   lispm-chat--dirty most-positive-fixnum)
             items))))))
 
-
-;;;; Approval
-
-(defun lispm-chat-waiting ()
-  "Id of the call the approval prompt asks about."
-  (or (car (lispm-waiting-calls lispm-chat-agent))
-      (user-error "%s" (lispm-tr "Nothing awaits your approval"))))
-
-(defun lispm-chat-condition (&optional agent)
-  "The condition the prompt asks about, AGENT's or a call's, if any.
-See `lispm-asked-condition'."
-  (let ((agent (or agent lispm-chat-agent)))
-    (and agent (lispm-asked-condition agent))))
-
-(defun lispm-chat-prompting-p ()
-  "Non-nil if the chat asks something: a call's approval, or a restart."
-  (and lispm-chat-agent (lispm-awaiting lispm-chat-agent)))
-
-(defun lispm-chat-restart (restart)
-  "Go on from the condition the prompt asks about by RESTART."
-  (lispm-choose-restart-named lispm-chat-agent restart (lispm-chat-condition))
-  (goto-char (point-max)))
-
-(defun lispm-chat-answer (n)
-  "Give the Nth answer, from 1, to the prompt; non-nil if it has one."
-  (let* ((in-input (and (markerp lispm-chat-input-start)
-                        (marker-position lispm-chat-input-start)
-                        (>= (point) lispm-chat-input-start)))
-         (from-end (and in-input (- (point-max) (point))))
-         (answered
-          (if-let* ((condition (lispm-chat-condition)))
-              (when-let* ((restart (nth (1- n) (plist-get condition :restarts))))
-                (lispm-chat-restart restart)
-                t)
-            (when-let* ((waiting (lispm-waiting-calls lispm-chat-agent))
-                        (command (nth (1- n) (lispm-chat--approval-commands
-                                              lispm-chat-agent (car waiting)))))
-              (call-interactively command)
-              t))))
-    (when (and answered in-input (markerp lispm-chat-input-start))
-      (goto-char (max lispm-chat-input-start (- (point-max) from-end))))
-    answered))
-
-(defun lispm-chat-yes ()
-  "Approve the call the prompt asks about, or take the condition's default restart."
-  (interactive)
-  (lispm-approve-for lispm-chat-agent)
-  (goto-char (point-max)))
-
-(defun lispm-chat-yes-always ()
-  "Approve the call, and every later call of its tool by this agent.
-For a tool that runs any Lisp, or commands that can reach Emacs, which
-is any command on this machine outside the sandbox, only this exact
-call (see `lispm-tools-allowance')."
-  (interactive)
-  (lispm-allow lispm-chat-agent (lispm-chat-waiting))
-  (goto-char (point-max)))
-
-(defun lispm-chat-yes-directory ()
-  "Approve the call, and allow writes under its directory this Emacs session."
-  (interactive)
-  (lispm-allow-directory lispm-chat-agent (lispm-chat-waiting))
-  (goto-char (point-max)))
-
-(defun lispm-chat--approval-commands (agent &optional id)
-  "Return the ordered approval commands offered for AGENT's waiting call ID."
-  (let ((call-id (or id (car (lispm-waiting-calls agent)))))
-    (if (and call-id (lispm-call-directory-allowance agent call-id))
-        '(lispm-chat-yes lispm-chat-yes-always lispm-chat-yes-directory lispm-chat-no)
-      '(lispm-chat-yes lispm-chat-yes-always lispm-chat-no))))
-
-(defun lispm-chat-no ()
-  "Deny the call, saying what to do instead; or stop at the condition."
-  (interactive)
-  (lispm-deny-for lispm-chat-agent
-                  (unless (lispm-chat-condition)
-                    (lispm-chat-waiting)
-                    (read-string (lispm-tr "What should it do instead? (optional) "))))
-  (goto-char (point-max)))
-
-(defun lispm-chat-choose ()
-  "Give the selected answer to the prompt."
-  (interactive)
-  (lispm-chat-answer (1+ lispm-chat--choice)))
-
-(defun lispm-chat--answers ()
-  "How many answers the prompt offers."
-  (if-let* ((condition (lispm-chat-condition)))
-      (length (plist-get condition :restarts))
-    (length (lispm-chat--approval-commands lispm-chat-agent))))
-
-(defun lispm-chat-choice-next (&optional n)
-  "Select the next answer in the prompt, or the Nth after."
-  (interactive "p")
-  (setq lispm-chat--choice (mod (+ lispm-chat--choice (or n 1)) (lispm-chat--answers)))
-  (lispm-chat-redraw-now))
-
-(defun lispm-chat-choice-previous ()
-  "Select the previous answer in the approval prompt."
-  (interactive)
-  (lispm-chat-choice-next -1))
-
-(defun lispm-chat--answer-command (n)
-  "A command giving the Nth answer to the prompt."
-  (lambda ()
-    (interactive)
-    (lispm-chat-answer n)))
-
-(defvar-keymap lispm-chat-approval-map
-  :doc "Keys of the approval prompt, and of the prompt for a restart."
-  "1" (lispm-chat--answer-command 1)
-  "2" (lispm-chat--answer-command 2)
-  "3" (lispm-chat--answer-command 3)
-  "4" (lispm-chat--answer-command 4)
-  "5" (lispm-chat--answer-command 5)
-  "y" #'lispm-chat-yes
-  "n" #'lispm-chat-no
-  "RET" #'lispm-chat-choose
-  "<up>" #'lispm-chat-choice-previous
-  "<down>" #'lispm-chat-choice-next
-  "C-p" #'lispm-chat-choice-previous
-  "C-n" #'lispm-chat-choice-next)
-
-(defun lispm-chat--options (options)
-  "Lines offering OPTIONS, numbered from 1, the one selected marked."
-  (cl-loop for option in options
-           for i from 0
-           collect (if (= i lispm-chat--choice)
-                       (propertize (format "❯ %d. %s" (1+ i) option) 'face 'lispm-chat-accent)
-                     (format "  %d. %s" (1+ i) option))))
-
-(defun lispm-chat--approval (agent items)
-  "The prompt for AGENT's first call awaiting approval, or nil.
-ITEMS are the session's items, where the call's preview is."
-  (when-let* (;; Not while a call before it, stopped at an error, asks
-              ;; for a restart.
-              ((not (lispm-asked-condition agent)))
-              (id (car (lispm-waiting-calls agent)))
-              (call (gethash id (lispm-agent-pending agent))))
-    (let* ((asked (lispm-asked call))
-           (name (plist-get asked :name))
-           (input (and (consp (plist-get asked :input)) (plist-get asked :input)))
-           (shown (lispm-chat-tool-name name))
-           (path (or (alist-get 'path input) (alist-get 'buffer input)))
-           (why (alist-get 'why input))
-           (item (seq-find (lambda (i) (equal (plist-get i :key) id)) items))
-           (preview (plist-get item :preview))
-           (subject (if (eq (lispm-chat-tool-get name :subject) 'name) (alist-get 'name input) path))
-           (body (pcase (lispm-chat-tool-get name :ask)
-                   ('diff (lispm-chat-render-diff-lines (or preview (lispm-chat-input-diff input))))
-                   ;; The definition, as the preview quotes it from its file.
-                   ('preview (split-string (or preview "") "\n"))
-                   ;; The file a skill would be, or a project's skill's code;
-                   ;; a preview that failed says why.
-                   ('skill (or (lispm-chat-render-diff-lines preview)
-                               (and preview (split-string (string-trim preview) "\n"))))
-                   ('command (split-string (or (alist-get 'command input) "") "\n"))
-                   ('code (split-string (or (alist-get 'code input) "") "\n"))
-                   (_ (split-string (lispm-json-pretty input) "\n"))))
-           (title (concat (or (lispm-chat-tool-text name :title input preview subject)
-                              (lispm-tr "Use %s" shown))
-                          (if (and (plist-get call :asking) (not (lispm-chat-tool-get name :alone)))
-                              (concat " · " (lispm-tr "in the program %s runs"
-                                                      (lispm-chat-tool-name (plist-get call :name))))
-                            "")))
-           (question (or (lispm-chat-tool-text name :question input preview subject)
-                         (lispm-tr "Do you want to proceed?")))
-           ;; What saying yes leads to, beyond the call itself.
-           (note (lispm-chat-tool-text name :note input preview subject))
-           (dir-allowance (lispm-call-directory-allowance agent id))
-           (options (delq nil
-                          (list (lispm-tr "Yes")
-                                (pcase (lispm-call-allowance agent id)
-                                  (`(always . ,text) (lispm-tr text))
-                                  ('exact (lispm-tr (or (lispm-chat-tool-get name :exact)
-                                                        (lispm-tr-noop "Yes, and don't ask again for this exact call"))))
-                                  (_ (lispm-tr "Yes, and don't ask again for %s calls by this agent" shown)))
-                                (when dir-allowance
-                                  (lispm-tr "Yes, and allow writes under %s this session"
-                                            (abbreviate-file-name dir-allowance)))
-                                (lispm-tr "No, and tell it what to do differently")))))
-      (propertize
-       (concat
-        "\n"
-        (lispm-chat-box
-         (append (list (propertize title 'face 'bold) "")
-                 (mapcar (lambda (l) (concat "  " l)) (seq-take body 30))
-                 (and (> (length body) 30)
-                      (list (propertize (concat "  " (lispm-tr-n "… +%d line" "… +%d lines" (- (length body) 30)))
-                                        'face 'lispm-chat-dim)))
-                 ;; Why a check of this Emacs has it ask.
-                 (mapcan (lambda (reason)
-                           (cons "" (mapcar (lambda (line)
-                                              (propertize (concat "  " line) 'face 'lispm-chat-pending))
-                                            (split-string (string-fill reason (- (lispm-chat-width) 8))
-                                                          "\n"))))
-                         (plist-get asked :reasons))
-                 (and (stringp why) (list "" (propertize (concat "  " why) 'face 'lispm-chat-dim)))
-                 (and note (list "" (propertize (concat "  " note) 'face 'lispm-chat-dim)))
-                 (list "" question)
-                 (lispm-chat--options options)
-                 (list "" (propertize (lispm-tr "C-c C-y reviews the whole call in the transcript")
-                                      'face 'lispm-chat-dim)))
-         (lispm-chat-width) 'lispm-chat-pending))
-       'keymap lispm-chat-approval-map))))
-
-(defun lispm-chat--condition-prompt (agent)
-  "The prompt for a restart of the condition AGENT's turn waits at, or nil."
-  (when-let* ((condition (lispm-chat-condition agent)))
-    (let ((width (lispm-chat-width)))
-      (propertize
-       (concat
-        "\n"
-        (lispm-chat-box
-         (append (list (propertize (lispm-tr (plist-get condition :title)) 'face 'bold) "")
-                 (mapcar (lambda (l) (concat "  " l))
-                         (seq-take (split-string (string-fill (plist-get condition :message)
-                                                              (- width 8))
-                                                 "\n")
-                                   12))
-                 (list "" (lispm-tr "How do you want to go on?"))
-                 (lispm-chat--options (mapcar (lambda (restart) (lispm-restart-description condition restart))
-                                              (plist-get condition :restarts))))
-         width 'lispm-chat-pending))
-       'keymap lispm-chat-approval-map))))
 
 ;;;; Status
 
@@ -531,10 +284,10 @@ ITEMS are the session's items, where the call's preview is."
           (lispm-chat-item-strings visible)
           (mapcar #'lispm-chat-read-only
                   (delq nil (list (lispm-chat--queued agent)
-                                  (or (lispm-chat--approval agent items)
-                                      (lispm-chat--condition-prompt agent))
+                                  (lispm-chat-decision-prompt agent items)
                                   (lispm-chat--status agent)
-                                  (concat "\n" (lispm-chat-rule) "\n"))))))
+                                  (propertize (concat "\n" (lispm-chat-rule) "\n")
+                                              'lispm-chat-input-rule t))))))
 
 
 ;;;; Drawing
@@ -567,55 +320,73 @@ ITEMS are the session's items, where the call's preview is."
   "Return non-nil if chat WINDOW is scrolled above its bottom prompt."
   (and (window-live-p window)
        (markerp lispm-chat-prompt-start)
-       (let ((prompt (marker-position lispm-chat-prompt-start)))
-         (and (> prompt (point-min))
+       (let ((prompt (marker-position lispm-chat-prompt-start))
+             (start (window-start window)))
+         ;; A long draft can put the prompt above the first visible row.
+         (and prompt (< start prompt)
               ;; Wheel and scroll-bar gestures may leave point in the draft.
               ;; Following depends on the viewport, not the cursor position.
               (if noninteractive
-                  (> (count-lines (window-start window) prompt)
+                  (> (count-lines start prompt)
                      (max 1 (- (window-body-height window) 2)))
                 (not (pos-visible-in-window-p prompt window)))))))
 
-(defun lispm-chat--window-state (window)
-  "Capture WINDOW's prompt offset or reading position before rebuilding."
-  (let ((pos (window-point window)))
+(defun lispm-chat--window-state (window &optional changed-from)
+  "Capture WINDOW's reading or draft position before redrawing from CHANGED-FROM."
+  (let ((pos (window-point window))
+        (start (window-start window)))
     (cond
-     ;; A manually scrolled viewport always stays put, even if point was left in
-     ;; the off-screen draft by a wheel or scroll-bar gesture.
-     ((lispm-chat-window-scrolled-up-p window)
-      (list window 'reading pos (window-start window)
+     ;; A visible prompt does not imply following: TAB on a result should
+     ;; keep the same item under point, even across another streaming redraw.
+     ;; The divider belongs to the input.  Leaving point there (e.g. when
+     ;; exiting insert mode) must not suspend following a visible prompt.
+     ((or (lispm-chat-window-scrolled-up-p window)
+          (and (< pos lispm-chat-prompt-start)
+               (or (not (get-text-property pos 'lispm-chat-input-rule))
+                   (and (eq window (selected-window)) (region-active-p)))))
+      (let ((top (lispm-chat-history-anchor start changed-from)))
+        ;; Wheel gestures can leave point in the off-screen draft.  Detect
+        ;; that before the prompt moves, or new output may cover the old point.
+        (list window 'reading (if (>= pos lispm-chat-prompt-start) top
+                                (lispm-chat-history-anchor pos changed-from))
+              top (window-vscroll window t))))
+     ((and (>= start lispm-chat-prompt-start) (>= pos lispm-chat-input-start)
+           (> (point-max) lispm-chat-input-start))
+      (list window 'editing (- (point-max) pos) (- (point-max) start)
             (window-vscroll window t)))
      ((>= pos lispm-chat-input-start)
       (list window 'draft (- (point-max) pos)))
-     ((and (eq window (selected-window)) (region-active-p))
-      (list window 'reading pos (window-start window)
-            (window-vscroll window t)))
      (t (list window 'follow)))))
+
+(defun lispm-chat--restore-viewport (window pos start vscroll)
+  "Restore WINDOW's POS, first visible character START and pixel offset VSCROLL."
+  (set-window-point window pos)
+  (unless (= (window-start window) start)
+    (set-window-start window start t))
+  ;; Restore partial first-line visibility after restoring the text anchor.
+  (unless (= (window-vscroll window t) vscroll)
+    (set-window-vscroll window vscroll t)))
 
 (defun lispm-chat--restore-window (state output-changed)
   "Restore window STATE and flag OUTPUT-CHANGED while reading history."
   (pcase state
+    (`(,window editing ,offset ,top ,vscroll)
+     (lispm-chat--restore-viewport window (- (point-max) offset) (- (point-max) top) vscroll))
     (`(,window reading ,pos ,start ,vscroll)
-     (when output-changed (setq lispm-chat-unseen-output t))
-     (let* ((safe-start (min start lispm-chat-prompt-start))
-            ;; Keep point inside visible history: leaving point in an off-screen
-            ;; draft causes Emacs redisplay to snap the viewport back to bottom.
+     (let* ((safe-start (lispm-chat-history-position start lispm-chat-prompt-start))
+            (target (lispm-chat-history-position pos lispm-chat-prompt-start))
             (keep-region (and (eq window (selected-window)) (region-active-p)))
-            (safe-point (if (or (>= pos lispm-chat-prompt-start)
-                                (and (< pos safe-start) (not keep-region)))
-                            safe-start
-                          (min pos lispm-chat-prompt-start))))
-       (set-window-point window safe-point)
-       (unless (= (window-start window) safe-start)
-         (set-window-start window safe-start t))
-       ;; Restore partial first-line visibility after restoring the text anchor.
-       (unless (= (window-vscroll window t) vscroll)
-         (set-window-vscroll window vscroll t))))
+            (safe-point (if keep-region target (max safe-start target))))
+       (lispm-chat--restore-viewport window safe-point safe-start vscroll)
+       (when (and output-changed (lispm-chat-window-scrolled-up-p window))
+         (setq lispm-chat-unseen-output t))))
     (`(,window ,mode . ,offset)
      (let ((target (if (eq mode 'draft) (- (point-max) (car offset)) (point-max))))
        (set-window-point window target)
        (when (eq window (selected-window)) (goto-char target))
-       (lispm-chat-follow window)))))
+       ;; Recentring on the end would scroll an earlier edit out of view
+       ;; when the first rows of a long draft still share space with history.
+       (when (= target (point-max)) (lispm-chat-follow window))))))
 
 (defun lispm-chat--markdown-range (old new line beg end)
   "Map BEG to END in OLD to a range in NEW, starting at LINE.
@@ -656,19 +427,13 @@ OLD and NEW are the changed strings at POS."
             (cons (+ pos (car range)) (+ pos (cdr range)))
           (cons (+ pos (cdr range)) (+ pos (car range))))))))
 
-(defun lispm-chat--prompt-id ()
-  "Identify the next condition or call awaiting an answer in this chat."
-  ;; Use the condition itself because its id can be given again.
-  (or (lispm-asked-condition lispm-chat-agent)
-      (car (lispm-awaiting lispm-chat-agent))))
-
 (defun lispm-chat-redraw-now ()
   "Bring the current chat up to date, from the first string that changed."
   (setq lispm-chat--needs-redraw nil)
   (let* ((all (lispm-chat--items lispm-chat-agent))
          (plan (lispm-chat-history-plan all))
          (items (cdr plan))
-         (prompt (lispm-chat--prompt-id))
+         (prompt-changed (lispm-chat-prepare-prompt))
          (strings (lispm-chat--strings lispm-chat-agent all items))
          (old lispm-chat-drawn)
          ;; There is one string per item after the header.  Use the old
@@ -680,9 +445,9 @@ OLD and NEW are the changed strings at POS."
       (setq pos (+ pos (length (car old))) old (cdr old) new (cdr new)
             previous (cdr previous)))
     (when (or old new)
-      (let ((windows (mapcar #'lispm-chat--window-state
+      (let ((windows (mapcar (lambda (window) (lispm-chat--window-state window pos))
                              (get-buffer-window-list (current-buffer) nil t)))
-            (output-changed (or (and prompt (not (equal prompt lispm-chat--asked)))
+            (output-changed (or prompt-changed
                                 (not (equal items lispm-chat-drawn-items))))
             (selection (and (plist-get (car previous) :live)
                             (lispm-chat--streaming-selection pos (car old) (car new))))
@@ -701,8 +466,9 @@ OLD and NEW are the changed strings at POS."
       (funcall lispm-chat-update-footer-function))
     (when lispm-chat-refresh-jump-bars-function
       (funcall lispm-chat-refresh-jump-bars-function))
-    (lispm-chat--maybe-ask prompt)
     (lispm-chat-history-schedule #'lispm-chat-schedule)))
+
+(setq lispm-chat-redraw-choice-function #'lispm-chat-redraw-now)
 
 (defun lispm-chat-follow (window &optional lines)
   "Scroll WINDOW so that the input, and the LINES (3) below it, are in sight:
@@ -718,13 +484,6 @@ the hints, or the menu of / commands."
             (goto-char (point-max))
             (recenter (- lines))
             (goto-char saved)))))))
-
-(defun lispm-chat--maybe-ask (id)
-  "Select the first answer if the displayed prompt has a new ID."
-  (unless (equal id lispm-chat--asked)
-    (setq lispm-chat--asked id
-          lispm-chat--choice 0
-          lispm-chat--prompt-shown-at (and id (float-time)))))
 
 (defun lispm-chat-visible-p (chat)
   "Return non-nil when CHAT is visible in a window or deferral is disabled."

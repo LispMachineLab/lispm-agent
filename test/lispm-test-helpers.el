@@ -513,10 +513,13 @@ agents wrote, and the agents are forgotten, standing ones too."
     (lispm-chat-return)))
 
 (defun lispm-test--chat-key (chat key)
-  "Press KEY in CHAT, the input being empty."
+  "Press KEY at the end of CHAT with its current prompt in view."
+  (lispm-chat-redraw chat)
   (with-current-buffer chat
     (goto-char (point-max))
-    (call-interactively (keymap-lookup lispm-chat-mode-map key))))
+    ;; Batch buffers have no viewport.  Exercise real ID and key checks.
+    (cl-letf (((symbol-function 'lispm-chat-answer-visible-p) #'always))
+      (call-interactively (keymap-lookup lispm-chat-mode-map key)))))
 
 
 (defun lispm-test--object (text part)

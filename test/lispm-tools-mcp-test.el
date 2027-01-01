@@ -326,7 +326,7 @@ model sees each, and the chat shows them all."
       ;; in batch).
       (let ((text (lispm-test--chat-text chat)))
         (should (string-match-p "λ >> \\[image [^\n]*shot\\.png\\]\n     Look\n" text))
-        (should (string-match-p "⏺ Read(shot\\.png)\n  ⎿  \\[image shot\\.png\\]\n     1 image (TAB to show)" text))
+        (should (string-match-p "  ▸ Read(shot\\.png)\n  ⎿  \\[image shot\\.png\\]\n     1 image (TAB to show)" text))
         (should (string-match-p "⏺ Here it is\n  \\[image [^\n]*shot\\.png\\]\n" text)))
       ;; /attach PATH attaches too.
       (lispm-test--chat-type chat "/attach shot.png")
@@ -427,7 +427,7 @@ taken; over the limit, or without ffmpeg, it is a line of text."
           (should (equal (alist-get 'type (aref (alist-get 'content snap) 1)) "image")))
         ;; The chat shows the server's tools by name, and their images.
         (let ((text (lispm-test--chat-text (lispm-chat agent))))
-          (should (string-match-p "⏺ fake:snap\n  ⎿  Here it is\\.\n     1 image (TAB to show)" text)))
+          (should (string-match-p "  ▸ fake:snap\n  ⎿  Here it is\\.\n     1 image (TAB to show)" text)))
         (lispm-mcp-stop)
         (should-not (lispm-get-tool "mcp__fake__echo"))))))
 

@@ -160,8 +160,8 @@ nil where its window is titled with it. ~lispm-form-drawn-hook~ runs whenever it
 ~lispm-form-redraw~ draws it again. Being data, a form is one an agent could fill in as well as a
 person.
 
-*A character's chat says who it is*: its picture, its name, what it is told to be, where the
-conversation is and what it thinks with, in place of LispM's welcome; its replies start with its
+*A character's chat says who it is* with its picture, name, description and location.
+The model is shown beside the chat input. A character's replies start with its
 picture. ~lispm-character-conversations~ and ~lispm-character-days~ tell where a character has
 conversations and what it did lately, for whatever shows it.
 
@@ -636,11 +636,13 @@ gives the text before and after; ~diff~ runs in the background (~lispm-exec~), a
 is announced, its preview written, ~lispm-approval-functions~ run and the message saying
 where to answer given, once the diff is made, if the call still awaits approval. To decide:
 
-- in the chat, a box shows the command or diff and the ~why~ and asks as Claude Code does:
-  ~1~ yes, ~2~ yes and don't ask again for this tool (for an ~exec~ call, or a shell command
-  on this machine, this exact call),
-  ~3~ no and say what to do instead (the answer is passed on to the model); a call a Lisp
-  program makes is asked about the same way, the box saying so;
+- in the chat, a box shows the command or diff and the ~why~. It also names the
+  enclosing program for a nested request. Each new request clears the selection
+  before drawing. The ordered choices drive both the display and key dispatch.
+  ~M-1~ approves once, ~M-2~ remembers the scope shown, ~M-3~ denies with an
+  optional reason and ~M-4~ grants the optional directory scope for this Emacs
+  session. The target row must be visible. Bare numbers and ~RET~ only answer
+  from a selected row. Dispatch checks the request again after reading a reason.
 - in the org transcript, ~C-c C-y~ (~lispm-review~): y to approve, n to deny (optionally with
   a reason), a to allow that tool for the rest of the Emacs session;
 - or change the TODO state directly with ~C-c C-t a~ or ~C-c C-t n~;

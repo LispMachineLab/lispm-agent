@@ -444,7 +444,7 @@ longer.  Code changed while the user is asked is not evaluated."
                 (should (string-match-p "│   \\+(defun lispm-test-local-helper () 1)" text))
                 (should (string-match-p "Do you want to evaluate this code from \\.lispm/skills/local\\.org\\?" text))
                 (should (string-match-p "2\\. Yes, and trust this code until it changes" text)))
-              (lispm-test--chat-key chat "2")
+              (lispm-test--chat-key chat "M-2")
               (should (lispm-test--wait (lispm-test--idle-p agent)))
               (should (fboundp 'lispm-test-local-helper))
               (should (equal (mapcar #'car lispm-trusted-skills) (list (abbreviate-file-name skill)))))

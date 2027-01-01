@@ -654,7 +654,7 @@ kind; a call being written also says so as the agent's activity."
       (should-not (lispm-live-segments session)))))
 
 (ert-deftest lispm-test-chat-turn ()
-  "A turn through the chat: send, see the calls, approve with 1, expand, commands."
+  "A turn through the chat: send, see the calls, approve with M-1, expand, commands."
   (lispm-test-env
     (with-temp-file (expand-file-name "a.txt" project) (insert "hello world\n"))
     (let* ((agent (lispm-start 'assistant project))
@@ -688,23 +688,23 @@ kind; a call being written also says so as the agent's activity."
       (let ((text (lispm-test--chat-text chat)))
         (should (string-match-p "^λ >> Greet lisp$" text))
         (should (string-match-p "^⏺ Reading\\.$" text))
-        (should (string-match-p "^⏺ Read(a\\.txt)\n  ⎿  Read 1 line$" text))
-        (should (string-match-p "⏺ Update(a\\.txt)\n  ⎿  Waiting for your approval…" text))
+        (should (string-match-p "^  ▸ Read(a\\.txt)\n  ⎿  Read 1 line$" text))
+        (should (string-match-p "  ▸ Update(a\\.txt)\n  ⎿  Waiting for your approval…" text))
         (should (string-match-p "│ Edit file" text))
         (should (string-match-p "│   -hello world" text))
         (should (string-match-p "│   \\+hello lisp" text))
         (should (string-match-p "Do you want to make this edit to a\\.txt\\?" text))
-        (should (string-match-p "❯ 1\\. Yes" text)))
+        (should (string-match-p "  1\\. Yes" text)))
       ;; The drawn conversation cannot be edited; typing there goes to the input.
       (with-current-buffer chat
         (goto-char (point-min))
         (should-error (insert "x") :type 'text-read-only))
-      (lispm-test--chat-key chat "1")
+      (lispm-test--chat-key chat "M-1")
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (should (equal (lispm-test--file project "a.txt") "hello lisp\n"))
       (let ((text (lispm-test--chat-text chat)))
         (should (string-match-p
-                 "⏺ Update(a\\.txt)\n  ⎿  Updated a\\.txt with 1 addition and 1 removal" text))
+                 "  ▸ Update(a\\.txt)\n  ⎿  Updated a\\.txt with 1 addition and 1 removal" text))
         (should (string-match-p "^⏺ Done, greeted\\.$" text))
         (should-not (string-match-p "Do you want" text)))
       ;; TAB shows a result in full.

@@ -25,6 +25,7 @@
 
 ;;; Code:
 
+(require 'text-property-search)
 (require 'lispm-chat-items)
 
 (defvar-local lispm-chat-drawn nil
@@ -40,6 +41,62 @@ the :stable items preceding it, and the complete list of :items.")
 
 (defvar-local lispm-chat-drawn-items nil
   "Transcript items in the last render, excluding controls and status.")
+
+(defun lispm-chat-history-anchor (pos &optional changed-from)
+  "Remember POS by item, line and character within the line.
+Keep a plain position for unkeyed text and for the untouched prefix
+before CHANGED-FROM, so streaming costs no walk through older messages."
+  (cond
+   ((and changed-from (< pos changed-from)) pos)
+   ((get-text-property pos 'lispm-chat-request)
+    (list 'answer (get-text-property pos 'lispm-chat-request)
+          (get-text-property pos 'lispm-chat-answer) pos))
+   (t
+    (if-let* ((property (cond ((get-text-property pos 'lispm-chat-key) 'lispm-chat-key)
+                              ((get-text-property pos 'lispm-section-pos) 'lispm-section-pos))))
+        (let* ((beg (previous-single-property-change (1+ pos) property nil (point-min)))
+               (line (save-excursion (goto-char pos) (max beg (line-beginning-position)))))
+          (list property (get-text-property pos property) beg (count-lines beg line) (- pos line)))
+      pos))))
+
+(defun lispm-chat--anchor-start (property value old)
+  "Locate an item by PROPERTY and VALUE, trying its OLD start first."
+  (if (and (< old (point-max)) (equal value (get-text-property old property)))
+      (previous-single-property-change (1+ old) property nil (point-min))
+    (save-excursion
+      (goto-char (point-min))
+      (when-let* ((match (text-property-search-forward property value #'equal)))
+        (prop-match-beginning match)))))
+
+(defun lispm-chat-history-position (anchor limit)
+  "Resolve ANCHOR in redrawn history ending at LIMIT.
+When folding hides the anchored line, stay on that item's title."
+  (pcase anchor
+    ((pred integerp) (min anchor limit))
+    (`(answer ,token ,number ,old)
+     ;; The same number on a replacement request is a different action.
+     ;; If the old request vanished, stay on the non-interactive box edge.
+     (or (when-let* ((beg (text-property-any (point-min) limit 'lispm-chat-request token))
+                     (row (text-property-any beg limit 'lispm-chat-answer number))
+                     ((eq token (get-text-property row 'lispm-chat-request))))
+           row)
+         (save-excursion
+           (goto-char (min old limit))
+           (line-beginning-position))))
+    (`(,property ,value ,old ,line ,column)
+     (save-excursion
+       (save-restriction
+         (narrow-to-region (point-min) limit)
+         (if-let* ((beg (lispm-chat--anchor-start property value old)))
+             (let ((end (next-single-property-change beg property nil limit)))
+               (narrow-to-region beg end)
+               (goto-char beg)
+               (forward-line line)
+               (when (eobp)
+                 (goto-char beg)
+                 (when (eq (char-after) ?\n) (forward-char)))
+               (min (1- end) (line-end-position) (+ (point) column)))
+           (min old limit)))))))
 
 (defun lispm-chat--shift-entry (entry delta threshold)
   "Move draft undo ENTRY at or past THRESHOLD by DELTA characters."

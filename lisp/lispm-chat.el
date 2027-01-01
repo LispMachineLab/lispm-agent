@@ -27,14 +27,14 @@
 ;;
 ;;   ⏺ What the agent said.
 ;;
-;;   ⏺ Read(lispm.el)
+;;     ▸ Read(lispm.el)
 ;;     ⎿  Read 241 lines
 ;;
 ;;   ✻ Thinking… (4s · C-c C-c to interrupt)
 ;;   ──────────────────────────────────────
 ;;   λ >> your next message
 ;;   ──────────────────────────────────────
-;;     / for commands · RET send · S-RET newline
+;;   model ▾   effort ▾   RET send · S-RET newline · / for commands
 ;;
 ;; A / starts a command: while its name is written, the commands it
 ;; may be show under the input instead of the hints, as Claude Code
@@ -43,9 +43,9 @@
 ;; The chat is drawn from the org buffer, the single source of truth,
 ;; whenever the session changes, from the first item that changed; the
 ;; org buffer itself stays out of sight.  Calls awaiting approval are
-;; asked about as Claude Code asks: 1 yes, 2 yes and don't ask again
-;; (for a command or any Lisp: again for that exact one), 3 no and say
-;; what to do instead.  /transcript shows the org document.
+;; answered from an explicitly selected row or with M-1 through M-4.
+;; 3 denies.  Only 4 grants the optional directory scope.
+;; /transcript shows the org document.
 ;;
 ;; What the chat shows are objects, not only text (see
 ;; lispm-inspect.el): the file a call read, the file:line places and
@@ -64,6 +64,8 @@
 (require 'lispm-sandbox)
 (require 'lispm-settings)
 (require 'lispm-chat-items)
+(require 'lispm-chat-approval)
+(require 'lispm-util)
 (require 'lispm-chat-view)
 (require 'lispm-chat-commands)
 (require 'lispm-chat-jump)
@@ -158,9 +160,10 @@ then no menu shows."
                  (pcase-let* ((`(,name ,_ ,doc) (nth index menu))
                               (line (concat "/" name (make-string (- width (string-width name)) ?\s)
                                             (lispm-tr doc))))
-                   (if (= index chosen)
-                       (propertize (concat "❯ " line) 'face 'lispm-chat-accent)
-                     (concat "  " (propertize line 'face 'lispm-chat-dim)))))
+                   (let ((shown (truncate-string-to-width line (- (lispm-chat-width) 2) nil nil "…")))
+                     (if (= index chosen)
+                         (propertize (concat "❯ " shown) 'face 'lispm-chat-accent)
+                       (concat "  " (propertize shown 'face 'lispm-chat-dim))))))
                (number-sequence start (min (1- (length menu)) (+ start lispm-chat-menu-lines -1)))
                "\n")))
 
@@ -190,64 +193,88 @@ then no menu shows."
     (setq lispm-chat--menu-choice 0))
   (lispm-chat--update-footer))
 
+(defvar-local lispm-chat--editing-hint nil
+  "Last rendered session controls and editing shortcuts.")
+
+(defun lispm-chat--editing-line (width)
+  "Reserve room for editing shortcuts before fitting controls in WIDTH."
+  (let* ((newline (if (display-graphic-p) "S-RET" "C-j"))
+         (send (lispm-tr "RET send · %s newline" newline))
+         (full (concat send " · " (lispm-tr "/ for commands")))
+         (hint (cond ((<= (+ (string-width full) 22) width) full)
+                     ((<= (+ (string-width send) 12) width) send)
+                     (t (concat "RET · " newline " · /"))))
+         (room (- width (string-width hint) 3)))
+    (concat (when (and lispm-chat-agent (> room 6))
+              (concat (lispm-chat-session-controls lispm-chat-agent room) "   "))
+            (propertize hint 'face 'lispm-chat-dim))))
+
+(defun lispm-chat--decision-hint (count width)
+  "Show shortcuts for COUNT answers in WIDTH columns, including draft keys."
+  (let* ((condition (lispm-chat-shown-condition))
+         (keys (number-sequence 1 (min count 5)))
+         (compact (mapconcat (lambda (n) (format "M-%d" n)) keys " "))
+         (review (if condition (lispm-tr "C-c C-c stop") (lispm-tr "C-c C-y review")))
+         (labels (unless condition
+                   (list (lispm-tr-in "answer" "yes") (lispm-tr-in "answer" "always")
+                         (lispm-tr "Deny") (lispm-tr-in "answer" "directory"))))
+         (full (when labels
+                 (concat (mapconcat (lambda (n) (format "M-%d %s" n (nth (1- n) labels)))
+                                    keys " · ")
+                         " · " review)))
+         (short (concat compact " · " review)))
+    (propertize (cond ((and full (<= (string-width full) width)) full)
+                      ((<= (string-width short) width) short)
+                      (t (concat compact (if condition " · C-c C-c" " · C-c C-y"))))
+                'face 'lispm-chat-pending)))
+
 (defun lispm-chat--update-footer ()
-  "Draw the rule and hints below the input, and a placeholder while it is empty.
-While a / command's name is written, the commands it may be show in
-place of the hints."
+  "Refresh the placeholder and the active menu, prompt or editing hints."
   (save-match-data
     (when (overlayp lispm-chat--footer)
       (let* ((menu (lispm-chat--menu))
-             (empty-p (and lispm-chat-input-start (= lispm-chat-input-start (point-max))))
-             (draft-prompt-p (and (not empty-p) (lispm-chat-prompting-p)))
-             (base-hint (if (display-graphic-p)
-                            (lispm-tr "/ for commands · RET send · S-RET newline · TAB expand · C-c C-c interrupt")
-                          ;; A text terminal sends Return alike with Shift held.
-                          (lispm-tr "/ for commands · RET send · C-j newline · TAB expand · C-c C-c interrupt")))
-             (footer
-              (concat (if empty-p
-                          (propertize (cond ((not (lispm-chat-prompting-p))
-                                             (lispm-tr "Try \"explain this project\", or / for commands"))
-                                            ((lispm-chat-condition)
-                                             (lispm-tr "Choose above with its number, or C-c C-c to stop"))
-                                            (t (lispm-tr "Answer above with 1, 2 or 3")))
-                                      'face 'lispm-chat-dim)
-                        " ")
-                      "\n" (lispm-chat-rule) "\n"
-                      (if menu
-                          (lispm-chat--menu-lines menu)
-                        (propertize (concat "  "
-                                            (if draft-prompt-p
-                                                (concat (lispm-tr "M-1, M-2 or M-3 answers above") " · ")
-                                              "")
-                                            base-hint)
-                                    'face 'lispm-chat-dim)))))
-        ;; The footer is drawn at the end of the input, where point usually
-        ;; is, and Emacs would draw the cursor after it, below the hints.
-        ;; Put it on the footer's first character instead: the placeholder,
-        ;; or a space (a newline holds no cursor).
+             (width (lispm-chat-width))
+             (count (lispm-chat-answer-count))
+             (empty (and lispm-chat-input-start (= lispm-chat-input-start (point-max))))
+             (placeholder (if (> count 0)
+                              (lispm-tr "↑ ↓ select · RET confirm")
+                            (lispm-tr "Try \"explain this project\"")))
+             (line (cond (menu (lispm-chat--menu-lines menu))
+                         ((> count 0) (lispm-chat--decision-hint count width))
+                         (t (or lispm-chat--editing-hint (lispm-chat--editing-line width)))))
+             (footer (concat (if empty
+                                 (propertize (lispm-oneline placeholder
+                                                            (max 1 (- width (string-width lispm-chat-prompt))))
+                                             'face 'lispm-chat-dim)
+                               " ")
+                             "\n" (lispm-chat-rule) "\n" line)))
+        ;; The cursor stays at the input's end, before the overlay.
         (put-text-property 0 1 'cursor t footer)
-        ;; Its lines are not the input's: no indentation under the prompt.
         (add-text-properties 0 (length footer) '(line-prefix "" wrap-prefix "") footer)
         (overlay-put lispm-chat--footer 'after-string footer)))))
 
+(defun lispm-chat--refresh-footer ()
+  "Refresh model controls on redraw, keeping backend lookup off the typing path."
+  (save-match-data
+    (setq lispm-chat--editing-hint (lispm-chat--editing-line (lispm-chat-width)))
+    (lispm-chat--update-footer)))
+
 (defun lispm-chat-return ()
-  "Send what is written, or answer the approval prompt if nothing is.
+  "Send the draft, or confirm a selected answer at point.
 While the menu of / commands shows, run the command chosen there.
 Outside the input, act on the object at point (see lispm-inspect.el),
 or show the item at point in full, or act as one of
 `lispm-act-functions' does there."
   (interactive)
-  (cond ((not (lispm-chat--in-input-p))
+  (cond ((and (not (lispm-chat--in-input-p)) (get-text-property (point) 'lispm-chat-answer))
+         (lispm-chat-choose))
+        ((not (lispm-chat--in-input-p))
          (cond ((get-text-property (point) 'lispm-code-badge)
                 (lispm-chat-copy-code-block))
                ((lispm-object-at) (lispm-act-at-point))
                ((get-text-property (point) 'lispm-chat-key) (lispm-chat-toggle))
                ((run-hook-with-args-until-success 'lispm-act-functions))
                (t (goto-char (point-max)))))
-        ((and (string-blank-p (lispm-chat--input)) (lispm-chat-prompting-p))
-         (if (lispm-chat-prompt-in-grace-p)
-             (message "%s" (lispm-tr "Prompt just appeared — press again to answer"))
-           (lispm-chat-choose)))
         (t (when-let* ((menu (lispm-chat--menu)))
              (lispm-chat-set-input (concat "/" (lispm-chat--menu-command menu))))
            (lispm-chat-send))))
@@ -478,17 +505,12 @@ Optional argument ARG specifies how many lines or direction to kill."
   (call-interactively #'self-insert-command))
 
 (defun lispm-chat--answer-key (n)
-  "A command giving the Nth answer to the prompt shown, else typing."
+  "Answer N from a selected prompt row, otherwise type the digit."
   (lambda ()
     (interactive)
-    (cond
-     ((and (string-empty-p (lispm-chat--input)) (lispm-chat-prompting-p))
-      (if (lispm-chat-prompt-in-grace-p)
-          (message "%s" (lispm-tr "Prompt just appeared — press again to answer"))
-        (unless (lispm-chat-answer n)
-          (lispm-chat-self-insert))))
-     (t
-      (lispm-chat-self-insert)))))
+    (if (lispm-chat-selected-answer-p)
+        (lispm-chat-bare-answer n)
+      (lispm-chat-self-insert))))
 
 (defun lispm-chat--direct-answer-key (n)
   "Return a command answering prompt choice N even when a draft is present."
@@ -503,8 +525,8 @@ previous answer of an approval prompt, or move up a line."
   (interactive)
   (cond ((and (lispm-chat--in-input-p) (lispm-chat--menu))
          (lispm-chat--menu-move -1))
-        ((and (lispm-chat--in-input-p) (string-empty-p (lispm-chat--input))
-              (lispm-chat-prompting-p))
+        ((and (lispm-chat--in-input-p) (= lispm-chat-input-start (point-max))
+              (> (lispm-chat-answer-count) 0))
          (lispm-chat-choice-previous))
         (t (call-interactively #'previous-line))))
 
@@ -514,8 +536,8 @@ next answer of an approval prompt, or move down a line."
   (interactive)
   (cond ((and (lispm-chat--in-input-p) (lispm-chat--menu))
          (lispm-chat--menu-move 1))
-        ((and (lispm-chat--in-input-p) (string-empty-p (lispm-chat--input))
-              (lispm-chat-prompting-p))
+        ((and (lispm-chat--in-input-p) (= lispm-chat-input-start (point-max))
+              (> (lispm-chat-answer-count) 0))
          (lispm-chat-choice-next))
         (t (call-interactively #'next-line))))
 
@@ -631,6 +653,8 @@ Reanchor them before Isearch pushes its initial search state."
   "C-c C-f" #'lispm-chat-fork-command
   "C-c C-y" #'lispm-chat-review
   "C-c C-a" #'lispm-chat-attach
+  "C-c m" #'lispm-chat-select-model
+  "C-c e" #'lispm-chat-select-effort
   "C-c M-w" #'lispm-chat-copy-code-block)
 
 (dotimes (i 5)
@@ -763,7 +787,7 @@ numbers come or go."
 (setq lispm-open-transcript-function #'lispm-chat-transcript)
 
 (setq lispm-chat-refresh-jump-bars-function #'lispm-chat-jump-refresh
-      lispm-chat-update-footer-function #'lispm-chat--update-footer)
+      lispm-chat-update-footer-function #'lispm-chat--refresh-footer)
 
 (setq lispm-chat-open-function #'lispm-chat)
 

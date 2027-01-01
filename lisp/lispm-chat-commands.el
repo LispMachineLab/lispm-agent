@@ -23,7 +23,10 @@
 (require 'lispm-inspect)
 (require 'lispm-sandbox)
 (require 'lispm-settings)
+(require 'lispm-conditions)
+(require 'lispm-util)
 (require 'lispm-chat-items)
+(require 'lispm-chat-approval)
 (require 'lispm-chat-view)
 (require 'lispm-ui-ask)
 
@@ -77,7 +80,9 @@ The descriptions are English, translated where shown.")
     ("C-n, C-p" ,(lispm-tr-noop "choose in the menu of / commands, or an answer to a prompt"))
     ("M-p, M-n" ,(lispm-tr-noop "previous and next messages sent"))
     ("C-c C-c" ,(lispm-tr-noop "interrupt the agent"))
-    ("1, 2, 3" ,(lispm-tr-noop "answer an approval prompt (or M-1..M-5 while typing)"))
+    ("M-1…M-4" ,(lispm-tr-noop "answer a visible approval (3 denies, 4 allows directory writes when offered)"))
+    ("C-c m" ,(lispm-tr-noop "Model"))
+    ("C-c e" ,(lispm-tr-noop "Reasoning effort"))
     ("C-c M-w" ,(lispm-tr-noop "copy the code block at or before point without indentation"))
     ("C-c C-a" ,(lispm-tr-noop "attach a file: an image or a video the agent sees (pasting or dropping one attaches it too)"))
     ("C-c C-y" ,(lispm-tr-noop "review the call awaiting approval, in full, in the org transcript"))
@@ -308,6 +313,67 @@ agents, and `lispm-effort' unchanged."
                              (lispm-agent-name agent) level detail)))
           (message "%s" msg)
           msg)))))
+
+(defun lispm-chat-select-model (&optional event)
+  "Choose the model for this chat from the keyboard or mouse EVENT."
+  (interactive)
+  (let* ((agent lispm-chat-agent)
+         (backend (lispm-backend-name agent))
+         (current (and backend (cons backend (lispm-agent-model* agent))))
+         (choices (when backend
+                    (mapcar (lambda (choice)
+                              (let ((name (plist-get choice :backend))
+                                    (model (plist-get choice :model)))
+                                (cons (cons name model) (lispm-tr "%s via %s" model name))))
+                            (lispm-model-choices)))))
+    (if (null choices)
+        (progn
+          (require 'lispm-backend-form)
+          (lispm-setup-model))
+      (when-let* ((picked (car (lispm-ui-choose choices current event (lispm-tr "Model")))))
+        (lispm-use-model agent (car picked) (cdr picked))
+        (run-hook-with-args 'lispm-model-change-functions agent)))))
+
+(defun lispm-chat-select-effort (&optional event)
+  "Choose this chat's reasoning effort from the keyboard or mouse EVENT."
+  (interactive)
+  (let ((agent lispm-chat-agent))
+    (if (eq (lispm-chat--effort-support agent) 'sent)
+        (when-let* ((level (car (lispm-ui-choose
+                                 (mapcar (lambda (entry)
+                                           (cons (car entry) (lispm-tr (cdr entry))))
+                                         lispm-efforts)
+                                 (lispm-agent-effort* agent) event (lispm-tr "Reasoning effort")))))
+          (lispm-chat-effort agent level))
+      (lispm-chat-effort agent ""))))
+
+(defun lispm-chat--selector (label help command)
+  "Make LABEL a chat control invoking COMMAND, with tooltip HELP."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [down-mouse-1] #'ignore)
+    (define-key map [mouse-1]
+                (lambda (event)
+                  (interactive "e")
+                  (with-selected-window (posn-window (event-start event))
+                    (funcall command event))))
+    (propertize (concat label " ▾") 'face 'lispm-chat-accent 'mouse-face 'highlight
+                'pointer 'hand 'help-echo help 'keymap map)))
+
+(defun lispm-chat-session-controls (agent width)
+  "Fit AGENT's model and effort controls into WIDTH display columns."
+  (let* ((backend (lispm-backend-name agent))
+         (model (if backend (or (lispm-agent-model* agent) "?") (lispm-tr "Set up a model…")))
+         (help (if backend (lispm-tr "%s via %s" model backend) model))
+         (effort (when (eq (lispm-chat--effort-support agent) 'sent)
+                   (lispm-chat--selector
+                    (lispm-effort-name (lispm-agent-effort* agent))
+                    (concat (lispm-tr "Reasoning effort") "  (C-c e)")
+                    #'lispm-chat-select-effort)))
+         (space (if (and effort (<= (+ 10 (string-width effort)) width))
+                    (concat "  " effort) "")))
+    (concat (lispm-chat--selector (lispm-oneline model (max 1 (- width 2 (string-width space))))
+                                  (concat help "  (C-c m)") #'lispm-chat-select-model)
+            space)))
 
 (defun lispm-chat-sandbox (_agent argument)
   "Choose the sandbox level of shell commands and MCP servers, or set ARGUMENT.
