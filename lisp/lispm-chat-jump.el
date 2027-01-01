@@ -58,7 +58,9 @@ When invoked by mouse EVENT, select the clicked window first."
     (when-let* ((win (posn-window (event-start event))))
       (when (window-live-p win)
         (select-window win))))
-  (let ((win (get-buffer-window (current-buffer) t)))
+  (let ((win (if (eq (window-buffer (selected-window)) (current-buffer))
+                 (selected-window)
+               (get-buffer-window (current-buffer) t))))
     (setq lispm-chat-unseen-output nil)
     (goto-char (point-max))
     (when (window-live-p win)
@@ -93,6 +95,7 @@ When invoked by mouse EVENT, select the clicked window first."
             (buf lispm-chat--jump-target-buffer))
         (when (and (window-live-p win) (buffer-live-p buf)
                    (eq (window-buffer win) buf))
+          (select-frame-set-input-focus (window-frame win))
           (select-window win)
           (with-current-buffer buf
             (lispm-chat-scroll-to-bottom)))))))
@@ -267,7 +270,7 @@ When UP is non-nil, ensure the pill is visible at WINDOW's top-right edge."
           (lispm-chat--delete-jump-frame frame))))
     (setq lispm-chat--jump-frames (nreverse kept))
     (unless lispm-chat--jump-frames
-      (setq lispm-chat--jump-buffers (delq (current-buffer) lispm-chat--jump-buffers)))))
+      (setq lispm-chat--jump-buffers (remq (current-buffer) lispm-chat--jump-buffers)))))
 
 (defun lispm-chat-jump-cleanup ()
   "Cancel jump timer and delete all floating jump frames for this chat."
@@ -277,13 +280,13 @@ When UP is non-nil, ensure the pill is visible at WINDOW's top-right edge."
   (dolist (entry lispm-chat--jump-frames)
     (lispm-chat--delete-jump-frame (cdr entry)))
   (setq lispm-chat--jump-frames nil
-        lispm-chat--jump-buffers (delq (current-buffer) lispm-chat--jump-buffers)))
+        lispm-chat--jump-buffers (remq (current-buffer) lispm-chat--jump-buffers)))
 
 (defun lispm-chat--reconcile-jump-frames (&optional _frame-or-window)
   "Hide or prune floating jump pills when windows switch buffers or resize."
   (when lispm-chat--jump-buffers
     (let (live)
-      (dolist (buf lispm-chat--jump-buffers)
+      (dolist (buf (copy-sequence lispm-chat--jump-buffers))
         (when (buffer-live-p buf)
           (with-current-buffer buf
             (lispm-chat--prune-jump-frames)

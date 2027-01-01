@@ -225,5 +225,26 @@
               (should-not (memq (current-buffer) lispm-chat--jump-buffers)))
           (when (buffer-live-p pill-buf) (kill-buffer pill-buf)))))))
 
+(ert-deftest lispm-test-chat-reconcile-prunes-multiple-buffers-safely ()
+  "Reconciling multiple tracked chat buffers prunes all stale entries safely."
+  (let ((b1 (generate-new-buffer " *test-chat-1*"))
+        (b2 (generate-new-buffer " *test-chat-2*"))
+        (saved lispm-chat--jump-buffers)
+        (deleted 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'lispm-chat--delete-jump-frame)
+                   (lambda (_) (setq deleted (1+ deleted)))))
+          (with-current-buffer b1
+            (setq-local lispm-chat--jump-frames (list (cons 'dead-win-1 'fake-f1))))
+          (with-current-buffer b2
+            (setq-local lispm-chat--jump-frames (list (cons 'dead-win-2 'fake-f2))))
+          (setq lispm-chat--jump-buffers (list b1 b2))
+          (lispm-chat--reconcile-jump-frames)
+          (should (= deleted 2))
+          (should-not lispm-chat--jump-buffers))
+      (setq lispm-chat--jump-buffers saved)
+      (when (buffer-live-p b1) (kill-buffer b1))
+      (when (buffer-live-p b2) (kill-buffer b2)))))
+
 (provide 'lispm-chat-jump-test)
 ;;; lispm-chat-jump-test.el ends here
