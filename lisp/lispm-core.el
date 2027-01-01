@@ -310,6 +310,10 @@ Signal an error if there is none, unless NOERROR."
         (noerror nil)
         (t (user-error "%s" (lispm-tr "No agent named %s" agent)))))
 
+(defvar lispm--session-models (make-hash-table :test #'eq :weakness 'key)
+  "Weak table mapping AGENT to its session-scoped backend/model override plist.
+Each entry is `(:id ID :backend B :model M :prev-backend PB :prev-model PM)'.")
+
 (defun lispm-principal-apply-role (principal role)
   "Give PRINCIPAL the policy and tool capabilities of ROLE.
 When PRINCIPAL is a native `lispm-agent', also copy conversation
@@ -332,7 +336,13 @@ settings and apply character overrides, if any."
             (lispm-agent-model principal) (or (lispm-character-model character)
                                               (lispm-agent-model principal))
             (lispm-agent-effort principal) (or (lispm-character-effort character)
-                                               (lispm-agent-effort principal)))))
+                                               (lispm-agent-effort principal))))
+    (when-let* ((entry (gethash principal lispm--session-models))
+                ((equal (plist-get entry :id) (lispm-agent-id principal))))
+      (plist-put entry :prev-backend (lispm-agent-backend principal))
+      (plist-put entry :prev-model (lispm-agent-model principal))
+      (setf (lispm-agent-backend principal) (plist-get entry :backend)
+            (lispm-agent-model principal) (plist-get entry :model))))
   principal)
 
 (defun lispm--apply-role (agent role)
@@ -797,8 +807,36 @@ An entry of `lispm-backends', or a character's own endpoint, named
 
 (defun lispm-agent-model* (agent)
   "Model AGENT uses."
-  (or (lispm-agent-model agent) lispm-model
+  (or (lispm-agent-model agent)
+      (when (and (lispm-agent-backend agent)
+                 (not (eq (lispm-agent-backend agent) (lispm-backend-name))))
+        (plist-get (lispm-agent-backend* agent) :model))
+      lispm-model
       (plist-get (lispm-agent-backend* agent) :model)))
+
+(defun lispm-agent-session-model-p (agent)
+  "Non-nil when AGENT has a session-scoped backend/model override for its session."
+  (when-let* ((entry (and (lispm-agent-p agent) (gethash agent lispm--session-models))))
+    (equal (plist-get entry :id) (lispm-agent-id agent))))
+
+(defun lispm-set-agent-session-model (agent backend model &optional clear)
+  "Set AGENT's session-scoped BACKEND and MODEL for its current session ID.
+When CLEAR is non-nil, remove the override and restore prior defaults."
+  (let ((existing (gethash agent lispm--session-models)))
+    (if clear
+        (when existing
+          (setf (lispm-agent-backend agent) (plist-get existing :prev-backend)
+                (lispm-agent-model agent) (plist-get existing :prev-model))
+          (remhash agent lispm--session-models))
+      (puthash agent (list :id (lispm-agent-id agent) :backend backend :model model
+                           :prev-backend (if existing (plist-get existing :prev-backend)
+                                           (lispm-agent-backend agent))
+                           :prev-model (if existing (plist-get existing :prev-model)
+                                         (lispm-agent-model agent)))
+               lispm--session-models)
+      (setf (lispm-agent-backend agent) backend
+            (lispm-agent-model agent) model)))
+  (cons (lispm-agent-backend agent) (lispm-agent-model agent)))
 
 (defvar lispm--session-efforts (make-hash-table :test #'eq :weakness 'key)
   "Weak table mapping AGENT to `(SESSION-ID . EFFORT)' for `/effort' overrides.

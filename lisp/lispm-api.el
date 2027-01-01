@@ -170,12 +170,86 @@ or `/messages' paths (preserving `/v1' for `openai'), and strips trailing
              (funcall key)))
           (t (user-error "Bad :key in backend: %S" key)))))
 
+(defconst lispm-api--openai-no-effort-regexp
+  "\\`\\(?:chatgpt-4o\\|gpt-3\\.5\\|gpt-4\\(?:\\(?:o\\|\\.1\\|-turbo\\|-\\|$\\)\\)\\)"
+  "Regexp matching OpenAI chat models that reject `reasoning_effort'.")
+
+(defconst lispm-api--openai-high-max-regexp
+  "\\`\\(?:o[134]\\(?:\\b\\|-\\)\\|gpt-5\\(?:\\.1\\(?:[^0-9]\\|\\'\\)\\|-mini\\|-nano\\|-chat\\|-pro\\|-20[0-9][0-9]\\|\\'\\)\\)"
+  "Regexp matching OpenAI reasoning models whose maximum effort is `high'.")
+
+(defconst lispm-api--anthropic-no-effort-regexp
+  "\\`claude-\\(?:2\\|instant\\|3\\(?:\\.5\\|-5\\|-\\)\\)"
+  "Regexp matching legacy Anthropic models without `output_config.effort'.")
+
+(defun lispm-api--model-base-name (model)
+  "Return the lowercased leaf model name of MODEL, stripping any vendor prefix."
+  (when (and (stringp model) (not (string-empty-p model)))
+    (downcase (car (last (split-string model "/" t))))))
+
+(defun lispm-api-supported-efforts (backend &optional model)
+  "Return ordered effort levels supported by BACKEND and MODEL, or nil.
+A backend may declare `:efforts' explicitly (a list of level strings,
+nil, or a function called with MODEL).  Otherwise:
+- Anthropic backends support `low', `medium', `high', and `max' for
+  Claude 4+ models, and nil for legacy Claude 2/3/3.5 models.
+- OpenAI / OpenAI Responses backends with `reasoning-effort' in
+  `:features' return nil for non-reasoning GPT-3.5/GPT-4/4o/4.1 models,
+  `low'/`medium'/`high' for o1/o3/o4 models, and `low'/`medium'/`high'/
+  `xhigh' for GPT-5+/6+ and other reasoning models.
+- Other backends omit effort and return nil."
+  (when backend
+    (let ((model-name (lispm-api--model-base-name (or model (plist-get backend :model)))))
+      (if (plist-member backend :efforts)
+          (let ((spec (plist-get backend :efforts)))
+            (if (functionp spec) (funcall spec model-name) spec))
+        (let ((api (or (plist-get backend :api) 'anthropic))
+              (features (plist-get backend :features)))
+          (cond
+           ((eq api 'anthropic)
+            (unless (and model-name
+                         (string-match-p lispm-api--anthropic-no-effort-regexp model-name))
+              '("low" "medium" "high" "max")))
+           ((and (memq api '(openai openai-responses))
+                 (memq 'reasoning-effort features))
+            (cond
+             ((and model-name (string-match-p lispm-api--openai-no-effort-regexp model-name))
+              nil)
+             ((and model-name (string-match-p lispm-api--openai-high-max-regexp model-name))
+              '("low" "medium" "high"))
+             (t '("low" "medium" "high" "xhigh"))))
+           (t nil)))))))
+
+(defun lispm-api-effective-effort (backend effort &optional model)
+  "Map canonical EFFORT to the wire value supported by BACKEND and MODEL, or nil.
+When EFFORT is not directly supported, clamp to the nearest supported
+level at or below EFFORT in `lispm-effort-levels' (or the lowest
+supported level if none is below)."
+  (when-let* ((effort (and (stringp effort) (not (string-empty-p effort)) effort))
+              (supported (lispm-api-supported-efforts backend model)))
+    (if (member effort supported)
+        effort
+      (let* ((idx (or (cl-position effort lispm-effort-levels :test #'equal) 0))
+             (ranked (delq nil
+                           (mapcar (lambda (lvl)
+                                     (when-let* ((pos (cl-position lvl lispm-effort-levels
+                                                                   :test #'equal)))
+                                       (cons pos lvl)))
+                                   supported)))
+             (at-or-below (seq-filter (lambda (p) (<= (car p) idx)) ranked)))
+        (cond
+         (at-or-below (cdr (car (last (sort at-or-below (lambda (a b) (< (car a) (car b))))))))
+         (ranked (cdr (car (sort ranked (lambda (a b) (< (car a) (car b)))))))
+         (t (car supported)))))))
+
 (defun lispm-api-request (backend model effort system tools messages)
   "Build a request for BACKEND in the shape it speaks.
 MODEL, EFFORT and SYSTEM are strings; TOOLS and MESSAGES are lists of
-alists in Messages shape.  Returns a `lispm-api-envelope'."
+alists in Messages shape.  EFFORT is normalized via
+`lispm-api-effective-effort'.  Returns a `lispm-api-envelope'."
   (funcall (plist-get (lispm-api--shape backend) :request)
-           backend model effort system tools messages))
+           backend model (lispm-api-effective-effort backend effort model)
+           system tools messages))
 
 ;;;; Transport
 

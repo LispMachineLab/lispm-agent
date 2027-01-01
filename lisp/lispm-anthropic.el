@@ -64,6 +64,21 @@
                                 content)))))))
    messages))
 
+(defun lispm-anthropic--strip-thinking (messages)
+  "Return MESSAGES with `thinking' and `redacted_thinking' blocks removed."
+  (mapcar
+   (lambda (message)
+     (let ((content (alist-get 'content message)))
+       (if (not (vectorp content))
+           message
+         (let ((kept (seq-remove (lambda (b)
+                                   (member (alist-get 'type b)
+                                           '("thinking" "redacted_thinking")))
+                                 (append content nil))))
+           `((role . ,(alist-get 'role message))
+             (content . ,(vconcat (or kept '(((type . "text") (text . "")))))))))))
+   messages))
+
 (defun lispm-anthropic-request (backend model effort system tools messages)
   "Build a Messages request envelope for BACKEND.
 MODEL, EFFORT and SYSTEM are strings; TOOLS and MESSAGES are lists
@@ -72,6 +87,9 @@ of alists in Messages shape.  Returns a `lispm-api-envelope'."
          (tools (if (memq 'eager-input features)
                     (mapcar (lambda (tool) (append tool '((eager_input_streaming . t)))) tools)
                   tools))
+         (messages (if (memq 'strip-thinking features)
+                       (lispm-anthropic--strip-thinking messages)
+                     messages))
          (messages (if (memq 'tool-errors features)
                        messages
                      (lispm-anthropic--plain-tool-errors messages)))
@@ -80,7 +98,8 @@ of alists in Messages shape.  Returns a `lispm-api-envelope'."
                  (stream . ,(if (memq 'streaming features) t :false))
                  ,@(and system (not (string-empty-p system)) `((system . ,system)))
                  (cache_control (type . "ephemeral"))
-                 (output_config (effort . ,effort))
+                 ,@(and effort (not (string-empty-p effort))
+                        `((output_config (effort . ,effort))))
                  ,@(and tools `((tools . ,(vconcat tools))))
                  (messages . ,(vconcat messages))))
          betas)

@@ -767,7 +767,7 @@ PREFIX defaults to \"l\", defining `<PREFIX>m' (memory) and `<PREFIX>t' (task)."
       (lispm-dashboard-mode)
       (tabulated-list-print t))))
 
-(add-hook 'lispm-state-change-functions #'lispm--refresh-dashboard)
+(dolist (h '(lispm-state-change-functions lispm-model-change-functions)) (add-hook h #'lispm--refresh-dashboard))
 (add-hook 'lispm-language-changed-hook #'lispm--dashboard-language-changed)
 
 ;;;; Mode line

@@ -159,7 +159,10 @@ of alists in Messages shape.  Returns a `lispm-api-envelope'."
        (stream . ,(if stream t :false))
        ,@(and stream (memq 'stream-usage features)
               '((stream_options (include_usage . t))))
-       ,@(and (memq 'reasoning-effort features) `((reasoning_effort . ,effort)))
+       ,@(and (or (memq 'reasoning-effort features)
+                  (plist-member backend :efforts))
+              effort (not (string-empty-p effort))
+              `((reasoning_effort . ,effort)))
        ,@(and tools `((tools . ,(vconcat (mapcar #'lispm-openai--tool tools)))))
        (messages . ,(vconcat (lispm-openai--messages system messages)))))))
 

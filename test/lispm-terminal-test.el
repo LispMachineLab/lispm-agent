@@ -157,8 +157,9 @@ clicking `+ New session' opens a new session."
 elsewhere awaits an answer."
   (lispm-test-with-terminal
     (let ((agent (lispm-start nil project)))
-      (should (string-match-p "\\` .* +[^ ]+ +.*/project/ +lispm +idle +test-model via test \n\\'"
-                              (lispm-test--terminal-who-line)))
+      (should (string-match-p
+               "\\` .* +[^ ]+ +.*/project/ +lispm +idle +test-model via test ▾ +effort: [a-z]+ ▾ +\n\\'"
+               (lispm-test--terminal-who-line)))
       (setq lispm-test--scripts
             `((,(lispm-agent-name agent)
                ,(lispm-test--msg "tool_use" (lispm-test--tool "t1" "run_shell"
