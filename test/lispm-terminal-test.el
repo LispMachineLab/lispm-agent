@@ -77,7 +77,7 @@ sessions; RET on a recorded one resumes it in the listener."
       (setq lispm-terminal--recorded nil)
       (should (string-match-p
                (concat "\\`Sessions \\? keys\n\\+ New session\n\n▸ λ LispM *\n\n"
-                       "  Agents\n  New session *\n    assistant@project\n"
+                       "  Agents\n  #1 project *\n    assistant@project\n"
                        "  Fix the build 0m\n    assistant@project\n\\'")
                (lispm-test--terminal-text)))
       (with-current-buffer lispm-terminal--sessions-name
@@ -94,7 +94,7 @@ sessions; RET on a recorded one resumes it in the listener."
       (let ((resumed (lispm-terminal-agent)))
         (should (equal (lispm-agent-id resumed) (lispm-agent-id done)))
         (should (eq (window-buffer (selected-window)) (lispm-agent-view resumed)))
-        (should (string-match-p "  Agents\n▸ Fix the build *\n    assistant@project<2>\n  New session"
+        (should (string-match-p "  Agents\n▸ Fix the build *\n    assistant@project<2>\n  #1 project"
                                 (lispm-test--terminal-text)))
         (lispm-terminal-rename (list :kind 'agent :agent resumed) "Build fixed")
         (should (string-match-p "▸ Build fixed" (lispm-test--terminal-text)))))))
@@ -157,9 +157,9 @@ clicking `+ New session' opens a new session."
 elsewhere awaits an answer."
   (lispm-test-with-terminal
     (let ((agent (lispm-start nil project)))
-      (should (string-match-p
-               "\\` .* +[^ ]+ +.*/project/ +lispm +idle +test-model via test ▾ +effort: [a-z]+ ▾ +\n\\'"
-               (lispm-test--terminal-who-line)))
+      (let ((status (lispm-test--terminal-who-line)))
+        (should (string-match-p "\\` lispm +idle +.*/project/ " status))
+        (should-not (string-search "test-model" status)))
       (setq lispm-test--scripts
             `((,(lispm-agent-name agent)
                ,(lispm-test--msg "tool_use" (lispm-test--tool "t1" "run_shell"

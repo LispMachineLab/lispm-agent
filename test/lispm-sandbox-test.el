@@ -788,10 +788,10 @@ it has one; a change of the level set then passes it by."
         (should-not (string-match-p "sandbox:" (lispm-test--chat-text chat)))
         (lispm-chat-command agent "/sandbox High")
         (should (eq lispm-sandbox-level 'high))
-        (should (string-match-p "│   sandbox: High (/sandbox to change) +│" (lispm-test--chat-text chat)))
+        (should (string-match-p "sandbox: High$" (lispm-test--chat-text chat)))
         (let ((lispm-sandbox-custom nil) edited)
           (lispm-chat-command agent "/sandbox custom")
-          (should (string-match-p "│   sandbox: Custom (/sandbox to change) +│"
+          (should (string-match-p "sandbox: Custom$"
                                   (lispm-test--chat-text chat)))
           (cl-letf (((symbol-function 'customize-variable)
                      (lambda (variable) (setq edited variable))))

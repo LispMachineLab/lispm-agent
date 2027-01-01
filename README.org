@@ -114,8 +114,12 @@ Use this short diagnostic checklist to verify your setup without changing global
 
 - ~M-x lispm~ starts an agent in the current project and opens its chat (~C-u~ picks a role).
 - Type at the ~λ >>~ prompt and press ~RET~.  Messages sent while the agent works are queued.
-- A call that needs approval shows its command or diff: ~1~ yes, ~2~ yes and don't ask again,
-  ~3~ no and say what to do instead.
+- A call that needs approval shows its command or diff. From an empty input,
+  use the arrows to select a row, or click it. ~RET~ confirms the selection.
+  A new request starts with no answer selected. Digits in the input remain text.
+- With the option in view, ~M-1~ approves once, ~M-2~ remembers the scope shown,
+  and ~M-3~ denies. Only ~M-4~, when offered, allows writes under the named
+  directory for this Emacs session. These shortcuts preserve a draft.
 - A turn that stops early (a failed request, the step limit, a refusal) offers ways to go on:
   retry, another model, compact, stop.
 - ~C-c C-c~ interrupts; ~/help~ lists the slash commands (~/model~, ~/effort~, ~/diff~, ~/undo~, ~/compact~, ...).
@@ -126,17 +130,24 @@ Use this short diagnostic checklist to verify your setup without changing global
 
 | Key                | In the chat                                              |
 |--------------------+----------------------------------------------------------|
-| ~RET~              | send, or answer the prompt shown                         |
+| ~RET~              | send in the input, confirm on a selected answer          |
+| ~C-c C-y~          | review the full call in the transcript                   |
+| ~C-c m~, ~C-c e~   | choose the session model or reasoning effort             |
 | ~S-RET~, ~C-j~     | new line                                                 |
 | ~/~                | a menu of the commands under the input, as you type their name |
 | ~C-n~, ~C-p~       | choose in that menu (also the answer to an approval prompt) |
-| ~TAB~              | expand or fold the item at point; complete ~/~ commands  |
+| ~TAB~              | expand or fold the item or tool group, complete ~/~ commands |
 | ~RET~ on an object | visit the file at its line, inspect the agent, describe the symbol |
 | ~M-p~, ~M-n~       | previous, next message sent                              |
 | ~C-c C-c~          | interrupt                                                |
 | ~C-c C-a~          | attach a file: an image or a video the agent sees        |
 | ~C-c C-t~          | open the org transcript                                  |
 | ~C-c C-l~          | load all earlier messages immediately                     |
+| ~C-c C-b~          | jump back to the input and follow new output              |
+
+Three or more consecutive successful calls share a summary. Expand it to
+inspect individual calls. Long result previews fit the chat width and
+expand to the original text. Incoming replies preserve your reading position.
 
 When you resume a long chat, the latest 32 items appear first.  Older messages
 fill in above them while the chat is visible.  Incremental search, jumping to
@@ -227,8 +238,9 @@ session that started it.  Siblings sort by their latest opening or resume, newes
 replies do not move them.  An agent's state (~✻~ at work, ~!~ awaiting you) or a session's age
 appears beside each.  The listener, on the
 right, is the chat of one of them, where everything is done by asking.  The who line at the
-bottom says, as the Lisp Machine's did, the time, who you are, the project and agent the
-listener talks to, what it is doing, and its model.  It works the same in a window and in a
+bottom shows the current agent and its state, queue, other pending requests,
+sandbox, project, user and time. The model and effort controls sit by the input.
+It works the same in a window and in a
 text terminal; from a shell, =emacs -nw -f lispm-terminal= starts Emacs as the terminal.
 
 | Key       | In the terminal                                       |

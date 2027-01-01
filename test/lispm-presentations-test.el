@@ -445,7 +445,7 @@ not what the reply defines itself."
           (should (string-match-p "^│   printf last +│$" text))
           (should (string-search (string-replace "\n" "" command) shown))
           (should (string-search "C-c C-y reviews the whole call in the transcript" text)))
-        (lispm-test--chat-key chat "1")
+        (lispm-test--chat-key chat "M-1")
         (should (lispm-test--wait (lispm-test--previewed agent)))
         (let* ((text (lispm-test--chat-text chat))
                (added (seq-filter (lambda (line) (string-prefix-p "│   +" line))
@@ -455,7 +455,7 @@ not what the reply defines itself."
           (should (> (length added) 2))
           (should (equal (mapconcat (lambda (line) (string-trim-right (substring line 5 -2))) added "") long))
           (should (string-search "C-c C-y reviews the whole call in the transcript" text)))
-        (lispm-test--chat-key chat "1")
+        (lispm-test--chat-key chat "M-1")
         (should (lispm-test--wait (lispm-test--idle-p agent)))
         (should (equal (lispm-test--file project "a.txt") (concat long "\n")))))))
 
@@ -517,20 +517,20 @@ not what the reply defines itself."
       (should (string-match-p "│ Bash command +│\n│ +│\n│   touch one && echo one" (lispm-test--chat-text chat)))
       (should (string-match-p "2\\. Yes, and don't ask again for this exact command"
                               (lispm-test--chat-text chat)))
-      (lispm-test--chat-key chat "2")
+      (lispm-test--chat-key chat "M-2")
       ;; This command, not every command.
       (should (equal (lispm-agent-allowed agent) '(("run_shell" (command . "touch one && echo one")))))
       (should (lispm-test--wait (lambda () (and (eq (lispm-agent-state agent) 'waiting)
                                                 (equal (car (lispm-waiting-calls agent)) "t2")))))
       (should (string-match-p "Do you want to write b\\.txt\\?" (lispm-test--chat-text chat)))
       (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "use the scratch buffer")))
-        (lispm-test--chat-key chat "3"))
+        (lispm-test--chat-key chat "M-3"))
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (should-not (file-exists-p (expand-file-name "b.txt" project)))
       (let ((text (lispm-test--chat-text chat)))
-        (should (string-match-p "⏺ Bash(touch one && echo one)\n  ⎿  one" text))
+        (should (string-match-p "  ▸ Bash(touch one && echo one)\n  ⎿  one" text))
         (should (file-exists-p (expand-file-name "one" project)))
-        (should (string-match-p "⏺ Write(b\\.txt)\n  ⎿  The user denied this call\\. Their reason: use the scratch buffer"
+        (should (string-match-p "  ▸ Denied · Write(b\\.txt)\n  ⎿  The user denied this call\\. Their reason: use the scratch buffer"
                                 text)))
       ;; A standing agent outlives its chat.
       (kill-buffer chat)
@@ -558,17 +558,17 @@ approval box and in the transcript's preview; one that computes does not."
       (should (string-match-p "\\*\\*\\* Preview\n#\\+begin_src diff\nThis code changes buffers or files; it shows no diff, as the edit tools would\\. It names lisp/x\\.el\\."
                               (lispm-test--transcript agent)))
       (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "use edit_file")))
-        (lispm-test--chat-key chat "3"))
+        (lispm-test--chat-key chat "M-3"))
       (should (lispm-test--wait (lambda () (and (eq (lispm-agent-state agent) 'waiting)
                                                 (equal (car (lispm-waiting-calls agent)) "t2")))))
       (let ((text (lispm-test--chat-text chat)))
         (should (string-match-p "│   (\\+ 1 2)" text))
         (should-not (string-match-p "This code changes buffers or files\\|\\*\\*\\* Preview" text)))
       (should-not (string-match-p "\\*\\*\\* Preview\n#\\+begin_src diff\n#\\+end_src" (lispm-test--transcript agent)))
-      (lispm-test--chat-key chat "1")
+      (lispm-test--chat-key chat "M-1")
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (should-not (file-exists-p (expand-file-name "lisp/x.el" project)))
-      (should (string-match-p "⏺ Eval(.*)\n  ⎿  The user denied this call\\. Their reason: use edit_file"
+      (should (string-match-p "  ▸ Denied · Eval(.*)\n  ⎿  The user denied this call\\. Their reason: use edit_file"
                               (lispm-test--chat-text chat)))
       (should (string-match-p "=> 3" (lispm-test--chat-text chat))))))
 

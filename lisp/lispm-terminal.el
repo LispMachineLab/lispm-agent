@@ -36,7 +36,7 @@
 ;; session under the one that started it.  On the right, the listener:
 ;; the chat of one of them, where everything is done by asking.  At the
 ;; bottom, the who line: the time, who you are, the project and the agent
-;; the listener talks to, what it is doing, and its model.
+;; the listener talks to, what it is doing, and what awaits an answer.
 ;;
 ;; Everything has a key, none of them a function key:
 ;;
@@ -373,8 +373,14 @@ it parses the whole session.")
   "The title the sessions show ENTRY by."
   (pcase (plist-get entry :kind)
     ('system "λ LispM")
-    ('agent (or (lispm-terminal--conversation (plist-get entry :agent))
-                (lispm-tr "New session")))
+    ('agent
+     (let ((agent (plist-get entry :agent)))
+       (or (lispm-terminal--conversation agent)
+           (let* ((name (symbol-name (lispm-agent-name agent)))
+                  (number (save-match-data
+                            (and (string-match "<\\([0-9]+\\)>\\'" name)
+                                 (match-string 1 name)))))
+             (format "#%s %s" (or number "1") (lispm-project-name (lispm-agent-root agent)))))))
     (_ (plist-get (plist-get entry :session) :title))))
 
 (defun lispm-terminal--detail (entry)
@@ -738,20 +744,16 @@ the listener."
   (let* ((agent (lispm-terminal-agent))
          (others (length (seq-filter (lambda (other) (and (not (eq other agent)) (lispm-awaiting other)))
                                      (lispm-agents))))
-         (left (delq nil (list (lispm-format-time "%a %e %b %H:%M")
-                               (user-login-name)
-                               (and agent (abbreviate-file-name (lispm-agent-root agent)))
-                               (and agent (symbol-name (lispm-agent-name agent)))
+         (left (delq nil (list (and agent (symbol-name (lispm-agent-name agent)))
                                (and agent (lispm-terminal--state agent))
+                               (and agent (lispm-agent-inbox agent)
+                                    (format "%s %d" (lispm-tr "Queued") (length (lispm-agent-inbox agent))))
                                (and (> others 0)
-                                    (lispm-tr-n "%d other awaits you" "%d others await you" others)))))
-         (right (string-join
-                 (delq nil (list (unless (eq lispm-sandbox-level 'none)
-                                   (lispm-tr "sandbox: %s" (lispm-sandbox-level-name lispm-sandbox-level)))
-                                 (and agent (lispm-backend-name agent)
-                                      (lispm-session-model-control agent 'lispm-terminal-who-line))
-                                 (and agent (lispm-session-effort-control agent 'lispm-terminal-who-line))))
-                 "  ")))
+                                    (lispm-tr-n "%d other awaits you" "%d others await you" others))
+                               (unless (eq lispm-sandbox-level 'none)
+                                 (lispm-tr "sandbox: %s" (lispm-sandbox-level-name lispm-sandbox-level)))
+                               (and agent (abbreviate-file-name (lispm-agent-root agent))))))
+         (right (concat (user-login-name) "   " (lispm-format-time "%a %e %b %H:%M"))))
     (concat " " (string-join left "   ")
             (lispm-terminal--align-right right)
             right " \n")))

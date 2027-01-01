@@ -20,11 +20,12 @@
 ;;; Commentary:
 
 ;; Chat UI faces, item rendering pipeline, markdown presentation
-;; linking, diff formatting, welcome boxes, and item caches.
+;; linking, diff formatting, compact session headings, and item caches.
 
 ;;; Code:
 
 (require 'lispm-core)
+(require 'lispm-util)
 (require 'lispm-transcript)
 (require 'lispm-runtime)
 (require 'lispm-memory)
@@ -36,7 +37,7 @@
   :group 'lispm
   :prefix "lispm-chat-")
 
-(defface lispm-chat-user '((t :inherit shadow))
+(defface lispm-chat-user '((t :inherit default))
   "Face of the messages you sent."
   :group 'lispm-chat)
 
@@ -54,7 +55,7 @@
   "Face of the agent's reasoning."
   :group 'lispm-chat)
 
-(defface lispm-chat-tool '((t :weight bold))
+(defface lispm-chat-tool '((t :inherit default))
   "Face of tool names."
   :group 'lispm-chat)
 
@@ -63,7 +64,7 @@
   :group 'lispm-chat)
 
 (defface lispm-chat-error '((t :inherit error))
-  "Face of the marker and text of a call that failed or was denied."
+  "Face of the marker and text of a failed call."
   :group 'lispm-chat)
 
 (defface lispm-chat-pending '((t :inherit warning))
@@ -83,7 +84,7 @@
   :group 'lispm-chat)
 
 (defface lispm-chat-accent '((t :inherit font-lock-keyword-face))
-  "Face of the prompt, the spinner and the selected answer."
+  "Face of the prompt, the spinner and session controls."
   :group 'lispm-chat)
 
 (defcustom lispm-chat-preview-lines 3
@@ -499,11 +500,12 @@ SUBJECT standing for %s, or nil when it gives none."
                        ((lispm-get-agent name t)))
              (list 'agent name))))))
 
-(defun lispm-chat--tool-title (item)
-  "Name(argument) of the tool call ITEM.
+(defun lispm-chat--tool-title (item &optional width)
+  "Name(argument) of the tool call ITEM, fitting its argument into WIDTH.
 The name presents the tool, and the argument the object it names, if
 it names one."
-  (let* ((input (plist-get item :input))
+  (let* ((name (lispm-chat-tool-name (plist-get item :name)))
+         (input (plist-get item :input))
          (argument (if (and (equal (plist-get item :name) "search_files")
                             (stringp (alist-get 'pattern input)))
                        (concat (if (stringp (alist-get 'path input))
@@ -513,12 +515,12 @@ it names one."
                                    (format ", %s" (alist-get 'glob input))
                                  ""))
                      (lispm-transcript-summary input))))
-    (concat (lispm-present (propertize (lispm-chat-tool-name (plist-get item :name))
-                                       'face 'lispm-chat-tool)
+    (concat (lispm-present (propertize name 'face 'lispm-chat-tool)
                            (list 'tool (plist-get item :name)))
             (if argument
-                (let ((shown (lispm-oneline argument 70))
-                      (object (lispm-chat--argument-object item)))
+                (let* ((limit (if width (max 1 (min 70 (- width (string-width name) 2))) 70))
+                       (shown (propertize (lispm-oneline argument limit) 'face 'lispm-chat-dim))
+                       (object (lispm-chat--argument-object item)))
                   (format "(%s)" (if object (lispm-present shown object) shown)))
               ""))))
 
@@ -561,21 +563,21 @@ it names one."
   (if (> total (length lines))
       (append lines (list (propertize (lispm-tr-n "… +%d line (TAB to expand)" "… +%d lines (TAB to expand)"
                                                   (- total (length lines)))
-                                      'face 'lispm-chat-dim)))
+                                      'face 'lispm-chat-dim 'lispm-chat-more t)))
     lines))
 
 (defun lispm-chat--preview (lines n expanded)
   "LINES, all of them when EXPANDED, else the first N and how many more."
   (lispm-chat--more (if expanded lines (seq-take lines n)) (length lines)))
 
-(defun lispm-chat--result-lines (item expanded)
+(defun lispm-chat--result-content (item expanded)
   "Lines shown under the tool call ITEM; all of them when EXPANDED."
   (let* ((name (plist-get item :name))
          (input (plist-get item :input))
          (path (or (alist-get 'path input) (alist-get 'buffer input)))
          (result (or (plist-get item :result) ""))
          (lines (and (not (string-blank-p result))
-                     (split-string (string-trim-right result) "\n"))))
+                     (split-string (if expanded result (string-trim-right result)) "\n"))))
     (pcase (plist-get item :state)
       ("WRITING" nil)
       ((or "RUNNING" "APPROVED") (list (lispm-tr "Running…")))
@@ -585,7 +587,10 @@ it names one."
            (mapcar (lambda (l) (propertize l 'face 'lispm-chat-error))
                    (lispm-chat--preview lines 2 expanded))
          (list (lispm-tr "Waiting for your approval…"))))
-      ((or "DENIED" "FAILED")
+      ("DENIED"
+       (mapcar (lambda (l) (propertize l 'face 'lispm-chat-dim))
+               (lispm-chat--preview lines 2 expanded)))
+      ("FAILED"
        (mapcar (lambda (l) (propertize l 'face 'lispm-chat-error))
                (lispm-chat--preview lines 2 expanded)))
       (_
@@ -610,7 +615,7 @@ it names one."
           (if (or expanded
                   (plist-get item :images)
                   (and (= (length lines) 1) (string-prefix-p "[" (car lines))))
-              lines
+              (lispm-chat--preview lines lispm-chat-preview-lines expanded)
             (let ((n (cl-count-if (lambda (l) (string-match-p "\\`[ \t]*[0-9]+\t" l)) lines)))
               (list (lispm-tr-n "Read %d line" "Read %d lines" n)))))
          ('list
@@ -620,7 +625,7 @@ it names one."
           (cond ((or expanded
                      (string-prefix-p "No tasks" result)
                      (string-prefix-p "No matching tasks" result))
-                 lines)
+                 (lispm-chat--preview lines lispm-chat-preview-lines expanded))
                 ((stringp (alist-get 'id input))
                  (lispm-chat--more (list (car lines)) (length lines)))
                 (t
@@ -629,10 +634,22 @@ it names one."
                                        lines)))
                    (list (lispm-tr-n "Listed %d task" "Listed %d tasks" n))))))
          ('search
-          (if (or expanded (string-prefix-p "No matches" result)) lines
+          (if (or expanded (string-prefix-p "No matches" result))
+              (lispm-chat--preview lines lispm-chat-preview-lines expanded)
             (list (lispm-tr-n "Found %d matching line" "Found %d matching lines"
                               (cl-count-if (lambda (l) (not (string-prefix-p "[" l))) lines)))))
          (_ (lispm-chat--preview lines lispm-chat-preview-lines expanded)))))))
+
+(defun lispm-chat--result-lines (item expanded)
+  "Limit each preview line of ITEM to the chat width unless EXPANDED."
+  (let ((lines (lispm-chat--result-content item expanded)))
+    (if (or expanded (null lines)) lines
+      (let* ((width (max 1 (- (or (plist-get item :width) (lispm-chat-width)) 5)))
+             (shown (mapcar (lambda (line) (truncate-string-to-width line width nil nil "…"))
+                            lines)))
+        (if (or (equal lines shown) (get-text-property 0 'lispm-chat-more (car (last lines))))
+            shown
+          (append shown (list (propertize (lispm-tr "(TAB to expand)") 'face 'lispm-chat-dim))))))))
 
 (defvar lispm-chat-media-ready-functions nil
   "Abnormal hook called with FILE when async media preview generation finishes.")
@@ -697,24 +714,52 @@ else nil.  See `lispm-transcript-media-link'."
 
 (defun lispm-chat--tool (item)
   "Text of the tool call ITEM."
-  (let ((face (pcase (plist-get item :state)
-                ("DONE" 'lispm-chat-ok)
-                ((or "DENIED" "FAILED") 'lispm-chat-error)
-                (_ 'lispm-chat-pending)))
-        (lines (append (lispm-chat--result-lines item (plist-get item :expanded))
-                       (lispm-chat--image-lines item))))
+  (let* ((expanded (plist-get item :expanded))
+         (state (plist-get item :state))
+         (face (pcase state
+                 ("DONE" 'lispm-chat-ok)
+                 ("DENIED" 'lispm-chat-dim)
+                 ("FAILED" 'lispm-chat-error)
+                 (_ 'lispm-chat-pending)))
+         (label (pcase state
+                  ("DENIED" (lispm-tr "Denied"))
+                  ("FAILED" (lispm-tr "Failed"))))
+         (lines (append (lispm-chat--result-lines item expanded) (lispm-chat--image-lines item))))
     (concat "\n"
-            (let ((bullet (propertize "⏺" 'face face)))
+            (let ((bullet (propertize (if expanded "  ▾" "  ▸") 'face face)))
               (if (and (plist-get item :key) lispm-chat-agent)
                   (lispm-present bullet (list 'call (symbol-name (lispm-agent-name lispm-chat-agent))
                                               (plist-get item :key)))
                 bullet))
-            " " (lispm-chat--tool-title item)
+            " " (when label (propertize (concat label " · ") 'face face))
+            (lispm-chat--tool-title item (and (not expanded) (plist-get item :width)
+                                              (- (plist-get item :width) 4
+                                                 (if label (+ 3 (string-width label)) 0))))
             (if lines
-                (concat "\n" (lispm-chat-indent (lispm-chat--present (string-join lines "\n")) "     "
-                                                 (propertize "  ⎿  " 'face 'lispm-chat-dim)))
+                (concat "\n" (lispm-chat-indent (lispm-chat--present (string-join lines "\n"))
+                                                 (propertize "     " 'lispm-code-pad t)
+                                                 (propertize "  ⎿  " 'face 'lispm-chat-dim 'lispm-code-pad t)))
               "")
             "\n")))
+
+(defun lispm-chat--successful-tool-p (item)
+  "Whether ITEM is a completed call safe to fold into a group."
+  (and (eq (plist-get item :kind) 'tool) (plist-get item :key)
+       (equal (plist-get item :state) "DONE")
+       (not (or (plist-get item :failed) (plist-get item :stopped)))))
+
+(defun lispm-chat-group-tools (items)
+  "Fold runs of three or more successful tools in ITEMS into one history item."
+  (let (result)
+    (while items
+      (let ((calls (cl-loop while (lispm-chat--successful-tool-p (car items))
+                            collect (pop items))))
+        (cond ((null calls) (push (pop items) result))
+              ((< (length calls) 3) (dolist (call calls) (push call result)))
+              (t (push (list :kind 'tool-group :key (cons 'tools (plist-get (car calls) :key))
+                             :section-pos (plist-get (car calls) :section-pos) :calls calls)
+                       result)))))
+    (nreverse result)))
 
 (defun lispm-chat--item (item)
   "Text of the display ITEM."
@@ -771,6 +816,13 @@ else nil.  See `lispm-transcript-media-link'."
      (concat (lispm-chat--present (propertize (lispm-chat-indent (plist-get item :text) "     " "  ⎿  ")
                                               'face 'lispm-chat-dim))
              "\n"))
+    ('tool-group
+     (let ((open (plist-get item :expanded)))
+       (concat "\n  " (propertize (if open "▾ " "▸ ") 'face 'lispm-chat-ok)
+               (lispm-tr "%d tools completed" (length (plist-get item :calls)))
+               "  " (propertize (if open (lispm-tr "(TAB to collapse)") (lispm-tr "(TAB to expand)"))
+                                'face 'lispm-chat-dim)
+               "\n")))
     ('tool (lispm-chat--tool item))))
 
 (defun lispm-chat-prompted (text)
@@ -782,29 +834,34 @@ else nil.  See `lispm-transcript-media-link'."
   "STRING, made part of the drawn region the user cannot edit."
   (propertize string 'read-only t 'front-sticky '(read-only) 'rear-nonsticky '(read-only)))
 
-(defun lispm-chat-item-string (item drawn)
+(defun lispm-chat-item-string (item drawn &optional width)
   "Return the rendered text of ITEM and cache it in the hash table DRAWN.
-Reuse the previous rendering while content, expansion and width agree."
-  (let ((item (append item
-                      (and (gethash (plist-get item :key) lispm-chat-expanded) '(:expanded t))
-                      ;; Images shown are as wide as the chat lets them be.
-                      (and (plist-get item :images) (list :width (lispm-chat-width))))))
-    (puthash item
-             (or (gethash item lispm-chat-rendered)
-                 (let ((string (lispm-chat--item item)))
-                   (when-let* ((key (plist-get item :key)))
-                     (setq string (propertize string 'lispm-chat-key key)))
-                   (when-let* ((section-pos (plist-get item :section-pos)))
-                     (setq string (propertize string 'lispm-section-pos section-pos)))
-                   (lispm-chat-read-only string)))
-             drawn)))
+Reuse the previous rendering while content, expansion and WIDTH agree."
+  (let* ((open (gethash (plist-get item :key) lispm-chat-expanded))
+         (item (append item (and open '(:expanded t))
+                       (and (or (plist-get item :images) (eq (plist-get item :kind) 'tool))
+                            (list :width (or width (lispm-chat-width))))))
+         (shown (or (gethash item lispm-chat-rendered)
+                    (let ((string (lispm-chat--item item)))
+                      (when-let* ((key (plist-get item :key)))
+                        (setq string (propertize string 'lispm-chat-key key)))
+                      (when-let* ((section-pos (plist-get item :section-pos)))
+                        (setq string (propertize string 'lispm-section-pos section-pos)))
+                      (lispm-chat-read-only string)))))
+    (puthash item shown drawn)
+    ;; Keep the header and individual calls independently actionable and cached.
+    (if (and open (plist-get item :calls))
+        (concat shown (mapconcat (lambda (call) (lispm-chat-item-string call drawn width))
+                                 (plist-get item :calls) ""))
+      shown)))
 
 (defun lispm-chat-item-strings (items)
   "Text of ITEMS as drawn.
 Only these items are remembered afterwards: a response streaming in is a
 new item at each step, and the old steps are not kept."
-  (let ((drawn (make-hash-table :test #'equal)))
-    (prog1 (mapcar (lambda (item) (lispm-chat-item-string item drawn)) items)
+  (let ((drawn (make-hash-table :test #'equal))
+        (width (lispm-chat-width)))
+    (prog1 (mapcar (lambda (item) (lispm-chat-item-string item drawn width)) items)
       (setq lispm-chat-rendered drawn))))
 
 (defun lispm-chat--wrap-line (line width)
@@ -864,68 +921,50 @@ Nil too where pictures are not shown."
   "What a reply of AGENT's starts with: its character's picture, or ⏺."
   (or (lispm-chat--picture agent (default-line-height)) "⏺"))
 
-(defun lispm-chat--model-summary (agent)
-  "Return the model, effective effort, and role summary string for AGENT."
-  (if-let* ((bname (lispm-backend-name agent)))
-      (let* ((model (or (lispm-agent-model* agent) "?"))
-             (eff (and (fboundp 'lispm-api-effective-effort)
-                       (lispm-api-effective-effort
-                        (lispm-backend bname)
-                        (lispm-agent-effort* agent) model))))
-        (if eff
-            (lispm-tr "model: %s via %s · effort: %s · role: %s"
-                      model bname eff (lispm-agent-role agent))
-          (lispm-tr "model: %s via %s · role: %s"
-                    model bname (lispm-agent-role agent))))
-    (lispm-tr "no model backend (see `lispm-backend') · role: %s"
-              (lispm-agent-role agent))))
+(defun lispm-chat--context-line (agent width)
+  "Show AGENT's project and sandbox in WIDTH columns."
+  (let* ((path (abbreviate-file-name (lispm-agent-root agent)))
+         (sandbox (unless (eq lispm-sandbox-level 'none)
+                    (concat "  ·  " (lispm-tr "sandbox: %s"
+                                              (lispm-sandbox-level-name lispm-sandbox-level)))))
+         (room (max 1 (- width (string-width (or sandbox "")))))
+         (short (if (<= (string-width path) room)
+                    path
+                  (concat "…/" (lispm-project-name path) "/"))))
+    (concat (propertize (lispm-oneline short room) 'help-echo path 'face 'lispm-chat-dim)
+            (when sandbox
+              (propertize sandbox 'face 'lispm-chat-dim 'help-echo "/sandbox")))))
 
 (defun lispm-chat--character-header (agent character)
-  "The top of the chat of AGENT, a conversation of CHARACTER: who it is."
+  "Show CHARACTER's portrait and description above AGENT's chat."
   (let* ((size (* 3 (default-line-height)))
          (picture (lispm-chat--picture agent size))
          (indent (if picture
                      (propertize " " 'display `(space :align-to (,(+ size (default-font-width)))))
-                   ""))
-         (dim (lambda (text) (concat indent (propertize text 'face 'lispm-chat-dim) "\n"))))
+                   "")))
     (concat (or picture "") (if picture " " "")
             (propertize (lispm-character-title* character) 'face 'lispm-chat-name) "\n"
-            (if-let* ((description (lispm-character-description character)))
-                (concat indent description "\n")
-              "")
-            (funcall dim (concat (if (lispm-character-home-p agent)
-                                     (lispm-tr "At home")
-                                   (lispm-tr "In %s" (abbreviate-file-name (lispm-agent-root agent))))
-                                 " · "
-                                 (lispm-chat--model-summary agent)))
-            (funcall dim (lispm-tr "/help for help, /model and /effort for this session")))))
+            (when-let* ((description (lispm-character-description character)))
+              (concat indent description "\n"))
+            indent
+            (propertize (if (lispm-character-home-p agent)
+                            (lispm-tr "At home")
+                          (lispm-tr "In %s" (abbreviate-file-name (lispm-agent-root agent))))
+                        'face 'lispm-chat-dim)
+            "\n")))
 
 (defun lispm-chat-header (agent)
-  "The welcome box at the top of AGENT's chat.
-A character's says who it is instead."
+  "Return a compact heading for AGENT, preserving character portraits."
   (if-let* ((character (lispm-agent-character* agent)))
       (lispm-chat--character-header agent character)
-    (lispm-chat--header-box agent)))
-
-(defun lispm-chat--header-box (agent)
-  "The welcome box at the top of the chat of AGENT, no character's."
-  (lispm-chat-box
-   (list (concat (propertize "✻ " 'face 'lispm-chat-accent)
-                 (lispm-tr "Welcome to %s!" (propertize "LispM" 'face 'bold)) "  "
-                 (propertize (symbol-name (lispm-agent-name agent)) 'face 'lispm-chat-dim))
-         ""
-         (propertize (concat "  " (lispm-tr "/help for help, /model and /effort for this session")) 'face 'lispm-chat-dim)
-         ""
-         (propertize (concat "  " (lispm-tr "cwd: %s" (abbreviate-file-name (lispm-agent-root agent))))
-                     'face 'lispm-chat-dim)
-         (propertize (concat "  " (lispm-chat--model-summary agent))
-                     'face 'lispm-chat-dim)
-         (unless (eq lispm-sandbox-level 'none)
-           (propertize (concat "  " (lispm-tr "sandbox: %s (/sandbox to change)"
-                                              (lispm-sandbox-level-name lispm-sandbox-level)))
-                       'face 'lispm-chat-dim)))
-   (min 64 (lispm-chat-width)) 'lispm-chat-accent))
-
+    (let* ((width (lispm-chat-width))
+           (title (concat (propertize "✻ " 'face 'lispm-chat-accent)
+                          (lispm-tr "Welcome to %s!" (propertize "LispM" 'face 'bold)) "  "))
+           (name (symbol-name (lispm-agent-name agent))))
+      (concat title
+              (propertize (lispm-oneline name (max 1 (- width (string-width title))))
+                          'help-echo name)
+              "\n" (lispm-chat--context-line agent width) "\n"))))
 
 (provide 'lispm-chat-items)
 

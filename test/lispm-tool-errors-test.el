@@ -141,11 +141,11 @@ BODY can use `agent', `id' (the call's) and `reply' (the turn's, once it ends)."
   (lispm-test-with-stopped-call
     (let ((chat (lispm-chat agent)))
       (let ((text (lispm-test--chat-text chat)))
-        (should (string-match-p "⏺ Read(a\\.txt)\n  ⎿  No such file: " text))
+        (should (string-match-p "  ▸ Read(a\\.txt)\n  ⎿  No such file: " text))
         (should (string-match-p "│ Call failed +│" text))
-        (should (string-match-p "│ ❯ 1\\. Tell the model it failed +│\n│   2\\. Run it again +│\n│   3\\. Give the model a result of your own +│\n│   4\\. Stop here +│"
+        (should (string-match-p "│   1\\. Tell the model it failed +│\n│   2\\. Run it again +│\n│   3\\. Give the model a result of your own +│\n│   4\\. Stop here +│"
                                 text)))
-      (lispm-test--chat-key chat "1")
+      (lispm-test--chat-key chat "M-1")
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (should (equal reply "Done.")))))
 
@@ -214,7 +214,7 @@ BODY can use `agent'."
       (should (lispm-test--wait (lambda () (file-exists-p (expand-file-name "b.txt" project)))))
       (should (lispm-conditions-call agent "t1"))
       (should-not (string-match-p "Stopped: " (lispm-test--transcript agent)))
-      (lispm-test--chat-key chat "1")
+      (lispm-test--chat-key chat "M-1")
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (should (string-match-p "^\\*\\*\\* Stopped: report\n" (lispm-test--transcript agent))))))
 
@@ -440,9 +440,9 @@ BODY can use `agent'."
       (let ((text (lispm-test--chat-text chat)))
         (should (string-match-p "│ Request failed +│" text))
         (should (string-match-p "│   The request failed (HTTP 529): overloaded_error: Overloaded +│" text))
-        (should (string-match-p "│ ❯ 1\\. Retry the request +│\n│   2\\. Retry with another backend or model +│\n│   3\\. Stop here +│"
+        (should (string-match-p "│   1\\. Retry the request +│\n│   2\\. Retry with another backend or model +│\n│   3\\. Stop here +│"
                                 text)))
-      (lispm-test--chat-key chat "1")
+      (lispm-test--chat-key chat "M-1")
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (let ((text (lispm-test--chat-text chat)))
         (should (string-match-p "⎿  The request failed (HTTP 529): overloaded_error: Overloaded\n +↻ Retry the request" text))

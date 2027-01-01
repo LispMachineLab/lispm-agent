@@ -160,8 +160,8 @@
             (should (equal (lispm-agent-effort* standing) "low")))
         (lispm-retire standing)))))
 
-(ert-deftest lispm-test-session-interactive-commands-and-chat-header ()
-  "Interactive session commands work in chat and transcript buffers and update header."
+(ert-deftest lispm-test-session-interactive-commands-and-chat-footer ()
+  "Interactive session commands work in chat and transcript buffers and update controls."
   (lispm-test-env
     (let* ((lispm-backends
             '((anth :api anthropic :url "http://example.invalid"
@@ -184,8 +184,8 @@
                 (lispm-session-set-effort))
               (let ((header (lispm-chat-header agent))
                     (footer (overlay-get lispm-chat--footer 'after-string)))
-                (should (string-search "gpt-5.4" header))
-                (should (string-search "effort: high" header))
+                (should-not (string-search "gpt-5.4" header))
+                (should-not (string-search "effort: high" header))
                 (should (string-search "gpt-5.4 via oa" footer))
                 (should (string-search "effort: high" footer))))
             ;; Clickable control helpers attach mouse-1 keymaps.

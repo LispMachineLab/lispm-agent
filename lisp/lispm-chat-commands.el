@@ -23,7 +23,10 @@
 (require 'lispm-inspect)
 (require 'lispm-sandbox)
 (require 'lispm-settings)
+(require 'lispm-conditions)
+(require 'lispm-util)
 (require 'lispm-chat-items)
+(require 'lispm-chat-approval)
 (require 'lispm-chat-view)
 (require 'lispm-ui-ask)
 
@@ -77,7 +80,9 @@ The descriptions are English, translated where shown.")
     ("C-n, C-p" ,(lispm-tr-noop "choose in the menu of / commands, or an answer to a prompt"))
     ("M-p, M-n" ,(lispm-tr-noop "previous and next messages sent"))
     ("C-c C-c" ,(lispm-tr-noop "interrupt the agent"))
-    ("1, 2, 3" ,(lispm-tr-noop "answer an approval prompt (or M-1..M-5 while typing)"))
+    ("M-1…M-4" ,(lispm-tr-noop "answer a visible approval (3 denies, 4 allows directory writes when offered)"))
+    ("C-c m" ,(lispm-tr-noop "Model"))
+    ("C-c e" ,(lispm-tr-noop "Reasoning effort"))
     ("C-c M-w" ,(lispm-tr-noop "copy the code block at or before point without indentation"))
     ("C-c C-a" ,(lispm-tr-noop "attach a file: an image or a video the agent sees (pasting or dropping one attaches it too)"))
     ("C-c C-y" ,(lispm-tr-noop "review the call awaiting approval, in full, in the org transcript"))
@@ -447,16 +452,21 @@ org session transcript buffers."
   (let* ((agent (lispm-chat--current-agent agent))
          (current-backend (lispm-backend-name agent))
          (current-model (and current-backend (lispm-agent-model* agent))))
-    (if (and (fboundp 'lispm-ui-popup-available-p) (lispm-ui-popup-available-p))
-        (when-let* ((picked (lispm-ui-choose (lispm-chat--model-choices-alist agent)
-                                             (and current-backend current-model
-                                                  (cons current-backend current-model))
-                                             position
-                                             (lispm-tr "Session model"))))
-          (let ((val (car picked)))
-            (if (eq val 'reset)
-                (lispm-chat-model agent "default")
-              (lispm-chat--apply-session-model agent (car val) (cdr val)))))
+    (cond
+     ((and (not current-backend) (not (lispm-chat--configured-model-choices agent)))
+      (require 'lispm-backend-form)
+      (lispm-setup-model))
+     ((and (fboundp 'lispm-ui-popup-available-p) (lispm-ui-popup-available-p))
+      (when-let* ((picked (lispm-ui-choose (lispm-chat--model-choices-alist agent)
+                                           (and current-backend current-model
+                                                (cons current-backend current-model))
+                                           position
+                                           (lispm-tr "Session model"))))
+        (let ((val (car picked)))
+          (if (eq val 'reset)
+              (lispm-chat-model agent "default")
+            (lispm-chat--apply-session-model agent (car val) (cdr val))))))
+     (t
       (let* ((choices (lispm-chat--configured-model-choices agent))
              (entries (append
                        (mapcar (lambda (c)
@@ -478,7 +488,7 @@ org session transcript buffers."
              ((consp (cdr match))
               (lispm-chat--apply-session-model agent (cadr match) (cddr match)))
              (t
-              (lispm-chat-model agent picked)))))))))
+              (lispm-chat-model agent picked))))))))))
 
 (defun lispm-session-set-effort (&optional agent position)
   "Interactively choose the thinking effort level for AGENT's current session.
@@ -525,16 +535,19 @@ HELP is the tooltip string; FACE overrides the default button face."
                 'help-echo help
                 'keymap map)))
 
-(defun lispm-session-model-control (agent &optional face)
-  "Return a clickable model selector control string for AGENT using FACE."
+(defun lispm-session-model-control (agent &optional face width)
+  "Return a clickable model selector for AGENT using FACE.
+When WIDTH is given, fit the label and keep the full model in the tooltip."
   (let* ((backend (lispm-backend-name agent))
-         (model (if backend (or (lispm-agent-model* agent) "?") (lispm-tr "no model")))
-         (label (if backend
-                    (format " %s via %s ▾ " model backend)
-                  (format " %s ▾ " model))))
+         (model (if backend (or (lispm-agent-model* agent) "?") (lispm-tr "Set up a model…")))
+         (full (if backend (lispm-tr "%s via %s" model backend) model))
+         (room (and width (max 1 (- width 4))))
+         (label (if (and room (> (string-width full) room))
+                    (lispm-oneline model room)
+                  full)))
     (lispm-session-control-button
-     label #'lispm-session-set-model agent
-     (lispm-tr "Click to switch model for this session (C-c m)")
+     (format " %s ▾ " label) #'lispm-session-set-model agent
+     (concat full "  " (lispm-tr "Click to switch model for this session (C-c m)"))
      face)))
 
 (defun lispm-session-effort-control (agent &optional face)
@@ -550,6 +563,14 @@ Returns nil when AGENT's backend does not send thinking effort."
      #'lispm-session-set-effort agent
      (lispm-tr "Click to switch thinking effort for this session (C-c e)")
      face)))
+
+(defun lispm-chat-session-controls (agent width)
+  "Fit AGENT's model and supported effort controls into WIDTH columns."
+  (let* ((effort (lispm-session-effort-control agent))
+         (suffix (if (and effort (<= (+ 11 (string-width effort)) width))
+                     (concat " " effort) "")))
+    (concat (lispm-session-model-control agent nil (- width (string-width suffix)))
+            suffix)))
 
 (defun lispm-chat-sandbox (_agent argument)
   "Choose the sandbox level of shell commands and MCP servers, or set ARGUMENT.

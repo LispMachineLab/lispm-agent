@@ -130,7 +130,7 @@ The tools are deferred: the model finds them with search_tools first."
         (lispm-resolve agent "e1" 'approve)
         (should (lispm-test--wait (lispm-test--idle-p agent)))
         (should (string-suffix-p "(defun lispm-test-dev-ext ()\n  2)\n" (lispm-test--disk outside)))
-        (should (string-match-p "⏺ Redefine(lispm-test-dev-ext)\n  ⎿  Updated lispm-test-dev-ext with 1 addition and 1 removal"
+        (should (string-match-p "  ▸ Redefine(lispm-test-dev-ext)\n  ⎿  Updated lispm-test-dev-ext with 1 addition and 1 removal"
                                 (lispm-test--chat-text chat)))))))
 
 (ert-deftest lispm-test-eval-definition ()

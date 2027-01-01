@@ -30,7 +30,7 @@ ELS = $(addprefix lisp/, \
       lispm-oauth.el lispm-oauth-flows.el lispm-oauth-providers.el lispm-backend-form.el lispm-config-forms.el lispm-runtime-tools.el lispm-session-tools.el lispm-process-tools.el \
       lispm-stage.el lispm-edits.el lispm-spotlight.el lispm-stage-runner.el \
       lispm-shell-stage.el lispm-eval-stage.el \
-      lispm-chat-items.el lispm-chat-history.el lispm-chat-view.el lispm-chat-commands.el lispm-chat-jump.el lispm-chat.el \
+      lispm-chat-items.el lispm-chat-history.el lispm-chat-approval.el lispm-chat-view.el lispm-chat-commands.el lispm-chat-jump.el lispm-chat.el \
       lispm-agents-work.el lispm-office-scope.el lispm-office-actions.el lispm-office-inspect.el lispm-office-selection.el lispm-office.el \
       lispm-hyperbole.el lispm-bar-core.el lispm-bar.el \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
@@ -77,7 +77,8 @@ test: deps test-launcher
 	  -l test/lispm-tool-errors-test.el -l test/lispm-roles-worktrees-test.el \
 	  -l test/lispm-memory-test.el \
 	  -l test/lispm-chat-history-test.el -l test/lispm-transcript-resume-test.el -l test/lispm-agents-resume-test.el \
-	  -l test/lispm-chat-edits-test.el -l test/lispm-chat-jump-test.el -l test/lispm-presentations-test.el \
+	  -l test/lispm-chat-edits-test.el -l test/lispm-chat-jump-test.el -l test/lispm-chat-tools-test.el \
+	  -l test/lispm-chat-layout-test.el -l test/lispm-presentations-test.el \
 	  -l test/lispm-transcript-page-test.el -l test/lispm-transcript-reader-test.el \
 	  -l test/lispm-context-edit-test.el \
 	  -l test/lispm-policy-settings-test.el -l test/lispm-session-settings-test.el -l test/lispm-i18n-test.el \

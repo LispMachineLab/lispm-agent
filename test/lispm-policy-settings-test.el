@@ -215,7 +215,7 @@ is denied too, as programs read Emacs."
         (should (string-match-p "│   \\+1 " text))
         (should (string-match-p "Do you want to make this edit to a\\.txt\\?" text))
         (should (string-match-p "2\\. Yes, and don't ask again for Update calls by this agent" text)))
-      (lispm-test--chat-key chat "2")
+      (lispm-test--chat-key chat "M-2")
       (should (lispm-test--wait (lispm-test--idle-p agent)))
       (should (equal (lispm-agent-allowed agent) '("edit_file")))
       (should (equal (lispm-test--file project "a.txt") "1\n2\n")))))
