@@ -41,6 +41,7 @@ make_stub_emacs() {
   cat > "$stub" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$0" "$@"
+printf 'LISPM_PACKAGE_USER_DIR=%s\n' "${LISPM_PACKAGE_USER_DIR:-}"
 exit 0
 EOF
   chmod +x "$stub"
@@ -88,7 +89,7 @@ else
   require 0 "dev layout prefers sibling lispm-auth (got: $dev_out)"
 fi
 case $dev_out in
-  *"package-user-dir \"$dev/lispm-agent/.deps\""*)
+  *"LISPM_PACKAGE_USER_DIR=$dev/lispm-agent/.deps"*)
     require 1 "dev layout prefers repo .deps for package-user-dir"
     ;;
   *)
@@ -144,7 +145,7 @@ inst_out=$(
 )
 
 case $inst_out in
-  *"package-user-dir \"$inst/home/.lispm/user/elpa\""*)
+  *"LISPM_PACKAGE_USER_DIR=$inst/home/.lispm/user/elpa"*)
     require 1 "install layout uses ~/.lispm/user/elpa"
     ;;
   *)
@@ -187,7 +188,7 @@ else
   require 0 "AUTH_LISP env override wins (got: $over_out)"
 fi
 case $over_out in
-  *"package-user-dir \"$override_elpa\""*)
+  *"LISPM_PACKAGE_USER_DIR=$override_elpa"*)
     require 1 "LISPM_PACKAGE_USER_DIR env override wins"
     ;;
   *)
@@ -226,7 +227,7 @@ else
   require 0 "LISPM_HOME supplies lispm-auth (got: $home_out)"
 fi
 case $home_out in
-  *"package-user-dir \"$custom_home/user/elpa\""*)
+  *"LISPM_PACKAGE_USER_DIR=$custom_home/user/elpa"*)
     require 1 "LISPM_HOME supplies user/elpa"
     ;;
   *)

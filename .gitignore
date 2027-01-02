@@ -4,3 +4,4 @@ __pycache__/
 .deps/
 /.lispm-ui/
 /.lispm-auth/
+/.cache/visual/

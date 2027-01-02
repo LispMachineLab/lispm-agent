@@ -133,12 +133,16 @@ set -- \
   -L "$AGENTS_LISP" \
   -L "$KERNEL_LISP" \
   -L "$root_dir/lisp" \
+  -l lispm-ui \
   -l lispm \
   -f lispm-batch-main \
   -- "$@"
 
 if [ -n "${LISPM_PACKAGE_USER_DIR:-}" ]; then
-  set -- --eval "(require 'package) (setq package-user-dir \"$LISPM_PACKAGE_USER_DIR\") (package-initialize)" "$@"
+  export LISPM_PACKAGE_USER_DIR
+  set -- --eval '(progn (require (quote package))
+                         (setq package-user-dir (getenv "LISPM_PACKAGE_USER_DIR"))
+                         (package-initialize))' "$@"
 fi
 
 exec "$EMACS" -Q --batch "$@"

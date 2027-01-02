@@ -99,3 +99,66 @@ jobs:
             -L .ci-deps/lispm-ui -l lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L .ci-deps/lispm-acp -L lisp -L test `
             -l test/lispm-windows-test.el -l test/lispm-merkle-test.el `
             --eval '(ert-run-tests-batch-and-exit "^lispm-\\(windows\\|merkle\\)-")'
+
+  interface:
+    name: Agent ${{ matrix.check }} checks
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [visual, CLI]
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 10
+    steps:
+      - name: Install Emacs and the test tools
+        run: |
+          apt-get update
+          export DEBIAN_FRONTEND=noninteractive
+          if [ "${{ matrix.check }}" = visual ]; then
+            set -- emacs-gtk fonts-dejavu-core imagemagick xvfb xauth
+          else
+            set -- emacs-nox tmux python3 curl gnupg
+          fi
+          apt-get install -y --no-install-recommends ca-certificates git make "$@"
+          emacs --version
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        if: matrix.check == 'visual'
+        with:
+          repository: LispMachineLab/lispm-desktop
+          ref: 3b670475d38de1838b0ada533a00199a7de5e6af # Desktop #325
+          path: .ci-deps/lispm-desktop
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-ui
+          path: .ci-deps/lispm-ui
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-kernel
+          path: .ci-deps/lispm-kernel
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-auth
+          path: .ci-deps/lispm-auth
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-acp
+          path: .ci-deps/lispm-acp
+      - uses: actions/cache@v6
+        if: matrix.check == 'CLI'
+        with:
+          path: .deps
+          key: agent-deps-cli-debian13-${{ hashFiles('lisp/lispm.el', 'test/install-deps.el') }}
+      - name: Exercise the interface in isolation
+        run: |
+          make ${{ matrix.check == 'visual' && 'test-visual' || 'test-cli' }} \
+            VISUAL_OUTPUT=interface-results LISPM_DESKTOP=.ci-deps/lispm-desktop \
+            LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel \
+            LISPM_AUTH=.ci-deps/lispm-auth LISPM_ACP=.ci-deps/lispm-acp
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: agent-${{ matrix.check }}
+          path: interface-results/
+          if-no-files-found: error
+          retention-days: 14

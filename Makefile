@@ -7,6 +7,8 @@ LISPM_UI ?= ../lispm-ui
 LISPM_KERNEL ?= ../lispm-kernel
 LISPM_AUTH ?= ../lispm-auth
 LISPM_ACP ?= ../lispm-acp
+LISPM_DESKTOP ?= ../lispm-desktop
+VISUAL_OUTPUT ?= .cache/visual
 # The sources, in lisp/, in strict dependency layer order (Layers 0 -> 4).
 ELS = $(addprefix lisp/, \
       lispm-i18n.el lispm-agents-context.el \
@@ -40,7 +42,7 @@ UI_LOAD = -L $(LISPM_UI) $(addprefix -L ,$(wildcard $(LISPM_UI)/src/*/))
 DEPS = --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".deps\")) (package-initialize))" \
        $(UI_LOAD) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -L $(LISPM_ACP)
 
-.PHONY: all deps compile check-layers test test-launcher test-kernel i18n demo clean
+.PHONY: all deps compile check-layers test test-launcher test-kernel test-visual test-cli i18n demo clean
 
 all: compile check-layers test
 
@@ -115,6 +117,17 @@ test-kernel: deps
 # no longer gives; the tests fail on either.
 i18n: deps
 	$(EMACS) -Q --batch $(DEPS) -L lisp -L test -l test/lispm-i18n-test.el -f lispm-test-report-catalogs
+
+# Desktop's capture harness is only a dependency of the graphical checks.
+test-visual:
+	$(SHELL) test/visual/run.sh "$(LISPM_DESKTOP)" "$(VISUAL_OUTPUT)" "$(VISUAL_BASELINE)" \
+	  "$(EMACS)" $(UI_LOAD) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -L $(LISPM_ACP)
+
+# Launch both public entry points with a private home and no model service.
+test-cli: deps
+	EMACS="$(EMACS)" UI_LISP="$(LISPM_UI)" AUTH_LISP="$(LISPM_AUTH)" \
+	  KERNEL_LISP="$(LISPM_KERNEL)/lisp" python3 test/visual/check-batch.py -v
+	$(SHELL) test/visual/check-terminal.sh "$(VISUAL_OUTPUT)" "$(EMACS)" -Q -nw $(DEPS)
 
 # Record assets/demo/lispm-demo.mp4 and .gif again, in your own Emacs
 # (macOS, ffmpeg and a model; see demo/record.sh).

@@ -12,11 +12,11 @@
 (require 'lispm-test-helpers)
 
 (ert-deftest lispm-test-chat-layout-at-split-window-widths ()
-  "Keep editing and approval commands on one row across languages and widths."
+  "Fit the welcome box, editing controls and approval hints across languages."
   (lispm-test-env
     (let* ((agent (lispm-start 'assistant project))
            (chat (lispm-chat agent))
-           (long (make-string 124 ?模)))
+           (long (make-string 124 ?猫)))
       (setf (lispm-agent-model agent) long)
       (with-current-buffer chat
         (dolist (lispm-language '(en zh-Hans zh-Hant fr de ja))
@@ -27,9 +27,10 @@
                 (let* ((header (lispm-chat-header agent))
                        (lines (split-string header "\n" t))
                        (controls (lispm-chat--editing-line width)))
-                  (should (= (length lines) 2))
-                  (should-not (string-search long header))
-                  (should (seq-every-p (lambda (s) (<= (string-width s) width)) lines))
+                  (should (string-prefix-p "╭─" header))
+                  (should (string-suffix-p "─╯\n" header))
+                  (should (seq-every-p (lambda (s) (= (string-width s) (min 64 width))) lines))
+                  (should (= (cl-count ?猫 header) (length long)))
                   (should (<= (string-width controls) width))
                   (should (string-search (if graphic "S-RET" "C-j") controls))
                   (should (string-search long (get-text-property 0 'help-echo controls)))
@@ -41,6 +42,29 @@
                     (should (string-search "C-c C-y" hint))
                     (should (eq (not (string-search "M-4" hint)) (= count 3)))
                     (should-not (string-search "RET send" hint))))))))))))
+
+(ert-deftest lispm-test-chat-welcome-box-shows-session-context ()
+  "Show the original commands, project and effective model settings above the draft."
+  (lispm-test-env
+    (let* ((agent (lispm-start 'assistant project))
+           (chat (lispm-chat agent)))
+      (with-current-buffer chat
+        (lispm-set-agent-session-effort agent "xhigh")
+        (lispm-chat-redraw-now)
+        ;; The role can wrap onto the next row of the 64-column box.
+        (let* ((box (buffer-substring-no-properties (point-min) lispm-chat-prompt-start))
+               (heading (replace-regexp-in-string " *│\n│ +" " " box)))
+          (should (string-search "✻ Welcome to LispM!" heading))
+          (should (string-search (symbol-name (lispm-agent-name agent)) heading))
+          (should (string-search "/help for help, /model and /effort for this session" heading))
+          (should (string-search "cwd: " heading))
+          (should (string-search "project/" heading))
+          (should (string-search "model: test-model via test · effort: high · role: assistant" heading))
+          (should-not (string-search "xhigh" heading)))
+        (setf (lispm-agent-model agent) "claude-3-5-sonnet")
+        (let ((heading (lispm-chat-header agent)))
+          (should (string-search "claude-3-5-sonnet via test" heading))
+          (should-not (string-search "effort:" heading)))))))
 
 (ert-deftest lispm-test-chat-model-and-effort-preserve-session-draft ()
   "Change settings through the shared picker and retain the exact draft."
@@ -81,6 +105,7 @@
           (let ((lispm-backend nil) (lispm-backends nil))
             (setf (lispm-agent-backend lispm-chat-agent) nil)
             (lispm-chat--refresh-footer)
+            (should (string-search "no model backend" (lispm-chat-header lispm-chat-agent)))
             (should (string-search "Set up a model" (overlay-get lispm-chat--footer 'after-string)))
             (should (= opened 0))
             (lispm-session-set-model)

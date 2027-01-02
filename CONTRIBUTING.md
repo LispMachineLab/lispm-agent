@@ -46,6 +46,39 @@ make -C agent compile LISPM_UI=../sdk LISPM_AUTH=../runtime/auth
 make -C agent test LISPM_UI=../sdk LISPM_AUTH=../runtime/auth
 ```
 
+### Chat visual checks
+
+The `Agent visual checks` job runs on pull requests and pushes to main.
+It exercises the real chat keymaps on a private Xvfb display and compares
+PNG regions with the [Desktop visual harness](https://github.com/LispMachineLab/lispm-desktop/blob/3b670475d38de1838b0ada533a00199a7de5e6af/docs/visual-checks.md).
+The welcome frame must survive typing, the settings row must reflect an
+effort change, and moving an approval selection must leave the call pending.
+
+To reproduce on Linux, install graphical X11 Emacs 30.1+ with Cairo,
+ImageMagick 7, DejaVu Sans Mono, Xvfb and xauth. With the usual sibling
+checkouts and Desktop #325 or newer, run `make test-visual`. Set
+`LISPM_DESKTOP` to point to a different Desktop checkout. The runner uses
+a temporary home, a synthetic backend and a separate display. Desktop is
+only needed for this target.
+
+Inspect the `agent-visual` CI artifact or the printed directory under
+`.cache/visual/` for the screenshots, `report.json`, Emacs log and any
+failure images. For exact comparisons, pass `VISUAL_BASELINE=/path/to/run`
+from an approved run with the same fonts, Emacs build and display settings.
+The default checks compare states within one run.
+
+### CLI and terminal checks
+
+Run `make test-cli` with Emacs 30.1+, tmux, Python 3 and curl. The
+`Agent CLI checks` job runs the same target on Linux. It calls
+`bin/lispm-batch` for usage, invalid input and a complete JSON turn
+against a loopback fixture. It checks the transcript and token counts.
+A detached tmux server then runs `emacs -nw` with the LispM terminal,
+enters a multiline draft and narrows the pane from 128 to 92 columns.
+The check waits for intact borders and input rules after resizing, then
+verifies the draft indentation and newline hint. The `agent-CLI` artifact
+contains all three terminal snapshots. Both checks use temporary homes.
+
 All GitHub Actions checks on the PR must be green before merge.
 
 ## Pull Request Checklist

@@ -20,11 +20,12 @@
 ;;; Commentary:
 
 ;; Chat UI faces, item rendering pipeline, markdown presentation
-;; linking, diff formatting, compact session headings, and item caches.
+;; linking, diff formatting, the welcome box, and item caches.
 
 ;;; Code:
 
 (require 'lispm-core)
+(require 'lispm-api)
 (require 'lispm-util)
 (require 'lispm-transcript)
 (require 'lispm-runtime)
@@ -921,19 +922,19 @@ Nil too where pictures are not shown."
   "What a reply of AGENT's starts with: its character's picture, or ⏺."
   (or (lispm-chat--picture agent (default-line-height)) "⏺"))
 
-(defun lispm-chat--context-line (agent width)
-  "Show AGENT's project and sandbox in WIDTH columns."
-  (let* ((path (abbreviate-file-name (lispm-agent-root agent)))
-         (sandbox (unless (eq lispm-sandbox-level 'none)
-                    (concat "  ·  " (lispm-tr "sandbox: %s"
-                                              (lispm-sandbox-level-name lispm-sandbox-level)))))
-         (room (max 1 (- width (string-width (or sandbox "")))))
-         (short (if (<= (string-width path) room)
-                    path
-                  (concat "…/" (lispm-project-name path) "/"))))
-    (concat (propertize (lispm-oneline short room) 'help-echo path 'face 'lispm-chat-dim)
-            (when sandbox
-              (propertize sandbox 'face 'lispm-chat-dim 'help-echo "/sandbox")))))
+(defun lispm-chat--model-summary (agent)
+  "Describe AGENT's model, supported effort and role in the welcome box."
+  (if-let* ((backend (lispm-backend-name agent)))
+      (let* ((model (or (lispm-agent-model* agent) "?"))
+             (effort (lispm-api-effective-effort
+                      (lispm-backend backend) (lispm-agent-effort* agent) model)))
+        (if effort
+            (lispm-tr "model: %s via %s · effort: %s · role: %s"
+                      model backend effort (lispm-agent-role agent))
+          (lispm-tr "model: %s via %s · role: %s"
+                    model backend (lispm-agent-role agent))))
+    (lispm-tr "no model backend (see `lispm-backend') · role: %s"
+              (lispm-agent-role agent))))
 
 (defun lispm-chat--character-header (agent character)
   "Show CHARACTER's portrait and description above AGENT's chat."
@@ -954,17 +955,30 @@ Nil too where pictures are not shown."
             "\n")))
 
 (defun lispm-chat-header (agent)
-  "Return a compact heading for AGENT, preserving character portraits."
+  "Return AGENT's welcome box or its character's introduction."
   (if-let* ((character (lispm-agent-character* agent)))
       (lispm-chat--character-header agent character)
-    (let* ((width (lispm-chat-width))
-           (title (concat (propertize "✻ " 'face 'lispm-chat-accent)
-                          (lispm-tr "Welcome to %s!" (propertize "LispM" 'face 'bold)) "  "))
-           (name (symbol-name (lispm-agent-name agent))))
-      (concat title
-              (propertize (lispm-oneline name (max 1 (- width (string-width title))))
-                          'help-echo name)
-              "\n" (lispm-chat--context-line agent width) "\n"))))
+    (lispm-chat--header-box agent)))
+
+(defun lispm-chat--header-box (agent)
+  "Frame AGENT's name, commands and session settings at the top of the chat."
+  (lispm-chat-box
+   (list (concat (propertize "✻ " 'face 'lispm-chat-accent)
+                 (lispm-tr "Welcome to %s!" (propertize "LispM" 'face 'bold)) "  "
+                 (propertize (symbol-name (lispm-agent-name agent)) 'face 'lispm-chat-dim))
+         ""
+         (propertize (concat "  " (lispm-tr "/help for help, /model and /effort for this session"))
+                     'face 'lispm-chat-dim)
+         ""
+         (propertize (concat "  " (lispm-tr "cwd: %s" (abbreviate-file-name (lispm-agent-root agent))))
+                     'face 'lispm-chat-dim)
+         (propertize (concat "  " (lispm-chat--model-summary agent))
+                     'face 'lispm-chat-dim)
+         (unless (eq lispm-sandbox-level 'none)
+           (propertize (concat "  " (lispm-tr "sandbox: %s (/sandbox to change)"
+                                              (lispm-sandbox-level-name lispm-sandbox-level)))
+                       'face 'lispm-chat-dim)))
+   (min 64 (lispm-chat-width)) 'lispm-chat-accent))
 
 (provide 'lispm-chat-items)
 
