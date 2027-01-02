@@ -74,8 +74,10 @@ Run `make test-cli` with Emacs 30.1+, tmux, Python 3 and curl. The
 `bin/lispm-batch` for usage, invalid input and a complete JSON turn
 against a loopback fixture. It checks the transcript and token counts.
 A detached tmux server then runs `emacs -nw` with the LispM terminal,
-enters a multiline draft and narrows the pane. The `agent-CLI` artifact
-contains the resulting terminal text. Both checks use temporary homes.
+enters a multiline draft and narrows the pane from 128 to 92 columns.
+The check waits for intact borders and input rules after resizing, then
+verifies the draft indentation and newline hint. The `agent-CLI` artifact
+contains all three terminal snapshots. Both checks use temporary homes.
 
 All GitHub Actions checks on the PR must be green before merge.
 

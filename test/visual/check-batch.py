@@ -14,7 +14,10 @@ from pathlib import Path
 
 
 class Stream(BaseHTTPRequestHandler):
+    """Serve one deterministic completion without a real provider or key."""
+
     def do_POST(self):
+        """Record the requested route and model, then stream a reply with usage."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append((self.path, body["model"]))
         self.send_response(200)
@@ -27,7 +30,10 @@ class Stream(BaseHTTPRequestHandler):
 
 
 class BatchCLI(unittest.TestCase):
+    """Run the actual launcher with only the test dependencies in its environment."""
+
     def setUp(self):
+        """Give each test a temporary profile with no external kernel or secrets."""
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.home = Path(scratch.name)
@@ -38,17 +44,20 @@ class BatchCLI(unittest.TestCase):
                         LISPM_KERNEL_PROGRAM=str(self.home / "no-kernel"))
 
     def cli(self, *args, status=0):
+        """Invoke the CLI without stdin and check its exit status before parsing."""
         result = subprocess.run(["bin/lispm-batch", *args], env=self.env, timeout=30,
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stderr)
         return result
 
     def test_usage(self):
+        """Verify help and distinguish absent input from an unsupported option."""
         self.assertIn("Usage: lispm-batch", self.cli("--help").stdout)
         self.assertIn("No prompt given", self.cli(status=1).stderr)
         self.assertIn("Unknown option: --invalid", self.cli("--invalid", status=1).stderr)
 
     def test_json_turn(self):
+        """Check one local request against stdout, saved results and telemetry."""
         root, output = self.home / "project", self.home / "output"
         root.mkdir()
         with HTTPServer(("127.0.0.1", 0), Stream) as server:
