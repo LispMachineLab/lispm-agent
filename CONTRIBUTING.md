@@ -46,6 +46,27 @@ make -C agent compile LISPM_UI=../sdk LISPM_AUTH=../runtime/auth
 make -C agent test LISPM_UI=../sdk LISPM_AUTH=../runtime/auth
 ```
 
+### Chat visual checks
+
+The `Agent visual checks` job runs on pull requests and pushes to main.
+It exercises the real chat keymaps on a private Xvfb display and compares
+PNG regions with the [Desktop visual harness](https://github.com/LispMachineLab/lispm-desktop/blob/3b670475d38de1838b0ada533a00199a7de5e6af/docs/visual-checks.md).
+The welcome frame must survive typing, the settings row must reflect an
+effort change, and moving an approval selection must leave the call pending.
+
+To reproduce on Linux, install graphical X11 Emacs 30.1+ with Cairo,
+ImageMagick 7, DejaVu Sans Mono, Xvfb and xauth. With the usual sibling
+checkouts and Desktop #325 or newer, run `make test-visual`. Set
+`LISPM_DESKTOP` to point to a different Desktop checkout. The runner uses
+a temporary home, a synthetic backend and a separate display. Desktop is
+only needed for this target.
+
+Inspect the `agent-visual` CI artifact or the printed directory under
+`.cache/visual/` for the screenshots, `report.json`, Emacs log and any
+failure images. For exact comparisons, pass `VISUAL_BASELINE=/path/to/run`
+from an approved run with the same fonts, Emacs build and display settings.
+The default checks compare states within one run.
+
 All GitHub Actions checks on the PR must be green before merge.
 
 ## Pull Request Checklist

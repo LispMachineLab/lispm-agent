@@ -99,3 +99,51 @@ jobs:
             -L .ci-deps/lispm-ui -l lispm-ui -L .ci-deps/lispm-auth -L .ci-deps/lispm-kernel/lisp -L .ci-deps/lispm-acp -L lisp -L test `
             -l test/lispm-windows-test.el -l test/lispm-merkle-test.el `
             --eval '(ert-run-tests-batch-and-exit "^lispm-\\(windows\\|merkle\\)-")'
+
+  visual:
+    name: Agent visual checks
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 10
+    steps:
+      - name: Install graphical Emacs and an isolated display
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git make emacs-gtk fonts-dejavu-core imagemagick xvfb xauth
+          emacs --version
+          magick -version
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-desktop
+          ref: 3b670475d38de1838b0ada533a00199a7de5e6af # Desktop #325
+          path: .ci-deps/lispm-desktop
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-ui
+          path: .ci-deps/lispm-ui
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-kernel
+          path: .ci-deps/lispm-kernel
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-auth
+          path: .ci-deps/lispm-auth
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-acp
+          path: .ci-deps/lispm-acp
+      - name: Check chat pixels and keyboard interactions under Xvfb
+        run: |
+          make test-visual VISUAL_OUTPUT=visual-results LISPM_DESKTOP=.ci-deps/lispm-desktop \
+            LISPM_UI=.ci-deps/lispm-ui LISPM_KERNEL=.ci-deps/lispm-kernel \
+            LISPM_AUTH=.ci-deps/lispm-auth LISPM_ACP=.ci-deps/lispm-acp
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: agent-visual
+          path: visual-results/
+          if-no-files-found: error
+          retention-days: 14
