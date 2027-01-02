@@ -67,6 +67,16 @@ failure images. For exact comparisons, pass `VISUAL_BASELINE=/path/to/run`
 from an approved run with the same fonts, Emacs build and display settings.
 The default checks compare states within one run.
 
+### CLI and terminal checks
+
+Run `make test-cli` with Emacs 30.1+, tmux, Python 3 and curl. The
+`Agent CLI checks` job runs the same target on Linux. It calls
+`bin/lispm-batch` for usage, invalid input and a complete JSON turn
+against a loopback fixture. It checks the transcript and token counts.
+A detached tmux server then runs `emacs -nw` with the LispM terminal,
+enters a multiline draft and narrows the pane. The `agent-CLI` artifact
+contains the resulting terminal text. Both checks use temporary homes.
+
 All GitHub Actions checks on the PR must be green before merge.
 
 ## Pull Request Checklist

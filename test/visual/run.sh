@@ -31,7 +31,7 @@ if ! env -i PATH="$PATH" HOME="$home" TMPDIR="$home/tmp" LANG=C.UTF-8 \
     LISPM_VISUAL_RUN="$run" ${baseline:+LISPM_VISUAL_REFERENCE="$baseline"} \
     timeout -k 5 100 xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
     "$@" --init-directory "$home/.emacs.d" --no-site-file --no-site-lisp \
-    --no-desktop --no-splash --no-blinking-cursor --font "DejaVu Sans Mono-12" \
+    --no-splash --no-blinking-cursor --font "DejaVu Sans Mono-12" \
     -L "$desktop/lisp" -L "$desktop/test/visual" -L lisp -L test/visual \
     --eval '(condition-case err
                 (progn (require (quote lispm-agent-visual)) (lispm-agent-visual-main))
